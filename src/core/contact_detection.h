@@ -1,0 +1,65 @@
+// Proximity contact detection between cloth primitives
+// (upstream: nedo/collision/hash.py, hash_kernels.py, topology.py contact_filter_keys).
+//
+// A contact snapshot holds every
+//   - vertex-triangle (VT) pair (v, f) with v not in f and dist(v, f) < radius, and every
+//   - edge-edge (EE) pair (e1 < e2) sharing no vertex with segment distance < radius,
+// excluding pairs that are topologically close (within `rings` rings), as upstream.
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <vector>
+
+#include "parallel.h"
+#include "vec3.h"
+
+namespace nedo {
+
+struct ContactPairs {
+  std::vector<int32_t> vt_vertex;
+  std::vector<int32_t> vt_face;
+  std::vector<int32_t> ee_a; // ee_a[i] < ee_b[i]
+  std::vector<int32_t> ee_b;
+
+  [[nodiscard]] size_t vt_count() const { return vt_vertex.size(); }
+  [[nodiscard]] size_t ee_count() const { return ee_a.size(); }
+  void clear();
+};
+
+// Topologically excluded pairs, as sorted keys: VT key = v * face_count + f,
+// EE key = e1 * edge_count + e2 with e1 < e2.
+struct ContactFilter {
+  size_t face_count = 0;
+  size_t edge_count = 0;
+  std::vector<int64_t> vt_keys;
+  std::vector<int64_t> ee_keys;
+
+  [[nodiscard]] bool excludes_vt(int32_t vertex, int32_t face) const;
+  [[nodiscard]] bool excludes_ee(int32_t e1, int32_t e2) const; // any order
+
+  // rings = 1 excludes only pairs sharing a vertex; rings = 2 also excludes 1-ring neighbours, etc.
+  static ContactFilter build(const std::vector<std::array<int32_t, 3>> &faces,
+                             const std::vector<std::array<int32_t, 2>> &edges, size_t vertex_count, int rings);
+};
+
+struct DetectionInput {
+  const std::vector<Vec3> *positions = nullptr;
+  const std::vector<std::array<int32_t, 3>> *faces = nullptr;
+  const std::vector<std::array<int32_t, 2>> *edges = nullptr;
+  const ContactFilter *filter = nullptr; // optional
+  float radius = 0.02F;
+  float edge_epsilon = 1e-5F; // squared-length threshold for degenerate edges
+};
+
+// Spatial-hash detection. Output pairs are sorted (VT by vertex then face; EE by a then b).
+void detect_contacts(const DetectionInput &input, ContactPairs &out, const Parallel &parallel = Parallel());
+
+// O(n^2) reference used by tests.
+void detect_contacts_brute_force(const DetectionInput &input, ContactPairs &out);
+
+// Counts (edge, triangle) pairs that intersect (sharing no vertex). Zero means intersection-free.
+size_t count_intersections(const std::vector<Vec3> &positions, const std::vector<std::array<int32_t, 3>> &faces,
+                           const std::vector<std::array<int32_t, 2>> &edges);
+
+} // namespace nedo

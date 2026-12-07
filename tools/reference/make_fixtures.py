@@ -212,9 +212,21 @@ def make_cloth_fixtures(out_dir: Path) -> None:
     model, config_module = build_cloth_model(rest, faces, pinned)
     phys, material = model.config, model.material
 
+    topology = upstream.module("collision.topology")
+    filters = {}
+    for rings in (1, 2, 3):
+        vt, ee = topology.contact_filter_keys(model.faces, model.edges, len(model.rest), rings)
+        edge_count = len(model.edges)
+        a, b = (ee // edge_count).numpy(), (ee % edge_count).numpy()
+        canonical = np.unique(np.minimum(a, b) * edge_count + np.maximum(a, b))
+        # int64 keys are split into (high, low) int32 pairs for the archive.
+        filters[f"filter{rings}.vt"] = np.stack((vt.numpy() // 2**31, vt.numpy() % 2**31), 1)
+        filters[f"filter{rings}.ee"] = np.stack((canonical // 2**31, canonical % 2**31), 1)
+
     nta.save(
         out_dir / "cloth_model.nta",
         {
+            **filters,
             "rest": model.rest,
             "faces": model.faces,
             "pinned": model.pinned,
