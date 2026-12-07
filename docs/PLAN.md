@@ -124,8 +124,7 @@ real time on the CPU.
 
 **Exit**: no intersections in any rig across a 60 s run; matches upstream golden trajectories.
 
-**Status (branch `phase-1-cpu-cloth`)**: implemented; awaiting manual sign-off
-(`docs/manual-tests/phase1.md`). Deviations from the deliverables above:
+**Status**: complete. Manual checklist signed off 2026-12-07 (`docs/manual-tests/phase1.md`). Deviations from the deliverables above:
 - No separate `NedoCollider3D` node. `NedoCloth3D` reads ordinary `CollisionShape3D`s by
   `collision_mask`, which is more Godot-native. (Cylinder, convex and concave shapes come in Phase 4.)
 - "Several sheets stacked" uses one `NedoCloth3D` whose mesh has disconnected layers. Contact between
@@ -186,7 +185,9 @@ demos), `rigs/soft_recover.tscn` (teapot recovering from flattened and randomize
 
 **Deliverables**: triangle-mesh colliders (static and animated, through `MeshInstance3D` or
 `CollisionShape3D` with `ConcavePolygonShape3D`), kinematic motion through node transforms, mouse
-grab/pull (like the upstream web demo), signals on contact, cloth to soft-body contact, and
+grab/pull (like the upstream web demo), edge/face-vs-collider contact (Phase 1 keeps only vertices
+out of colliders, so curved or stretched cloth can dip slightly inside), compliant pins that yield to
+contact, signals on contact, cloth to soft-body contact, and
 several objects in one solver domain (`NedoWorld3D`).
 
 **Manual tests / rigs**: `rigs/interactive_pull.tscn`, `rigs/rotating_sphere_layers.tscn` (five
