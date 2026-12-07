@@ -97,6 +97,7 @@ public:
 protected:
   static void _bind_methods();
   void _notification(int what);
+  void _validate_property(PropertyInfo &property) const;
 
 private:
   struct ColliderSource {

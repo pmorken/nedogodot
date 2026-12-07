@@ -147,3 +147,21 @@ func test_properties_round_trip() -> void:
 	check(absf(cloth.contact_radius - 0.004) < 1e-6, "contact_radius")
 	check_eq(cloth.external_acceleration, Vector3(1, 0, 0), "external_acceleration")
 	cloth.free()
+
+
+func test_rendered_mesh_property_is_not_saved() -> void:
+	# `mesh` is driven by the node; scenes must store only cloth_mesh.
+	var cloth := _make_sheet(0.5, 4)
+	for property in cloth.get_property_list():
+		if property["name"] == "mesh":
+			check_eq(property["usage"] & PROPERTY_USAGE_STORAGE, 0, "mesh stored in scenes")
+			check_eq(property["usage"] & PROPERTY_USAGE_EDITOR, 0, "mesh shown in inspector")
+	var packed := PackedScene.new()
+	var root := Node3D.new()
+	root.add_child(cloth)
+	cloth.owner = root
+	check_eq(packed.pack(root), OK, "pack scene")
+	var copy := packed.instantiate().get_child(0) as NedoCloth3D
+	check(copy.cloth_mesh != null, "cloth_mesh survives a save/load")
+	copy.free()
+	root.free()

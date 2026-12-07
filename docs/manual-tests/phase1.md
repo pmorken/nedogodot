@@ -54,7 +54,7 @@ Esc returns to the launcher and R restarts the rig.
 |---|------|----------|-------|
 | 15 | Open `rigs/cloth_drop_sphere.tscn` in the editor and select **Cloth**. | The viewport shows the flat plane at y = 0.6. The inspector has Pins, Material, Solver and Contact groups with sensible defaults (iterations 6, self_contact_filter_rings 1). | |
 | 16 | Clear **cloth_mesh** on the Cloth node. | A configuration warning icon appears on the node. Undo (Ctrl+Z) restores the mesh and the preview. | |
-| 17 | In a new scene, add a NedoCloth3D, assign a new PlaneMesh (subdivisions 10), and run it. | The sheet falls freely (no colliders) without errors in the Output panel. | |
+| 17 | Create a new 3D scene and save it outside `rigs/` (for example `res://scratch/test.tscn`). Add a NedoCloth3D, set **cloth_mesh** to a new PlaneMesh (subdivide width/depth 10), and add a Camera3D at (0, 0, 3), which looks down −Z at the sheet. Run it with **Run Current Scene** (F6). | The inspector shows **cloth_mesh** but not the inherited **mesh**. The sheet appears and falls freely out of view (there are no colliders), with no errors in the Output panel. | |
 
 ## Reference numbers (dev machine: Core Ultra 9 285K, debug build, CPU backend)
 

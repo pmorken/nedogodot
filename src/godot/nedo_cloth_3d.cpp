@@ -432,6 +432,14 @@ PackedStringArray NedoCloth3D::_get_configuration_warnings() const {
   return warnings;
 }
 
+// The inherited `mesh` is output (the editor preview of cloth_mesh, or the simulated mesh at runtime):
+// hide it from the inspector and don't save it, so scenes store only cloth_mesh.
+void NedoCloth3D::_validate_property(PropertyInfo &property) const {
+  if (property.name == StringName("mesh")) {
+    property.usage = PROPERTY_USAGE_NONE;
+  }
+}
+
 void NedoCloth3D::_notification(int what) {
   if (what == NOTIFICATION_ENTER_TREE && is_editor() && cloth_mesh_.is_valid()) {
     set_mesh(cloth_mesh_);
