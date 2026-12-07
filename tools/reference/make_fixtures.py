@@ -314,6 +314,103 @@ def make_contact_fixture(out_dir: Path) -> None:
     )
 
 
+def folded_sheet(model, noise: float, seed: int) -> np.ndarray:
+    """Right half of a flat grid folded back over the left half, 12 mm higher."""
+    rng = np.random.default_rng(seed)
+    x = model.rest.numpy().copy()
+    right = x[:, 0] > 0.0
+    x[right, 0] = -x[right, 0] + 0.02
+    x[right, 1] = 0.012
+    x[right, 2] += 0.01
+    return x + rng.normal(0, noise, x.shape).astype(np.float32), right
+
+
+def make_dat_fixtures(out_dir: Path) -> None:
+    """Upstream DAT projection (all five kernels) on CPU for a folded sheet."""
+    wp.init()
+    dat = upstream.module("collision.dat")
+    rest, faces = grid_mesh(9, 7, curve=0.0)
+    model, _ = build_cloth_model(rest, faces)
+    x, top = folded_sheet(model, 0.001, 11)
+    faces_np, edges_np = model.faces.numpy(), model.edges.numpy()
+    vt, ee = all_candidate_pairs(faces_np, edges_np, len(x))
+    query_radius, gamma = 0.02, 0.85
+    radius = gamma * query_radius * 0.5
+    rng = np.random.default_rng(5)
+
+    push = np.zeros_like(x)
+    push[top, 1] = -0.03  # drive the top layer straight through the bottom one...
+    push[~top, 1] = 0.005  # ...while the bottom rises
+    push += rng.normal(0, 0.001, x.shape).astype(np.float32)
+    cases = {"push": x + push, "random": x + rng.normal(0, 0.004, x.shape).astype(np.float32)}
+
+    n, nf, ne = len(x), len(faces_np), len(edges_np)
+    for name, proposed in cases.items():
+        origin = _wp(x, wp.vec3)
+        displacement = wp.zeros(n, dtype=wp.vec3, device=DEVICE)
+        vert_bounds = wp.zeros((n, 2), dtype=wp.vec3, device=DEVICE)
+        fractions = wp.zeros(n, dtype=float, device=DEVICE)
+        refresh = wp.zeros(1, dtype=wp.int32, device=DEVICE)
+        face_bounds = wp.zeros((nf, 2), dtype=wp.vec3, device=DEVICE)
+        edge_bounds = wp.zeros((ne, 2), dtype=wp.vec3, device=DEVICE)
+        faces_wp, edges_wp = _wp(faces_np.astype(np.int32), wp.int32), _wp(edges_np.astype(np.int32), wp.int32)
+        no_counts = _wp(np.zeros(0, np.int32), wp.int32)
+        positions = wp.zeros(n, dtype=wp.vec3, device=DEVICE)
+
+        def launch(kernel, dim, inputs):
+            wp.launch(kernel, dim, inputs=inputs, device=DEVICE)
+
+        launch(dat._init_projection, n, [_wp(proposed, wp.vec3), origin, displacement, vert_bounds, fractions, refresh])
+        launch(
+            dat._build_prim_bounds, max(nf, ne), [origin, displacement, faces_wp, edges_wp, face_bounds, edge_bounds]
+        )
+        vt_v, vt_f = _wp(vt[:, 0].copy(), wp.int32), _wp(vt[:, 1].copy(), wp.int32)
+        ee_a, ee_b = _wp(ee[:, 0].copy(), wp.int32), _wp(ee[:, 1].copy(), wp.int32)
+        launch(
+            dat._vt_truncate,
+            len(vt),
+            [
+                origin,
+                displacement,
+                vert_bounds,
+                face_bounds,
+                faces_wp,
+                vt_v,
+                vt_f,
+                no_counts,
+                len(vt),
+                gamma,
+                fractions,
+            ],
+        )
+        launch(
+            dat._ee_truncate,
+            len(ee),
+            [origin, displacement, edge_bounds, edges_wp, ee_a, ee_b, no_counts, len(ee), gamma, fractions],
+        )
+        # Reference == current: the snapshot was just taken at x.
+        launch(
+            dat._apply_truncation,
+            n,
+            [_wp(x, wp.vec3), origin, displacement, fractions, radius, positions, radius * (1 - 1e-6), -1, refresh],
+        )
+        nta.save(
+            out_dir / f"dat_{name}.nta",
+            {
+                "rest": model.rest,
+                "faces": model.faces,
+                "x": x,
+                "proposed": proposed,
+                "vt": vt,
+                "ee": ee,
+                "params": [query_radius, gamma],
+                "expected.positions": positions.numpy(),
+                "expected.fractions": fractions.numpy(),
+                "expected.refresh": refresh.numpy(),
+            },
+        )
+
+
 def make_cloth_fixtures(out_dir: Path) -> None:
     wp.init()
     rest, faces = grid_mesh(8, 6, curve=0.4)
@@ -407,6 +504,7 @@ def main() -> None:
     make_network_fixtures(out_dir)
     make_cloth_fixtures(out_dir)
     make_contact_fixture(out_dir)
+    make_dat_fixtures(out_dir)
     for path in sorted(out_dir.glob("*.nta")):
         print(f"{path.relative_to(REPO_ROOT)}  {path.stat().st_size} bytes")
 
