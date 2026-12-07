@@ -1,0 +1,241 @@
+"""CPU reference of upstream ``Solver.step`` (non-CUDA-graph path, DAT enabled).
+
+Upstream's Solver needs CUDA + Triton, so this module re-composes the same step from upstream
+pieces that do run on CPU: the PyTorch network, the Warp energy kernels and the Warp DAT kernels.
+The composition mirrors nedo/solver/solver.py (prepare / iterate / evaluate_update / accept /
+finish) line by line. Contact detection is injected: callers pass a function returning the pair
+set, so the C++ port can be compared on identical snapshots.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+import numpy as np
+import torch
+import upstream
+import warp as wp
+
+DEVICE = "cpu"
+INIT_MODES = {"inertial": 0, "adaptive": 1, "gravity": 2}
+
+
+def _wp(array, dtype=None):
+    array = np.ascontiguousarray(array.detach().cpu().numpy() if hasattr(array, "detach") else array)
+    return wp.array(array, dtype=dtype, device=DEVICE) if dtype else wp.array(array, device=DEVICE)
+
+
+@dataclass
+class Pairs:
+    vt: np.ndarray  # (P, 2) int32 (vertex, face)
+    ee: np.ndarray  # (Q, 2) int32 (edge_a, edge_b)
+
+
+@dataclass
+class StepConfig:
+    iterations: int = 5
+    query_radius: float = 0.02
+    gamma: float = 0.85
+    initialization: str = "adaptive"
+    reuse_contacts: bool = True
+
+
+class ReferenceSolver:
+    def __init__(self, model, network, detect, config: StepConfig, body=None):
+        self.model = model
+        self.network = network
+        self.detect = detect  # positions(np) -> Pairs
+        self.config = config
+        self.body = body  # (points, displacement, normals) each (V, S, 3), or None
+        self.kernels = upstream.module("energy.kernels")
+        self.physical = upstream.module("energy.physical")
+        self.dat = upstream.module("collision.dat")
+        self.network_module = upstream.module("nn.network")
+        self.state_module = upstream.module("state")
+        loops = torch.arange(len(model.rest)).expand(2, -1)
+        edges = torch.cat((model.edges.T, model.edges.T.flip(0), loops), dim=1)
+        self.graph = self.network_module.MeshGraph.build(edges, len(model.rest))
+        self.pin_indices = model.pinned.nonzero().flatten().numpy()
+        self.faces = _wp(model.faces.numpy().astype(np.int32), wp.int32)
+        self.edges = _wp(model.edges.numpy().astype(np.int32), wp.int32)
+        self.snapshot = None  # (reference positions, Pairs)
+        self.history = None
+
+    # -- energy ---------------------------------------------------------------------------------
+    def gradient(self, x, inertial, current, pairs: Pairs):
+        k, model = self.kernels, self.model
+        phys, material = model.config, model.material
+        bulk, slope = self.physical._stretching_coefficients(material)
+        epsilon = phys.friction_eps * phys.dt
+        if self.body is None:
+            points = displacement = normals = _wp(np.zeros((0, 0, 3), np.float32), wp.vec3)
+        else:
+            points, displacement, normals = (_wp(b.astype(np.float32), wp.vec3) for b in self.body)
+        x_wp, inertial_wp, current_wp = (_wp(v, wp.vec3) for v in (x, inertial, current))
+        grad = wp.zeros(len(x), dtype=wp.vec3, device=DEVICE)
+        wp.launch(
+            k.vertex_gradient,
+            len(x),
+            device=DEVICE,
+            inputs=[x_wp, inertial_wp, current_wp, _wp(model.vertex_mass), phys.dt, phys.gravity]
+            + [points, displacement, normals, phys.body_contact_radius, phys.body_contact_stiffness]
+            + [material.friction, epsilon, grad],
+        )
+        wp.launch(
+            k.elasticity_gradient,
+            max(len(model.faces), len(model.bending_indices)),
+            device=DEVICE,
+            inputs=[x_wp, self.faces, _wp(model.dm_inverse), _wp(model.face_area)]
+            + [_wp(model.bending_indices.int(), wp.int32), _wp(model.bending_weight), material.tri_ke, bulk, slope]
+            + [grad],
+        )
+        if phys.cloth_contact_stiffness != 0.0 and (len(pairs.vt) or len(pairs.ee)):
+            face_spheres = wp.zeros(len(model.faces), dtype=wp.vec4, device=DEVICE)
+            edge_spheres = wp.zeros(len(model.edges), dtype=wp.vec4, device=DEVICE)
+            wp.launch(
+                k.build_primitive_spheres,
+                max(len(model.faces), len(model.edges)),
+                device=DEVICE,
+                inputs=[x_wp, self.faces, self.edges, face_spheres, edge_spheres],
+            )
+            no_counts = _wp(np.zeros(0, np.int32), wp.int32)
+            friction = material.friction if material.cloth_friction is None else material.cloth_friction
+            radius, stiffness = phys.cloth_contact_radius, phys.cloth_contact_stiffness
+            if len(pairs.vt):
+                v, f = _wp(pairs.vt[:, 0].copy(), wp.int32), _wp(pairs.vt[:, 1].copy(), wp.int32)
+                wp.launch(
+                    k.cloth_vt_gradient,
+                    len(pairs.vt),
+                    device=DEVICE,
+                    inputs=[x_wp, current_wp, self.faces, face_spheres, v, f, radius, stiffness, friction, epsilon]
+                    + [no_counts, len(pairs.vt), grad],
+                )
+            if len(pairs.ee):
+                a, b = _wp(pairs.ee[:, 0].copy(), wp.int32), _wp(pairs.ee[:, 1].copy(), wp.int32)
+                wp.launch(
+                    k.cloth_ee_gradient,
+                    len(pairs.ee),
+                    device=DEVICE,
+                    inputs=[x_wp, current_wp, self.edges, edge_spheres, a, b, radius, stiffness, friction, epsilon]
+                    + [1e-5, no_counts, len(pairs.ee), grad],
+                )
+        return grad.numpy()
+
+    # -- DAT ------------------------------------------------------------------------------------
+    def project(self, proposed, current):
+        """Upstream DAT.project; returns (positions, needs_refresh)."""
+        d, n = self.dat, len(current)
+        reference, pairs = self.snapshot
+        gamma = self.config.gamma
+        radius = gamma * self.config.query_radius * 0.5
+        nf, ne = len(self.model.faces), len(self.model.edges)
+        origin = _wp(current, wp.vec3)
+        disp = wp.zeros(n, dtype=wp.vec3, device=DEVICE)
+        vbounds = wp.zeros((n, 2), dtype=wp.vec3, device=DEVICE)
+        fractions = wp.zeros(n, dtype=float, device=DEVICE)
+        refresh = wp.zeros(1, dtype=wp.int32, device=DEVICE)
+        fbounds = wp.zeros((nf, 2), dtype=wp.vec3, device=DEVICE)
+        ebounds = wp.zeros((ne, 2), dtype=wp.vec3, device=DEVICE)
+        no_counts = _wp(np.zeros(0, np.int32), wp.int32)
+        out = wp.zeros(n, dtype=wp.vec3, device=DEVICE)
+        wp.launch(
+            d._init_projection, n, [_wp(proposed, wp.vec3), origin, disp, vbounds, fractions, refresh], device=DEVICE
+        )
+        if len(pairs.vt) or len(pairs.ee):
+            wp.launch(
+                d._build_prim_bounds,
+                max(nf, ne),
+                [origin, disp, self.faces, self.edges, fbounds, ebounds],
+                device=DEVICE,
+            )
+        if len(pairs.vt):
+            v, f = _wp(pairs.vt[:, 0].copy(), wp.int32), _wp(pairs.vt[:, 1].copy(), wp.int32)
+            args = [origin, disp, vbounds, fbounds, self.faces, v, f, no_counts, len(pairs.vt), gamma, fractions]
+            wp.launch(d._vt_truncate, len(pairs.vt), args, device=DEVICE)
+        if len(pairs.ee):
+            a, b = _wp(pairs.ee[:, 0].copy(), wp.int32), _wp(pairs.ee[:, 1].copy(), wp.int32)
+            args = [origin, disp, ebounds, self.edges, a, b, no_counts, len(pairs.ee), gamma, fractions]
+            wp.launch(d._ee_truncate, len(pairs.ee), args, device=DEVICE)
+        args = [_wp(reference, wp.vec3), origin, disp, fractions, radius, out, radius * (1 - 1e-6), -1, refresh]
+        wp.launch(d._apply_truncation, n, args, device=DEVICE)
+        return out.numpy(), bool(refresh.numpy()[0])
+
+    def take_snapshot(self, positions):
+        self.snapshot = (positions.copy(), self.detect(positions))
+
+    def truncate(self, proposed, current):
+        projected, refresh = self.project(proposed, current)
+        if refresh:
+            self.take_snapshot(projected)
+        return projected
+
+    # -- step -----------------------------------------------------------------------------------
+    def predict(self, positions, velocity, previous_velocity, pin_targets):
+        phys = self.model.config
+        dt = phys.dt
+        damping = math.exp(-phys.damping_rate * dt) if phys.damping_rate else 1.0
+        vel_scale = np.float32(dt * damping)
+        gravity_step = np.float32(phys.gravity * dt * dt)
+        mode = INIT_MODES[self.config.initialization]
+        inertial = (positions + vel_scale * velocity).astype(np.float32)
+        if mode == 0 or gravity_step == 0.0:
+            target = inertial
+        elif mode == 2:
+            target = inertial.copy()
+            target[:, 1] -= gravity_step
+        else:
+            target = inertial.copy()
+            dy = np.clip((previous_velocity[:, 1] - velocity[:, 1]) * np.float32(dt), 0.0, gravity_step)
+            target[:, 1] = inertial[:, 1] - dy.astype(np.float32)
+        if len(self.pin_indices):
+            inertial[self.pin_indices] = pin_targets
+            if target is not inertial:
+                target[self.pin_indices] = pin_targets
+        return inertial, target
+
+    def step(self, state: dict, pin_targets=None):
+        """state: positions, velocity, previous_velocity (np float32 arrays). Mutated in place."""
+        positions, velocity = state["positions"], state["velocity"]
+        previous_velocity = state.get("previous_velocity")
+        if previous_velocity is None:
+            previous_velocity = velocity.copy()
+        inertial, target = self.predict(positions, velocity, previous_velocity, pin_targets)
+        if not self.config.reuse_contacts or self.snapshot is None:
+            self.take_snapshot(positions)
+        if target is not inertial:
+            candidate = positions.copy()
+            for _ in range(8):
+                candidate, refresh = self.project(target, candidate)
+                if not refresh:
+                    break
+                self.take_snapshot(candidate)
+        else:
+            candidate = self.truncate(inertial, positions)
+        if self.history is None:
+            self.history = self.network.initial_history(torch.from_numpy(positions)[None])
+
+        for _ in range(self.config.iterations):
+            grad = self.gradient(candidate, inertial, positions, self.snapshot[1])
+            with torch.no_grad():
+                update, history = self.network(
+                    gradient=torch.from_numpy(grad)[None],
+                    history=self.history,
+                    pinned=self.model.pinned,
+                    graph=self.graph,
+                )
+            proposal = candidate + update[0].numpy()
+            if len(self.pin_indices):
+                proposal[self.pin_indices] = pin_targets
+            proposal = self.truncate(proposal, candidate)
+            self.history = self.state_module.History(
+                history.last_gradient, torch.from_numpy(proposal - candidate)[None], history.log_scale
+            )
+            candidate = proposal
+
+        dt = np.float32(self.model.config.dt)
+        state["previous_velocity"] = velocity.copy()
+        state["velocity"] = ((candidate - positions) / dt).astype(np.float32)
+        state["positions"] = candidate.astype(np.float32)
+        if not self.config.reuse_contacts:
+            self.snapshot = None

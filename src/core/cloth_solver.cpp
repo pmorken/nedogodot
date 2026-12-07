@@ -1,0 +1,206 @@
+#include "cloth_solver.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace nedo {
+
+namespace {
+
+constexpr int kMaxInitialProjections = 8; // upstream Solver.prepare
+
+} // namespace
+
+ClothSolver::ClothSolver(const ClothModel &model, const NetworkWeights &weights, PhysicsParams physics,
+                         SolverConfig config)
+    : model_(model), weights_(weights), physics_(physics), config_(config),
+      graph_(MeshGraph::from_edges(model.edges, model.vertex_count())), optimizer_(weights_), dat_(config.dat),
+      filter_(ContactFilter::build(model.faces, model.edges, model.vertex_count(), config.filter_rings)) {
+  for (size_t v = 0; v < model_.pinned.size(); ++v) {
+    if (model_.pinned[v] != 0) {
+      pin_indices_.push_back(static_cast<int32_t>(v));
+    }
+  }
+  detector_ = [this](const std::vector<Vec3> &positions, ContactPairs &out) {
+    DetectionInput in;
+    in.positions = &positions;
+    in.faces = &model_.faces;
+    in.edges = &model_.edges;
+    in.filter = &filter_;
+    in.radius = config_.dat.query_radius;
+    in.edge_epsilon = physics_.edge_epsilon;
+    detect_contacts(in, out, parallel_);
+  };
+  reset(model_.rest, std::vector<Vec3>(model_.vertex_count()));
+}
+
+void ClothSolver::reset(const std::vector<Vec3> &positions, const std::vector<Vec3> &velocity) {
+  positions_ = positions;
+  velocity_ = velocity;
+  previous_velocity_.clear();
+  has_previous_velocity_ = false;
+  has_history_ = false;
+  has_snapshot_ = false;
+}
+
+SolverState ClothSolver::state() const {
+  SolverState s;
+  s.positions = positions_;
+  s.velocity = velocity_;
+  if (has_previous_velocity_) {
+    s.previous_velocity = previous_velocity_;
+  }
+  if (has_history_) {
+    s.history = history_;
+  }
+  if (has_snapshot_) {
+    s.snapshot_reference = snapshot_.reference;
+  }
+  return s;
+}
+
+void ClothSolver::set_state(const SolverState &state) {
+  positions_ = state.positions;
+  velocity_ = state.velocity;
+  has_previous_velocity_ = !state.previous_velocity.empty();
+  previous_velocity_ = state.previous_velocity;
+  has_history_ = !state.history.last_gradient.empty();
+  history_ = state.history;
+  has_snapshot_ = false;
+  if (!state.snapshot_reference.empty()) {
+    take_snapshot(state.snapshot_reference);
+  }
+}
+
+void ClothSolver::take_snapshot(const std::vector<Vec3> &positions) {
+  snapshot_.reference = positions;
+  detector_(positions, snapshot_.pairs);
+  has_snapshot_ = true;
+  ++stats_.detections;
+}
+
+void ClothSolver::truncate(const std::vector<Vec3> &proposed, const std::vector<Vec3> &current,
+                           std::vector<Vec3> &out) {
+  const DatResult result = dat_.project(model_, snapshot_, proposed, current, out);
+  stats_.truncated_vertices += result.truncated_vertices;
+  if (result.needs_refresh) {
+    take_snapshot(out);
+  }
+}
+
+void ClothSolver::apply_pins(std::vector<Vec3> &x, const StepControl &control) const {
+  if (pin_indices_.empty() || control.pin_targets == nullptr) {
+    return;
+  }
+  for (size_t p = 0; p < pin_indices_.size(); ++p) {
+    x[static_cast<size_t>(pin_indices_[p])] = (*control.pin_targets)[p];
+  }
+}
+
+StepStats ClothSolver::step(const StepControl &control) {
+  stats_ = StepStats{};
+  dat_ = Dat(config_.dat);
+  const size_t n = positions_.size();
+  const float dt = physics_.dt;
+
+  // --- prepare ---------------------------------------------------------------------------------
+  if (!has_previous_velocity_) {
+    previous_velocity_ = velocity_;
+    has_previous_velocity_ = true;
+  }
+  const float damping = config_.damping_rate != 0.0F ? std::exp(-config_.damping_rate * dt) : 1.0F;
+  const float vel_scale = dt * damping;
+  const float gravity_step = physics_.gravity * (dt * dt);
+  std::vector<Vec3> inertial(n);
+  for (size_t i = 0; i < n; ++i) {
+    inertial[i] = positions_[i] + vel_scale * velocity_[i];
+  }
+  const bool separate_target = config_.initialization != Initialization::Inertial && gravity_step != 0.0F;
+  std::vector<Vec3> target;
+  if (separate_target) {
+    target = inertial;
+    for (size_t i = 0; i < n; ++i) {
+      float dy = gravity_step;
+      if (config_.initialization == Initialization::Adaptive) {
+        dy = std::clamp((previous_velocity_[i].y - velocity_[i].y) * dt, 0.0F, gravity_step);
+      }
+      target[i].y = inertial[i].y - dy;
+    }
+  }
+  apply_pins(inertial, control);
+  if (separate_target) {
+    apply_pins(target, control);
+  }
+
+  std::vector<Vec3> candidate;
+  if (config_.self_collision) {
+    if (!config_.reuse_contacts || !has_snapshot_) {
+      take_snapshot(positions_);
+    }
+    if (separate_target) {
+      candidate = positions_;
+      std::vector<Vec3> projected;
+      for (int attempt = 0; attempt < kMaxInitialProjections; ++attempt) {
+        const DatResult result = dat_.project(model_, snapshot_, target, candidate, projected);
+        stats_.truncated_vertices += result.truncated_vertices;
+        candidate.swap(projected);
+        if (!result.needs_refresh) {
+          break;
+        }
+        take_snapshot(candidate);
+      }
+    } else {
+      truncate(inertial, positions_, candidate);
+    }
+  } else {
+    candidate = separate_target ? target : inertial;
+  }
+  if (!has_history_) {
+    history_ = History::zeros(n, weights_.initial_scale);
+    has_history_ = true;
+  }
+
+  // --- iterate ---------------------------------------------------------------------------------
+  const ContactPairs *pairs = config_.self_collision ? &snapshot_.pairs : nullptr;
+  std::vector<Vec3> gradient;
+  std::vector<Vec3> update;
+  std::vector<Vec3> proposal(n);
+  std::vector<Vec3> projected;
+  History next;
+  for (int it = 0; it < config_.iterations; ++it) {
+    cloth_gradient(model_, physics_, candidate, inertial, positions_, control.body, gradient, pairs);
+    optimizer_.forward(gradient, history_, model_.pinned, graph_, update, next, parallel_);
+    for (size_t i = 0; i < n; ++i) {
+      proposal[i] = candidate[i] + update[i];
+    }
+    apply_pins(proposal, control);
+    if (config_.self_collision) {
+      truncate(proposal, candidate, projected);
+    } else {
+      projected = proposal;
+    }
+    // History keeps the network's raw gradient and log scale, but the *applied* update.
+    for (size_t i = 0; i < n; ++i) {
+      next.last_update[i] = projected[i] - candidate[i];
+    }
+    history_ = next;
+    candidate.swap(projected);
+    pairs = config_.self_collision ? &snapshot_.pairs : nullptr; // snapshot may have been refreshed
+  }
+
+  // --- finish ----------------------------------------------------------------------------------
+  previous_velocity_ = velocity_;
+  for (size_t i = 0; i < n; ++i) {
+    velocity_[i] = (candidate[i] - positions_[i]) / dt;
+  }
+  positions_.swap(candidate);
+  if (!config_.reuse_contacts) {
+    has_snapshot_ = false;
+  }
+  stats_.iterations = config_.iterations;
+  stats_.vt_pairs = snapshot_.pairs.vt_count();
+  stats_.ee_pairs = snapshot_.pairs.ee_count();
+  return stats_;
+}
+
+} // namespace nedo

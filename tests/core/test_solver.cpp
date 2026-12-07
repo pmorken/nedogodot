@@ -1,0 +1,200 @@
+#include "cloth_solver.h"
+
+#include "test_support.h"
+#include "thread_executor.h"
+
+using namespace nedo;
+using namespace nedo::test;
+
+namespace {
+
+const NetworkWeights &weights() {
+  static const NetworkWeights w = [] {
+    TensorArchive archive;
+    REQUIRE(archive.load_file(NEDO_WEIGHTS_PATH).ok());
+    NetworkWeights loaded;
+    REQUIRE(loaded.load(archive).ok());
+    return loaded;
+  }();
+  return w;
+}
+
+struct StepCase {
+  ClothModel model;
+  SolverConfig config;
+  ContactPairs all_pairs;
+  BodyPlanes body;
+  std::vector<Vec3> x;
+  std::vector<Vec3> velocity;
+};
+
+StepCase load_step_case(const TensorArchive &fx) {
+  StepCase c;
+  REQUIRE(build_cloth_model(vec3s(get(fx, "rest")), int_rows<3>(get(fx, "faces")), mask(get(fx, "pinned")),
+                            ClothMaterial{}, c.model)
+              .ok());
+  const auto &cfg = get(fx, "config").i32;
+  c.config.iterations = cfg.at(0);
+  c.config.initialization = static_cast<Initialization>(cfg.at(1));
+  c.config.reuse_contacts = cfg.at(2) != 0;
+  const auto &dat = get(fx, "dat").f32;
+  c.config.dat.query_radius = dat.at(0);
+  c.config.dat.gamma = dat.at(1);
+  for (const auto &row : int_rows<2>(get(fx, "vt"))) {
+    c.all_pairs.vt_vertex.push_back(row[0]);
+    c.all_pairs.vt_face.push_back(row[1]);
+  }
+  for (const auto &row : int_rows<2>(get(fx, "ee"))) {
+    c.all_pairs.ee_a.push_back(row[0]);
+    c.all_pairs.ee_b.push_back(row[1]);
+  }
+  c.body.shapes = 1;
+  c.body.points = vec3s(get(fx, "body.points"));
+  c.body.displacement = vec3s(get(fx, "body.displacement"));
+  c.body.normals = vec3s(get(fx, "body.normals"));
+  c.x = vec3s(get(fx, "x"));
+  c.velocity = vec3s(get(fx, "velocity"));
+  return c;
+}
+
+} // namespace
+
+namespace {
+
+std::vector<Vec3> slice(const Tensor &t, size_t index) {
+  const size_t stride = t.size() / t.dim(0);
+  std::vector<Vec3> out(stride / 3);
+  for (size_t i = 0; i < out.size(); ++i) {
+    const size_t base = index * stride + 3 * i;
+    out[i] = {t.f32[base], t.f32[base + 1], t.f32[base + 2]};
+  }
+  return out;
+}
+
+} // namespace
+
+// The dynamics amplify round-off: a 1e-7 m input perturbation grows to ~1e-5 m within 4-5 steps
+// once DAT truncations kick in. Free-running trajectories are therefore compared strictly only
+// for the first steps; every step is additionally checked from the reference's exact pre-step
+// state ("teacher forcing"), which isolates per-step correctness from that chaos.
+TEST_CASE("solver steps match the upstream-composed reference (golden)") {
+  constexpr size_t kStrictFreeRunSteps = 4;
+  for (const char *name : {"step_adaptive.nta", "step_inertial.nta"}) {
+    const std::string case_name = name;
+    CAPTURE(case_name);
+    const TensorArchive fx = load_fixture(name);
+    const StepCase c = load_step_case(fx);
+    const ContactPairs pairs = c.all_pairs;
+    const std::vector<Vec3> pin_targets = {c.x[0]};
+    StepControl control;
+    control.pin_targets = &pin_targets;
+    control.body = &c.body;
+    const Tensor &expected = get(fx, "expected.positions");
+    const size_t steps = expected.dim(0);
+
+    SUBCASE("free-running") {
+      ClothSolver solver(c.model, weights(), PhysicsParams{}, c.config);
+      solver.set_detector([pairs](const std::vector<Vec3> &, ContactPairs &out) { out = pairs; });
+      solver.reset(c.x, c.velocity);
+      for (size_t s = 0; s < kStrictFreeRunSteps; ++s) {
+        CAPTURE(s);
+        solver.step(control);
+        CHECK(closeness(flatten(solver.positions()), flatten(slice(expected, s)), 2e-6, 1e-4) <= 1.0);
+      }
+    }
+
+    SUBCASE("teacher-forced, every step") {
+      for (size_t s = 0; s < steps; ++s) {
+        CAPTURE(s);
+        ClothSolver solver(c.model, weights(), PhysicsParams{}, c.config);
+        solver.set_detector([pairs](const std::vector<Vec3> &, ContactPairs &out) { out = pairs; });
+        SolverState state;
+        state.positions = slice(get(fx, "pre.positions"), s);
+        state.velocity = slice(get(fx, "pre.velocity"), s);
+        state.previous_velocity = slice(get(fx, "pre.previous_velocity"), s);
+        state.history.last_gradient = slice(get(fx, "pre.g"), s);
+        state.history.last_update = slice(get(fx, "pre.u"), s);
+        const auto &ls = get(fx, "pre.log_scale").f32;
+        state.history.log_scale = {ls.at(3 * s), ls.at(3 * s + 1), ls.at(3 * s + 2)};
+        state.snapshot_reference = slice(get(fx, "pre.snapshot"), s);
+        solver.set_state(state);
+        solver.step(control);
+        CHECK(closeness(flatten(solver.positions()), flatten(slice(expected, s)), 2e-6, 1e-4) <= 1.0);
+        CHECK(solver.positions()[0].x == c.x[0].x); // pin held exactly
+        CHECK(count_intersections(solver.positions(), c.model.faces, c.model.edges) == 0);
+        if (s + 1 == steps) {
+          CHECK(closeness(flatten(solver.velocity()), get(fx, "expected.velocity").f32, 1e-3, 1e-3) <= 1.0);
+          const auto &want = get(fx, "expected.log_scale").f32;
+          for (int k = 0; k < 3; ++k) {
+            CHECK(solver.history().log_scale[k] == doctest::Approx(want.at(static_cast<size_t>(k))).epsilon(1e-4));
+          }
+        }
+      }
+    }
+  }
+}
+
+TEST_CASE("solver state round-trips through state() / set_state()") {
+  const TensorArchive fx = load_fixture("step_adaptive.nta");
+  const StepCase c = load_step_case(fx);
+  const std::vector<Vec3> pin_targets = {c.x[0]};
+  StepControl control;
+  control.pin_targets = &pin_targets;
+  control.body = &c.body;
+  ClothSolver a(c.model, weights(), PhysicsParams{}, c.config);
+  a.reset(c.x, c.velocity);
+  a.step(control);
+  a.step(control);
+  ClothSolver b(c.model, weights(), PhysicsParams{}, c.config);
+  b.set_state(a.state());
+  a.step(control);
+  b.step(control);
+  CHECK(flatten(a.positions()) == flatten(b.positions()));
+}
+
+TEST_CASE("solver with the hash-grid detector stays intersection-free while layers are squeezed") {
+  const TensorArchive fx = load_fixture("step_adaptive.nta");
+  StepCase c = load_step_case(fx);
+  c.config.iterations = 5;
+  ClothSolver solver(c.model, weights(), PhysicsParams{}, c.config);
+  solver.set_parallel(thread_parallel(16));
+  solver.reset(c.x, c.velocity);
+  const std::vector<Vec3> pin_targets = {c.x[0]};
+  StepControl control;
+  control.pin_targets = &pin_targets;
+  control.body = &c.body;
+  int detections = 0;
+  for (int s = 0; s < 60; ++s) {
+    const StepStats stats = solver.step(control);
+    detections += stats.detections;
+    REQUIRE(count_intersections(solver.positions(), c.model.faces, c.model.edges) == 0);
+    for (const Vec3 &p : solver.positions()) {
+      REQUIRE(std::isfinite(p.x + p.y + p.z));
+    }
+  }
+  CHECK(detections > 0);
+  // The ground plane at y = -4 mm (contact radius 2 mm) holds the sheet up.
+  for (const Vec3 &p : solver.positions()) {
+    CHECK(p.y > -0.004F);
+  }
+}
+
+TEST_CASE("solver without self-collision free-falls under gravity") {
+  ClothModel model;
+  const std::vector<Vec3> rest = {{0, 0, 0}, {0.1F, 0, 0}, {0, 0, 0.1F}, {0.1F, 0, 0.1F}};
+  REQUIRE(build_cloth_model(rest, {{{0, 2, 1}}, {{1, 2, 3}}}, {}, ClothMaterial{}, model).ok());
+  SolverConfig config;
+  config.self_collision = false;
+  config.iterations = 20;
+  ClothSolver solver(model, weights(), PhysicsParams{}, config);
+  StepControl control;
+  for (int s = 0; s < 30; ++s) {
+    solver.step(control);
+  }
+  // After 0.1 s of free fall the sheet should be ~4.9 cm lower and still flat and unstretched.
+  const float t = 30.0F / 300.0F;
+  for (const Vec3 &p : solver.positions()) {
+    CHECK(p.y == doctest::Approx(-0.5F * 9.81F * t * t).epsilon(0.1));
+  }
+  CHECK(length(solver.positions()[1] - solver.positions()[0]) == doctest::Approx(0.1F).epsilon(0.01));
+}

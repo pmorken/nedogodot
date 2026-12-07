@@ -411,6 +411,87 @@ def make_dat_fixtures(out_dir: Path) -> None:
         )
 
 
+def make_step_fixtures(out_dir: Path) -> None:
+    """Full solver steps (reference_step.ReferenceSolver) with an all-candidate-pairs detector."""
+    import reference_step
+
+    wp.init()
+    network_module = upstream.module("nn.network")
+    raw = torch.load(CHECKPOINT, map_location="cpu", weights_only=True)
+    cfg = raw["config"]["network"]
+    net = network_module.LearnedOptimizer(cfg["width"], cfg["depth"], cfg["initial_scale"])
+    net.load_state_dict(raw["network"])
+    net.eval()
+
+    rest, faces = grid_mesh(9, 7, curve=0.0)
+    pinned = torch.zeros(len(rest), dtype=torch.bool)
+    pinned[0] = True
+    model, _ = build_cloth_model(rest, faces, pinned)
+    x, top = folded_sheet(model, 0.001, 11)
+    vt, ee = all_candidate_pairs(model.faces.numpy(), model.edges.numpy(), len(x))
+    pairs = reference_step.Pairs(vt, ee)
+
+    # Static ground plane at y = -4 mm (one contact plane per vertex, normal +y).
+    ground_y = -0.004
+    points = x[:, None, :].copy()
+    points[:, 0, 1] = ground_y
+    normals = np.zeros_like(points)
+    normals[:, 0, 1] = 1.0
+    body = (points, np.zeros_like(points), normals)
+
+    velocity = np.zeros_like(x)
+    velocity[top, 1] = -0.6  # squeeze the top layer onto the bottom one while falling
+    velocity[~top, 1] = -0.3
+    cases = {
+        "adaptive": reference_step.StepConfig(iterations=5, initialization="adaptive", reuse_contacts=True),
+        "inertial": reference_step.StepConfig(iterations=3, initialization="inertial", reuse_contacts=False),
+    }
+    steps = 6
+    for name, config in cases.items():
+        solver = reference_step.ReferenceSolver(model, net, lambda _p: pairs, config, body=body)
+        state = {"positions": x.copy(), "velocity": velocity.copy()}
+        trajectory = []
+        # Full solver state before each step (for step-by-step "teacher-forced" comparison).
+        pre = {key: [] for key in ("positions", "velocity", "previous_velocity", "g", "u", "log_scale", "snapshot")}
+        for _ in range(steps):
+            history = solver.history
+            pre["positions"].append(state["positions"].copy())
+            pre["velocity"].append(state["velocity"].copy())
+            pre["previous_velocity"].append(state.get("previous_velocity", state["velocity"]).copy())
+            pre["g"].append(np.zeros_like(x) if history is None else history.last_gradient[0].numpy())
+            pre["u"].append(np.zeros_like(x) if history is None else history.last_update[0].numpy())
+            pre["log_scale"].append(
+                np.full(3, np.log(cfg["initial_scale"]), np.float32) if history is None else history.log_scale[0, 0]
+            )
+            pre["snapshot"].append(x.copy() if solver.snapshot is None else solver.snapshot[0].copy())
+            solver.step(state, pin_targets=x[[0]])
+            trajectory.append(state["positions"].copy())
+        nta.save(
+            out_dir / f"step_{name}.nta",
+            {
+                "rest": model.rest,
+                "faces": model.faces,
+                "pinned": model.pinned,
+                "x": x,
+                "velocity": velocity,
+                "vt": vt,
+                "ee": ee,
+                "body.points": points,
+                "body.displacement": body[1],
+                "body.normals": normals,
+                "config": [config.iterations, INIT_CODES[config.initialization], int(config.reuse_contacts)],
+                "dat": [config.query_radius, config.gamma],
+                "expected.positions": np.stack(trajectory),
+                "expected.velocity": state["velocity"],
+                "expected.log_scale": solver.history.log_scale[0, 0],
+                **{f"pre.{key}": np.stack([np.asarray(v, np.float32) for v in values]) for key, values in pre.items()},
+            },
+        )
+
+
+INIT_CODES = {"inertial": 0, "adaptive": 1, "gravity": 2}
+
+
 def make_cloth_fixtures(out_dir: Path) -> None:
     wp.init()
     rest, faces = grid_mesh(8, 6, curve=0.4)
@@ -505,6 +586,7 @@ def main() -> None:
     make_cloth_fixtures(out_dir)
     make_contact_fixture(out_dir)
     make_dat_fixtures(out_dir)
+    make_step_fixtures(out_dir)
     for path in sorted(out_dir.glob("*.nta")):
         print(f"{path.relative_to(REPO_ROOT)}  {path.stat().st_size} bytes")
 
