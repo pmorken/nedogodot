@@ -27,3 +27,6 @@ project/.godot/
 .vs/
 .vscode/
 .idea/
+
+# Renamed copies MSVC leaves when the editor holds the extension DLL open
+project/addons/nedogodot/bin/~*
