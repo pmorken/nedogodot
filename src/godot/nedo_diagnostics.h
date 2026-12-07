@@ -20,9 +20,9 @@ public:
   // Returns {ok: bool, error: String, parameters: int, width: int, depth: int}.
   static Dictionary load_weights(const String &path);
 
-  // Runs `iterations` network steps on a grid cloth of grid_size x grid_size vertices.
-  // Returns {ok, error, vertices, edges, ms_per_iteration, us_per_vertex}.
-  static Dictionary benchmark_network(const String &weights_path, int grid_size, int iterations);
+  // Runs `iterations` network steps (optionally spread over WorkerThreadPool) on a grid cloth of grid_size x grid_size
+  // vertices. Returns {ok, error, vertices, edges, ms_per_iteration, us_per_vertex}.
+  static Dictionary benchmark_network(const String &weights_path, int grid_size, int iterations, bool threaded = false);
 
   // Times the cloth energy gradient on a grid_size x grid_size cloth.
   // Returns {ok, error, vertices, faces, ms_per_gradient}.

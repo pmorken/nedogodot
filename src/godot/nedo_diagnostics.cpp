@@ -8,6 +8,7 @@
 
 #include "cloth_energy.h"
 #include "cloth_model.h"
+#include "godot_parallel.h"
 #include "network.h"
 #include "tensor_archive.h"
 #include "version.h"
@@ -66,8 +67,8 @@ void NedoDiagnostics::_bind_methods() {
                               &NedoDiagnostics::get_upstream_commit);
   ClassDB::bind_static_method("NedoDiagnostics", D_METHOD("load_weights", "path"), &NedoDiagnostics::load_weights);
   ClassDB::bind_static_method("NedoDiagnostics",
-                              D_METHOD("benchmark_network", "weights_path", "grid_size", "iterations"),
-                              &NedoDiagnostics::benchmark_network);
+                              D_METHOD("benchmark_network", "weights_path", "grid_size", "iterations", "threaded"),
+                              &NedoDiagnostics::benchmark_network, DEFVAL(false));
   ClassDB::bind_static_method("NedoDiagnostics", D_METHOD("benchmark_cloth_gradient", "grid_size", "iterations"),
                               &NedoDiagnostics::benchmark_cloth_gradient);
 }
@@ -95,7 +96,8 @@ Dictionary NedoDiagnostics::load_weights(const String &path) {
   return result;
 }
 
-Dictionary NedoDiagnostics::benchmark_network(const String &weights_path, int grid_size, int iterations) {
+Dictionary NedoDiagnostics::benchmark_network(const String &weights_path, int grid_size, int iterations,
+                                              bool threaded) {
   if (grid_size < 2 || grid_size > 1024 || iterations < 1) {
     return failure(nedo::Status::error("grid_size must be in [2, 1024] and iterations >= 1"));
   }
@@ -125,10 +127,11 @@ Dictionary NedoDiagnostics::benchmark_network(const String &weights_path, int gr
   nedo::LearnedOptimizer optimizer(weights);
   std::vector<nedo::Vec3> update;
 
+  const nedo::Parallel parallel = threaded ? make_worker_pool_parallel() : nedo::Parallel();
   const auto start = Clock::now();
   for (int it = 0; it < iterations; ++it) {
     nedo::History next;
-    optimizer.forward(gradient, history, model.pinned, graph, update, next);
+    optimizer.forward(gradient, history, model.pinned, graph, update, next, parallel);
     history = std::move(next);
   }
   const double ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count() / iterations;

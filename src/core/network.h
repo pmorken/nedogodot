@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "parallel.h"
 #include "status.h"
 #include "tensor_archive.h"
 #include "vec3.h"
@@ -39,8 +40,8 @@ struct History {
 struct Linear {
   int in = 0;
   int out = 0;
-  std::vector<float> weight; // [out][in], row-major
-  std::vector<float> bias;   // [out]
+  std::vector<float> weight_t; // transposed: [in][out], row-major
+  std::vector<float> bias;     // [out]
 };
 
 struct LayerNorm {
@@ -86,16 +87,17 @@ public:
   // One optimizer step: writes per-vertex update and the next history
   // (last_gradient = masked raw gradient, last_update = update, log_scale = adjusted).
   void forward(const std::vector<Vec3> &gradient, const History &history, const std::vector<uint8_t> &pinned,
-               const MeshGraph &graph, std::vector<Vec3> &update, History &next_history);
+               const MeshGraph &graph, std::vector<Vec3> &update, History &next_history,
+               const Parallel &parallel = Parallel());
 
 private:
   const NetworkWeights &weights_;
   // Scratch buffers reused across calls.
   std::vector<float> features_;
   std::vector<float> hidden_;
-  std::vector<float> tmp_a_;
-  std::vector<float> tmp_b_;
-  std::vector<float> wide_;
+  std::vector<float> norm_a_;
+  std::vector<float> norm_b_;
+  std::vector<float> direction_;
 };
 
 } // namespace nedo

@@ -1,6 +1,7 @@
 #include "network.h"
 
 #include "test_support.h"
+#include "thread_executor.h"
 
 using namespace nedo;
 using namespace nedo::test;
@@ -131,4 +132,20 @@ TEST_CASE("network handles an all-zero gradient without NaNs") {
     CHECK(std::isfinite(u.y));
     CHECK(std::isfinite(u.z));
   }
+}
+
+TEST_CASE("network forward is identical when run in parallel") {
+  const TensorArchive fx = load_fixture("network_warm.nta");
+  const NetworkCase c = load_case(fx);
+  LearnedOptimizer serial(default_weights());
+  LearnedOptimizer threaded(default_weights());
+  std::vector<Vec3> a;
+  std::vector<Vec3> b;
+  History ha;
+  History hb;
+  serial.forward(c.gradient, c.history, c.pinned, c.graph, a, ha);
+  threaded.forward(c.gradient, c.history, c.pinned, c.graph, b, hb, thread_parallel(4));
+  // Per-row work is independent and the pooled reduction stays serial, so results are bitwise equal.
+  CHECK(flatten(a) == flatten(b));
+  CHECK(ha.log_scale[0] == hb.log_scale[0]);
 }

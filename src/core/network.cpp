@@ -18,47 +18,40 @@ float soft_clip(float v) { return 10.0F * std::tanh(v / 10.0F); }
 float silu(float v) { return v / (1.0F + std::exp(-v)); }
 float gelu(float v) { return 0.5F * v * (1.0F + std::erf(v * 0.70710678118654752F)); }
 
-// out[r][o] = bias[o] + sum_i in[r][i] * W[o][i]
-void linear(const Linear &layer, const float *in, size_t rows, float *out) {
-  const int n_in = layer.in;
-  const int n_out = layer.out;
-  for (size_t r = 0; r < rows; ++r) {
-    const float *x = in + r * static_cast<size_t>(n_in);
-    float *y = out + r * static_cast<size_t>(n_out);
-    for (int o = 0; o < n_out; ++o) {
-      const float *w = layer.weight.data() + static_cast<size_t>(o) * static_cast<size_t>(n_in);
-      float acc = layer.bias[static_cast<size_t>(o)];
-      for (int i = 0; i < n_in; ++i) {
-        acc += x[i] * w[i];
-      }
-      y[o] = acc;
+// y[o] = bias[o] + sum_i x[i] * W[o][i], with W stored transposed ([in][out]) so the inner loop
+// runs over contiguous outputs and vectorizes without reassociating a reduction.
+void linear_row(const Linear &layer, const float *x, float *y) {
+  const auto n_out = static_cast<size_t>(layer.out);
+  std::copy(layer.bias.begin(), layer.bias.end(), y);
+  const float *w = layer.weight_t.data();
+  for (int i = 0; i < layer.in; ++i) {
+    const float xi = x[i];
+    const float *row = w + static_cast<size_t>(i) * n_out;
+    for (size_t o = 0; o < n_out; ++o) {
+      y[o] += xi * row[o];
     }
   }
 }
 
-void layer_norm(const LayerNorm &norm, const float *in, size_t rows, int width, float *out) {
-  for (size_t r = 0; r < rows; ++r) {
-    const float *x = in + r * static_cast<size_t>(width);
-    float *y = out + r * static_cast<size_t>(width);
-    float mean = 0.0F;
-    for (int i = 0; i < width; ++i) {
-      mean += x[i];
-    }
-    mean /= static_cast<float>(width);
-    float var = 0.0F;
-    for (int i = 0; i < width; ++i) {
-      const float d = x[i] - mean;
-      var += d * d;
-    }
-    var /= static_cast<float>(width);
-    const float inv = 1.0F / std::sqrt(var + kLayerNormEps);
-    for (int i = 0; i < width; ++i) {
-      y[i] = (x[i] - mean) * inv * norm.gamma[static_cast<size_t>(i)] + norm.beta[static_cast<size_t>(i)];
-    }
+void layer_norm_row(const LayerNorm &norm, const float *x, int width, float *y) {
+  float mean = 0.0F;
+  for (int i = 0; i < width; ++i) {
+    mean += x[i];
+  }
+  mean /= static_cast<float>(width);
+  float var = 0.0F;
+  for (int i = 0; i < width; ++i) {
+    const float d = x[i] - mean;
+    var += d * d;
+  }
+  var /= static_cast<float>(width);
+  const float inv = 1.0F / std::sqrt(var + kLayerNormEps);
+  for (int i = 0; i < width; ++i) {
+    y[i] = (x[i] - mean) * inv * norm.gamma[static_cast<size_t>(i)] + norm.beta[static_cast<size_t>(i)];
   }
 }
 
-template <typename F> void apply(std::vector<float> &values, size_t count, F fn) {
+template <typename F> void apply_row(float *values, size_t count, F fn) {
   for (size_t i = 0; i < count; ++i) {
     values[i] = fn(values[i]);
   }
@@ -76,7 +69,13 @@ Status load_linear(const TensorArchive &archive, const std::string &prefix, int 
   }
   layer.in = in;
   layer.out = out;
-  layer.weight = w->f32;
+  layer.weight_t.resize(w->f32.size());
+  for (int o = 0; o < out; ++o) {
+    for (int i = 0; i < in; ++i) {
+      layer.weight_t[static_cast<size_t>(i) * static_cast<size_t>(out) + static_cast<size_t>(o)] =
+          w->f32[static_cast<size_t>(o) * static_cast<size_t>(in) + static_cast<size_t>(i)];
+    }
+  }
   layer.bias = b->f32;
   return {};
 }
@@ -176,7 +175,7 @@ Status NetworkWeights::load(const TensorArchive &archive) {
 }
 
 size_t NetworkWeights::parameter_count() const {
-  auto lin = [](const Linear &l) { return l.weight.size() + l.bias.size(); };
+  auto lin = [](const Linear &l) { return l.weight_t.size() + l.bias.size(); };
   auto ln = [](const LayerNorm &n) { return n.gamma.size() + n.beta.size(); };
   size_t total =
       lin(encoder0) + lin(encoder1) + ln(output_norm) + lin(direction0) + lin(direction1) + lin(scale0) + lin(scale1);
@@ -233,82 +232,109 @@ void LearnedOptimizer::node_features(const std::vector<Vec3> &gradient, const Hi
 
 void LearnedOptimizer::forward(const std::vector<Vec3> &gradient, const History &history,
                                const std::vector<uint8_t> &pinned, const MeshGraph &graph, std::vector<Vec3> &update,
-                               History &next_history) {
+                               History &next_history, const Parallel &parallel) {
   const size_t n = gradient.size();
   const int w = weights_.width;
-  const size_t nw = n * static_cast<size_t>(w);
+  const auto uw = static_cast<size_t>(w);
   std::vector<Vec3> raw_gradient;
   node_features(gradient, history, pinned, features_, raw_gradient);
 
-  hidden_.resize(nw);
-  tmp_a_.resize(nw);
-  tmp_b_.resize(nw);
-  wide_.resize(nw * 4);
+  hidden_.resize(n * uw);
+  norm_a_.resize(n * uw);
+  norm_b_.resize(n * uw);
+  direction_.resize(n * 3);
+  const bool has_blocks = !weights_.blocks.empty();
 
-  // Encoder: Linear -> SiLU -> Linear.
-  linear(weights_.encoder0, features_.data(), n, tmp_a_.data());
-  apply(tmp_a_, nw, silu);
-  linear(weights_.encoder1, tmp_a_.data(), n, hidden_.data());
+  // Stage 1 (per row): encoder Linear -> SiLU -> Linear, then LN1 of the first block.
+  parallel.for_range(n, [&](size_t begin, size_t end) {
+    std::vector<float> scratch(uw);
+    for (size_t r = begin; r < end; ++r) {
+      float *h = hidden_.data() + r * uw;
+      linear_row(weights_.encoder0, features_.data() + r * kFeatures, scratch.data());
+      apply_row(scratch.data(), uw, silu);
+      linear_row(weights_.encoder1, scratch.data(), h);
+      if (has_blocks) {
+        layer_norm_row(weights_.blocks[0].norm1, h, w, norm_a_.data() + r * uw);
+      }
+    }
+  });
 
-  // Graph blocks: x += proj(mean_nbr(LN1(x))); x += MLP(LN2(x)).
-  for (const GraphBlock &block : weights_.blocks) {
-    layer_norm(block.norm1, hidden_.data(), n, w, tmp_a_.data());
-    for (size_t v = 0; v < n; ++v) {
-      float *mean = tmp_b_.data() + v * static_cast<size_t>(w);
-      std::fill(mean, mean + w, 0.0F);
-      const int32_t begin = graph.row_ptr[v];
-      const int32_t end = graph.row_ptr[v + 1];
-      for (int32_t e = begin; e < end; ++e) {
-        const float *src = tmp_a_.data() + static_cast<size_t>(graph.neighbors[static_cast<size_t>(e)]) * w;
-        for (int i = 0; i < w; ++i) {
-          mean[i] += src[i];
+  // Graph blocks: x += proj(mean_nbr(LN1(x))); x += MLP(LN2(x)). Neighbour means read norm_a_
+  // (complete from the previous stage); the next block's LN1 is written to norm_b_.
+  for (size_t b = 0; b < weights_.blocks.size(); ++b) {
+    const GraphBlock &block = weights_.blocks[b];
+    const GraphBlock *next = b + 1 < weights_.blocks.size() ? &weights_.blocks[b + 1] : nullptr;
+    parallel.for_range(n, [&](size_t begin, size_t end) {
+      std::vector<float> mean(uw);
+      std::vector<float> tmp(uw);
+      std::vector<float> wide(4 * uw);
+      for (size_t r = begin; r < end; ++r) {
+        std::fill(mean.begin(), mean.end(), 0.0F);
+        const int32_t first = graph.row_ptr[r];
+        const int32_t last = graph.row_ptr[r + 1];
+        for (int32_t e = first; e < last; ++e) {
+          const float *src = norm_a_.data() + static_cast<size_t>(graph.neighbors[static_cast<size_t>(e)]) * uw;
+          for (size_t i = 0; i < uw; ++i) {
+            mean[i] += src[i];
+          }
+        }
+        const float inv = last > first ? 1.0F / static_cast<float>(last - first) : 0.0F;
+        for (float &m : mean) {
+          m *= inv;
+        }
+        float *h = hidden_.data() + r * uw;
+        linear_row(block.projection, mean.data(), tmp.data());
+        for (size_t i = 0; i < uw; ++i) {
+          h[i] += tmp[i];
+        }
+        layer_norm_row(block.norm2, h, w, tmp.data());
+        linear_row(block.mlp0, tmp.data(), wide.data());
+        apply_row(wide.data(), wide.size(), gelu);
+        linear_row(block.mlp1, wide.data(), tmp.data());
+        for (size_t i = 0; i < uw; ++i) {
+          h[i] += tmp[i];
+        }
+        if (next != nullptr) {
+          layer_norm_row(next->norm1, h, w, norm_b_.data() + r * uw);
         }
       }
-      const float inv = end > begin ? 1.0F / static_cast<float>(end - begin) : 0.0F;
-      for (int i = 0; i < w; ++i) {
-        mean[i] *= inv;
-      }
-    }
-    linear(block.projection, tmp_b_.data(), n, tmp_a_.data());
-    for (size_t i = 0; i < nw; ++i) {
-      hidden_[i] += tmp_a_[i];
-    }
-    layer_norm(block.norm2, hidden_.data(), n, w, tmp_a_.data());
-    linear(block.mlp0, tmp_a_.data(), n, wide_.data());
-    apply(wide_, nw * 4, gelu);
-    linear(block.mlp1, wide_.data(), n, tmp_a_.data());
-    for (size_t i = 0; i < nw; ++i) {
-      hidden_[i] += tmp_a_[i];
-    }
+    });
+    std::swap(norm_a_, norm_b_);
   }
 
-  // Output norm -> heads. `tmp_b_` holds the normalized hidden state.
-  layer_norm(weights_.output_norm, hidden_.data(), n, w, tmp_b_.data());
-  linear(weights_.direction0, tmp_b_.data(), n, tmp_a_.data());
-  apply(tmp_a_, nw, silu);
-  std::vector<float> direction(n * 3);
-  linear(weights_.direction1, tmp_a_.data(), n, direction.data());
+  // Output norm -> direction head (per row). norm_b_ receives the normalized hidden state.
+  parallel.for_range(n, [&](size_t begin, size_t end) {
+    std::vector<float> tmp(uw);
+    for (size_t r = begin; r < end; ++r) {
+      float *normed = norm_b_.data() + r * uw;
+      layer_norm_row(weights_.output_norm, hidden_.data() + r * uw, w, normed);
+      linear_row(weights_.direction0, normed, tmp.data());
+      apply_row(tmp.data(), uw, silu);
+      linear_row(weights_.direction1, tmp.data(), direction_.data() + r * 3);
+    }
+  });
 
   // Scale controller on the vertex-mean of the normalized hidden state.
-  std::vector<float> pooled(static_cast<size_t>(w), 0.0F);
-  for (size_t v = 0; v < n; ++v) {
-    for (int i = 0; i < w; ++i) {
-      pooled[static_cast<size_t>(i)] += tmp_b_[v * static_cast<size_t>(w) + static_cast<size_t>(i)];
+  std::vector<float> pooled(uw, 0.0F);
+  for (size_t r = 0; r < n; ++r) {
+    const float *normed = norm_b_.data() + r * uw;
+    for (size_t i = 0; i < uw; ++i) {
+      pooled[i] += normed[i];
     }
   }
   for (float &p : pooled) {
     p /= static_cast<float>(std::max<size_t>(n, 1));
   }
-  std::vector<float> scale_hidden(static_cast<size_t>(w));
-  linear(weights_.scale0, pooled.data(), 1, scale_hidden.data());
-  apply(scale_hidden, scale_hidden.size(), silu);
-  float controller[3];
-  linear(weights_.scale1, scale_hidden.data(), 1, controller);
+  std::vector<float> scale_hidden(uw);
+  linear_row(weights_.scale0, pooled.data(), scale_hidden.data());
+  apply_row(scale_hidden.data(), uw, silu);
+  std::array<float, 3> controller{};
+  linear_row(weights_.scale1, scale_hidden.data(), controller.data());
 
   Vec3 log_scale;
   Vec3 step;
   for (int k = 0; k < 3; ++k) {
-    const float c = 2.0F * std::tanh(controller[k] / 2.0F) - 1.0F;
+    const float c = 2.0F * std::tanh(controller[static_cast<size_t>(k)] / 2.0F) - 1.0F;
     log_scale[k] = std::max(history.log_scale[k] + c, kMinLogScale);
     step[k] = std::exp(log_scale[k]);
   }
@@ -316,7 +342,7 @@ void LearnedOptimizer::forward(const std::vector<Vec3> &gradient, const History 
   update.resize(n);
   for (size_t v = 0; v < n; ++v) {
     for (int k = 0; k < 3; ++k) {
-      update[v][k] = step[k] * std::tanh(direction[v * 3 + static_cast<size_t>(k)]);
+      update[v][k] = step[k] * std::tanh(direction_[v * 3 + static_cast<size_t>(k)]);
     }
   }
   next_history.last_gradient = std::move(raw_gradient);
