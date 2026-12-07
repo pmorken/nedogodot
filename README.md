@@ -5,7 +5,7 @@ the **Neural Deformable Optimizer** ([NeDO](https://zhoujingyu.com/nedo/), [code
 to Godot. The goals are self-colliding, multi-layer cloth and volumetric soft bodies with no
 interpenetration, beyond what Godot's built-in `SoftBody3D` can do.
 
-**Status:** Phase 0 (foundations). See [docs/PLAN.md](docs/PLAN.md) for the roadmap and testing strategy.
+**Status:** Phase 1 (CPU solver and `NedoCloth3D` node) implemented, pending manual sign-off. See [docs/PLAN.md](docs/PLAN.md) for the roadmap and testing strategy.
 
 ## Setup
 

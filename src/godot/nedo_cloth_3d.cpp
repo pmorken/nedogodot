@@ -76,6 +76,9 @@ void collect_shapes(Node *node, uint32_t mask, std::vector<CollisionShape3D *> &
 
 NedoCloth3D::NedoCloth3D() {
   config_.iterations = 8;
+  // Upstream uses 2 rings, which leaves pairs near each other on the mesh unprotected by DAT;
+  // coarse cloth then shows local fold-through. 1 ring protects every non-adjacent pair.
+  config_.filter_rings = 1;
   set_physics_process(true);
 }
 
@@ -516,6 +519,11 @@ void NedoCloth3D::set_query_radius(float v) {
   }
 }
 
+void NedoCloth3D::set_self_contact_filter_rings(int v) {
+  config_.filter_rings = std::clamp(v, 1, 4);
+  mark_dirty(); // the topology filter is built with the solver
+}
+
 void NedoCloth3D::set_damping(float v) {
   config_.damping_rate = std::max(v, 0.0F);
   if (solver_) {
@@ -564,6 +572,8 @@ void NedoCloth3D::_bind_methods() {
   ClassDB::bind_method(D_METHOD("get_collider_radius"), &NedoCloth3D::get_collider_radius);
   ClassDB::bind_method(D_METHOD("set_query_radius", "value"), &NedoCloth3D::set_query_radius);
   ClassDB::bind_method(D_METHOD("get_query_radius"), &NedoCloth3D::get_query_radius);
+  ClassDB::bind_method(D_METHOD("set_self_contact_filter_rings", "rings"), &NedoCloth3D::set_self_contact_filter_rings);
+  ClassDB::bind_method(D_METHOD("get_self_contact_filter_rings"), &NedoCloth3D::get_self_contact_filter_rings);
   ClassDB::bind_method(D_METHOD("set_damping", "value"), &NedoCloth3D::set_damping);
   ClassDB::bind_method(D_METHOD("get_damping"), &NedoCloth3D::get_damping);
   ClassDB::bind_method(D_METHOD("set_gravity_scale", "value"), &NedoCloth3D::set_gravity_scale);
@@ -628,6 +638,8 @@ void NedoCloth3D::_bind_methods() {
                "set_collider_radius", "get_collider_radius");
   ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "query_radius", PROPERTY_HINT_RANGE, "0.001,0.2,0.001,suffix:m"),
                "set_query_radius", "get_query_radius");
+  ADD_PROPERTY(PropertyInfo(Variant::INT, "self_contact_filter_rings", PROPERTY_HINT_RANGE, "1,4,1"),
+               "set_self_contact_filter_rings", "get_self_contact_filter_rings");
   ADD_PROPERTY(PropertyInfo(Variant::INT, "collision_mask", PROPERTY_HINT_LAYERS_3D_PHYSICS), "set_collision_mask",
                "get_collision_mask");
 }

@@ -157,3 +157,50 @@ TEST_CASE("cloth draped over a sphere stays outside it and does not self-interse
   const Vec3 &centre = solver.positions()[static_cast<size_t>((n / 2) * n + n / 2)];
   CHECK(centre.y == doctest::Approx(0.2F).epsilon(0.05));
 }
+
+// Regression (found by the rig smoke test): upstream's default filter_rings = 2 leaves pairs within
+// two rings unprotected by DAT, so a coarse sheet draped over a sphere develops local fold-through
+// intersections (~step 96 here). With filter_rings = 1 every non-adjacent pair is protected.
+TEST_CASE("filter_rings = 1 keeps a coarse sheet draped over a sphere intersection-free") {
+  TensorArchive archive;
+  REQUIRE(archive.load_file(NEDO_WEIGHTS_PATH).ok());
+  NetworkWeights weights;
+  REQUIRE(weights.load(archive).ok());
+  const int n = 23;
+  const float size = 0.8F;
+  std::vector<Vec3> rest;
+  std::vector<std::array<int32_t, 3>> faces;
+  for (int j = 0; j < n; ++j) {
+    for (int i = 0; i < n; ++i) {
+      rest.emplace_back(-size / 2 + size * static_cast<float>(i) / (n - 1), 0.6F,
+                        -size / 2 + size * static_cast<float>(j) / (n - 1));
+    }
+  }
+  for (int j = 0; j + 1 < n; ++j) {
+    for (int i = 0; i + 1 < n; ++i) {
+      const int32_t a = j * n + i;
+      faces.push_back({a, a + n, a + 1});
+      faces.push_back({a + 1, a + n, a + n + 1});
+    }
+  }
+  ClothModel model;
+  REQUIRE(build_cloth_model(rest, faces, {}, ClothMaterial{}, model).ok());
+  Collider sphere;
+  sphere.shape = ColliderShape::Sphere;
+  sphere.radius = 0.18F;
+  sphere.previous.origin = sphere.current.origin = {0, 0.18F, 0};
+  Collider ground;
+  ground.shape = ColliderShape::Plane;
+  const std::vector<Collider> colliders = {sphere, ground};
+  SolverConfig config;
+  config.iterations = 6;
+  config.filter_rings = 1;
+  ClothSolver solver(model, weights, PhysicsParams{}, config);
+  solver.set_parallel(thread_parallel(16));
+  StepControl control;
+  control.colliders = &colliders;
+  for (int s = 0; s < 120; ++s) {
+    solver.step(control);
+    REQUIRE(count_intersections(solver.positions(), model.faces, model.edges) == 0);
+  }
+}

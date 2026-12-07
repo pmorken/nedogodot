@@ -71,6 +71,8 @@ public:
   [[nodiscard]] float get_collider_radius() const { return physics_.body_contact_radius; }
   void set_query_radius(float v);
   [[nodiscard]] float get_query_radius() const { return config_.dat.query_radius; }
+  void set_self_contact_filter_rings(int v);
+  [[nodiscard]] int get_self_contact_filter_rings() const { return config_.filter_rings; }
   void set_damping(float v);
   [[nodiscard]] float get_damping() const { return config_.damping_rate; }
   void set_gravity_scale(float v) { gravity_scale_ = v; }

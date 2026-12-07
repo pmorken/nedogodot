@@ -124,6 +124,27 @@ real time on the CPU.
 
 **Exit**: no intersections in any rig across a 60 s run; matches upstream golden trajectories.
 
+**Status (branch `phase-1-cpu-cloth`)**: implemented; awaiting manual sign-off
+(`docs/manual-tests/phase1.md`). Deviations from the deliverables above:
+- No separate `NedoCollider3D` node. `NedoCloth3D` reads ordinary `CollisionShape3D`s by
+  `collision_mask`, which is more Godot-native. (Cylinder, convex and concave shapes come in Phase 4.)
+- "Several sheets stacked" uses one `NedoCloth3D` whose mesh has disconnected layers. Contact between
+  separate cloth nodes needs a shared solver domain (`NedoWorld3D`, Phase 4).
+
+**Findings**
+- *Golden comparison over many steps:* the dynamics amplify round-off. A 1e-7 m perturbation becomes
+  about 1e-5 m within 4–5 steps once DAT truncation starts. So solver goldens compare each step from the
+  reference's exact pre-step state ("teacher forcing"), and free-running comparisons cover only the
+  first steps. The same approach will apply to GPU-vs-CPU tests in Phase 2.
+- *Upstream's `filter_rings = 2` allows local fold-through:* pairs within two rings are never protected
+  by DAT, so a coarse sheet draped over a sphere self-intersects after about 1/3 s. `NedoCloth3D`
+  defaults to 1 ring, which protects every non-adjacent pair, and exposes `self_contact_filter_rings`.
+  The core keeps upstream's default for the golden tests.
+- *Bending has no rest angle upstream* (energy is measured from flat), so cloth with a curved rest
+  shape relaxes towards flat. Revisit for garments in Phase 5.
+- *CPU cost* is dominated by the network: about 2.2 ms per iteration per 1K vertices with
+  WorkerThreadPool. Rigs with 400–500 vertices run at about 20–45 ms per frame at 5 substeps.
+
 ## Phase 2: GPU port (real time)
 
 **Deliverables**

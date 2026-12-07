@@ -1,0 +1,73 @@
+class_name NedoClothHud
+extends CanvasLayer
+## On-screen stats for every NedoCloth3D in the scene, plus the rig's key help.
+## Self-intersections are recounted every `intersection_interval` frames (it is not free).
+
+@export var help_text := ""
+@export var intersection_interval := 15
+
+var _label: Label
+var _frame := 0
+var _intersections := {}
+var _max_intersections := 0
+
+
+func _ready() -> void:
+	_label = Label.new()
+	_label.position = Vector2(12, 8)
+	_label.add_theme_font_size_override("font_size", 15)
+	_label.add_theme_color_override("font_outline_color", Color.BLACK)
+	_label.add_theme_constant_override("outline_size", 4)
+	add_child(_label)
+
+
+func _process(_delta: float) -> void:
+	_frame += 1
+	var lines := PackedStringArray()
+	lines.append("FPS %d   (Esc: back to launcher, R: restart)" % Engine.get_frames_per_second())
+	for node in get_tree().root.find_children("*", "NedoCloth3D", true, false):
+		var cloth := node as NedoCloth3D
+		var id := cloth.get_instance_id()
+		if _frame % intersection_interval == 0 or not _intersections.has(id):
+			_intersections[id] = cloth.count_self_intersections()
+			_max_intersections = maxi(_max_intersections, _intersections[id])
+		var s := cloth.get_last_step_stats()
+		if s.is_empty():
+			lines.append("%s: not running  %s" % [cloth.name, cloth.get_last_error()])
+			continue
+		(
+			lines
+			. append(
+				(
+					"%s: %d verts | %d substeps x %d iters | frame %.1f ms (%.2f ms/step)"
+					% [
+						cloth.name,
+						cloth.get_simulated_vertex_count(),
+						s.get("substeps", 0),
+						s.get("iterations", 0),
+						s.get("frame_ms", 0.0),
+						s.get("step_ms", 0.0),
+					]
+				)
+			)
+		)
+		(
+			lines
+			. append(
+				(
+					"    contacts VT %d / EE %d | detections %d | truncated %d | colliders %d | intersections %d"
+					% [
+						s.get("vt_pairs", 0),
+						s.get("ee_pairs", 0),
+						s.get("detections", 0),
+						s.get("truncated_vertices", 0),
+						s.get("colliders", 0),
+						_intersections[id],
+					]
+				)
+			)
+		)
+	lines.append("max self-intersections seen: %d (must stay 0)" % _max_intersections)
+	if not help_text.is_empty():
+		lines.append(help_text)
+	_label.text = "\n".join(lines)
