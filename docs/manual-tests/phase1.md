@@ -22,7 +22,7 @@ Esc returns to the launcher and R restarts the rig.
 | 2 | Open the rig and watch for about 10 s. | The blue sheet falls, drapes over the orange sphere, its edges reach the floor, and it settles into folds. It rests on the surfaces, never inside them. | |
 | 3 | Watch the HUD throughout. | "intersections 0" and "max self-intersections seen: 0" the whole time. VT/EE contact counts rise once folds form. | |
 | 4 | Press Space twice. | The simulation pauses and resumes. | |
-| 5 | Press I (switches to 4 iterations), then R. Press I again (12 iterations), then R. | Both versions drape without intersections. The 4-iteration version may look slightly stretchier or bouncier. The frame time scales with the iteration count. | |
+| 5 | Press I to restart the drop with 4 iterations, then press I again for 12 (a third press returns to the default 6). The HUD's "substeps × iterations" shows the current count. | Each version drapes without intersections. The 4-iteration version may look slightly stretchier or bouncier. The frame time scales with the iteration count. (R reloads the scene, which restores the default of 6 iterations.) | |
 | 6 | Record "frame ms" and "ms/step" in the table below. | | |
 
 ## Cloth Hanging (`rigs/cloth_hanging.tscn`)

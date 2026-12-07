@@ -3,7 +3,9 @@ extends NedoRig
 ## authored in the .tscn (so the editor inspector/preview can be checked); this script only adds
 ## camera, light and HUD.
 
-const HELP := "Space: pause / resume | I: toggle 4 / 12 iterations"
+const HELP := "Space: pause / resume | I: cycle 4 / 6 / 12 iterations and restart the drop"
+## Cycled by I. The drop restarts in place: R reloads the scene, which would restore the default.
+const ITERATION_CHOICES: Array[int] = [4, 6, 12]
 
 
 func _ready() -> void:
@@ -19,4 +21,6 @@ func _unhandled_input(event: InputEvent) -> void:
 		if event.keycode == KEY_SPACE:
 			cloth.simulating = not cloth.simulating
 		elif event.keycode == KEY_I:
-			cloth.iterations = 12 if cloth.iterations == 4 else 4
+			var next := (ITERATION_CHOICES.find(cloth.iterations) + 1) % ITERATION_CHOICES.size()
+			cloth.iterations = ITERATION_CHOICES[next]
+			cloth.reset_simulation()
