@@ -1,0 +1,53 @@
+// Analytic rigid colliders (plane, sphere, capsule, box) producing per-vertex contact planes,
+// the same representation upstream derives from body meshes (nedo/collision/body.py contact_point):
+// for each vertex, the closest surface point at the collider's *current* pose, the outward
+// normal there, and that surface point's motion over the step (for friction).
+#pragma once
+
+#include <array>
+#include <vector>
+
+#include "cloth_energy.h"
+#include "vec3.h"
+
+namespace nedo {
+
+// Rotation (orthonormal columns) times uniform scale, plus translation.
+struct RigidTransform {
+  std::array<Vec3, 3> basis = {Vec3{1, 0, 0}, Vec3{0, 1, 0}, Vec3{0, 0, 1}}; // columns
+  Vec3 origin;
+
+  [[nodiscard]] Vec3 apply(const Vec3 &p) const { return basis[0] * p.x + basis[1] * p.y + basis[2] * p.z + origin; }
+  [[nodiscard]] Vec3 apply_vector(const Vec3 &v) const { return basis[0] * v.x + basis[1] * v.y + basis[2] * v.z; }
+  // Inverse for an orthogonal basis with uniform scale.
+  [[nodiscard]] Vec3 inverse_apply(const Vec3 &p) const;
+  [[nodiscard]] float scale() const { return length(basis[0]); }
+};
+
+enum class ColliderShape : int { Plane = 0, Sphere = 1, Capsule = 2, Box = 3 };
+
+struct Collider {
+  ColliderShape shape = ColliderShape::Sphere;
+  float radius = 0.5F;                 // sphere, capsule (local units)
+  float half_height = 0.5F;            // capsule: half length of the core segment along local Y (excluding caps)
+  Vec3 half_extents{0.5F, 0.5F, 0.5F}; // box
+  Vec3 plane_normal{0, 1, 0};          // plane: {x : dot(n, x) = d} in local space, solid below
+  float plane_d = 0.0F;
+  float margin = 0.0F;     // world-space offset of the surface along its normal (inflates the shape)
+  RigidTransform previous; // pose at the start of the step
+  RigidTransform current;  // pose at the end of the step
+};
+
+struct SurfaceHit {
+  Vec3 point;  // closest surface point (world)
+  Vec3 normal; // outward unit normal (world)
+  float signed_distance = 0.0F;
+};
+
+// Closest point / outward normal / signed distance of a world point against a collider at `pose`.
+SurfaceHit closest_surface(const Collider &collider, const RigidTransform &pose, const Vec3 &x);
+
+// Fills one contact plane per (vertex, collider): out.shapes = colliders.size().
+void build_body_planes(const std::vector<Collider> &colliders, const std::vector<Vec3> &positions, BodyPlanes &out);
+
+} // namespace nedo

@@ -104,6 +104,11 @@ StepStats ClothSolver::step(const StepControl &control) {
   const float dt = physics_.dt;
 
   // --- prepare ---------------------------------------------------------------------------------
+  const BodyPlanes *body = control.body;
+  if (control.colliders != nullptr && !control.colliders->empty()) {
+    build_body_planes(*control.colliders, positions_, collider_planes_);
+    body = &collider_planes_;
+  }
   if (!has_previous_velocity_) {
     previous_velocity_ = velocity_;
     has_previous_velocity_ = true;
@@ -168,7 +173,7 @@ StepStats ClothSolver::step(const StepControl &control) {
   std::vector<Vec3> projected;
   History next;
   for (int it = 0; it < config_.iterations; ++it) {
-    cloth_gradient(model_, physics_, candidate, inertial, positions_, control.body, gradient, pairs);
+    cloth_gradient(model_, physics_, candidate, inertial, positions_, body, gradient, pairs);
     optimizer_.forward(gradient, history_, model_.pinned, graph_, update, next, parallel_);
     for (size_t i = 0; i < n; ++i) {
       proposal[i] = candidate[i] + update[i];

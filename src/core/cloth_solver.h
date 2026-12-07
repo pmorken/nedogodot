@@ -14,6 +14,7 @@
 
 #include "cloth_energy.h"
 #include "cloth_model.h"
+#include "colliders.h"
 #include "contact_detection.h"
 #include "dat.h"
 #include "network.h"
@@ -40,6 +41,9 @@ using ContactDetector = std::function<void(const std::vector<Vec3> &positions, C
 struct StepControl {
   const std::vector<Vec3> *pin_targets = nullptr; // one per pinned vertex, in pin_indices() order
   const BodyPlanes *body = nullptr;               // per-vertex collider planes (may be null)
+  // Analytic colliders; when non-empty they replace `body` with planes built at the start-of-step
+  // positions (as upstream queries body contact once per step).
+  const std::vector<Collider> *colliders = nullptr;
 };
 
 // Complete dynamic state, for save/restore and step-by-step comparison against references.
@@ -117,6 +121,7 @@ private:
   ContactSnapshot snapshot_;
   bool has_snapshot_ = false;
   StepStats stats_;
+  BodyPlanes collider_planes_;
 };
 
 } // namespace nedo
