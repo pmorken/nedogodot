@@ -1,0 +1,194 @@
+# nedogodot: development plan
+
+Goal: bring the **Neural Deformable Optimizer** (NeDO; Zhou, Zhou, Cao, Macklin, Chen 2026,
+<https://zhoujingyu.com/nedo/>, <https://github.com/zhojyu/nedo>) to Godot 4.7 as a C++ GDExtension.
+The focus is on things Godot can't do today, or does far too slowly:
+
+- cloth with robust **self-collision** and **multiple layers**, and no interpenetration
+- **volumetric soft bodies** (Stable Neo-Hookean FEM)
+- later: garments on animated characters, stitched panels, and editor drape/bake tools
+
+Target: desktop, **Forward+ renderer** (Vulkan / D3D12), GPU compute through `RenderingDevice`.
+
+## How NeDO works (summary)
+
+Each time step solves implicit Euler as energy minimization. A predict step gives an inertial
+target. Then *K* iterations each do:
+
+1. Compute the gradient of the incremental potential (inertia + elasticity + bending + gravity +
+   contact + friction).
+2. A small graph network (about 114K parameters) maps per-vertex features (gradient, last
+   gradient, last update) to an update direction per vertex and a global per-axis step size.
+3. **DAT** (divide and truncate) clips the update so that no primitive pair can pass through each
+   other. The state stays free of intersections after every iteration.
+
+The physics is all hand-written energy kernels; only the step proposal is learned. So materials,
+stitches and tet elasticity work with the pretrained weights and don't need retraining.
+
+## Architecture
+
+```
+src/core/     Pure C++17 (namespace nedo; godot-cpp builds with C++17, exceptions off). No Godot dependency. All the simulation math.
+              The CPU reference and source of truth that the GPU kernels are validated against.
+src/godot/    GDExtension bindings: nodes, resources, editor plugins. Thin wrappers around core.
+src/gpu/      (Phase 2+) GLSL compute shaders + RenderingDevice orchestration.
+tests/core/   doctest unit tests for src/core (native executable, no Godot needed).
+tests/fixtures/ Golden data produced by tools/reference from the upstream Python implementation.
+project/      Godot project: addons/nedogodot (the shippable addon), rigs/ (manual test rigs),
+              tests/ (GDScript integration tests run headless).
+tools/        check.py (quality gate), reference/ (weight conversion + fixture generation).
+thirdparty/   doctest (vendored), nedo (upstream, git submodule pinned to a commit).
+```
+
+## Quality gates (each phase must pass these)
+
+`python tools/check.py` runs the whole gate. It must pass before any merge to `main`:
+
+| Check | Tool | Scope |
+|---|---|---|
+| C++ formatting | clang-format (`.clang-format`) | `src/`, `tests/` |
+| C++ static analysis | clang-tidy (`.clang-tidy`) | `src/core/` |
+| Compiler warnings | MSVC `/W4 /WX` | `src/core/`, `tests/` |
+| Unit + golden tests | doctest (`bin/nedo_tests`) | `src/core/` |
+| Integration tests | headless Godot + `project/tests/run_tests.gd` | bindings |
+| Python lint | ruff | `tools/` |
+| GDScript lint/format | gdlint / gdformat | `project/` (excluding `.godot/`) |
+
+Workflow: one branch per phase (or per sizeable chunk of a phase), merged to `main` when its
+gate passes and its manual-test checklist is signed off. Commits follow the "imperative summary +
+body" style.
+
+## Testing strategy
+
+1. **Unit tests**: small, analytic checks. Examples: an energy is zero at rest; the gradient matches
+   central finite differences; a contact potential is C¹; DAT never produces an intersection.
+2. **Golden tests**: the upstream Python/Warp code (run on CPU) produces fixtures with given
+   inputs and outputs. The C++ core must match within tolerances. This is how we know the port
+   is faithful.
+3. **GPU-vs-CPU tests** (Phase 2+): the same inputs go through the compute shaders and the C++
+   core, and the outputs are compared. These need a GPU, so they run in a windowed Godot instance
+   rather than headless.
+4. **Integration tests**: GDScript tests run in headless Godot. They check nodes, properties,
+   signals and resource loading.
+5. **Manual tests**: each phase has a checklist in `docs/manual-tests/phaseN.md` and one or more
+   rig scenes in `project/rigs/`, so a person can see the behaviour and judge it.
+
+---
+
+## Phase 0: Foundations
+
+**Deliverables**
+- Repo layout above, SConstruct targets: extension (default), `tests=yes` (test executable).
+- Tooling: clang-format, clang-tidy, ruff, gdtoolkit, `tools/check.py`, `.editorconfig`.
+- `tools/reference/convert_weights.py`: checkpoint → `nedo_default.nedow` (simple, documented
+  binary format; loaded with `torch.load(weights_only=True)`, never the full pickle load).
+- `tools/reference/make_fixtures.py`: golden fixtures for the network forward pass and the cloth
+  energy and gradient. The network runs through upstream PyTorch; the energy through upstream
+  Warp kernels on CPU.
+- `src/core`: math types, weight loader, `LearnedOptimizer` forward pass, cloth model build
+  (rest shape, `Dm⁻¹`, areas, masses, edges, bending hinges), cloth energy and gradient
+  (inertia, gravity, StVK-like stretching with C¹ extension, dihedral bending).
+- Godot: `NedoDiagnostics` class (version, weight load check, network benchmark).
+
+**Automated tests**: network forward vs golden; model build vs golden; energy and gradient vs
+golden; gradient vs finite differences; weight-file round trip and corruption handling.
+
+**Manual tests** (`docs/manual-tests/phase0.md`, rig `project/rigs/phase0_diagnostics.tscn`):
+open the rig in the editor and run it. It loads the weights, prints a version and parameter
+count, and benchmarks the network on CPU at a few mesh sizes.
+
+**Exit**: the gate is green, and the C++ network and energy match upstream to about 1e-5 relative.
+
+## Phase 1: CPU solver and first cloth node
+
+**Deliverables**
+- `src/core`: full time step: predict (inertial/adaptive init), iterate (gradient → network →
+  update → pins → DAT), finish (velocities). Contact: spatial hash broad phase for VT and EE
+  pairs with topology filtering (n-ring), cloth contact energy and friction, DAT truncation.
+  Analytic colliders (plane, sphere, capsule, box) as body contact planes.
+- Godot: `NedoCloth3D` (MeshInstance3D-based). Takes a source mesh, pinned vertices (vertex
+  group/colour or a list), material properties, iterations and substeps. Runs on CPU, multithreaded
+  through `WorkerThreadPool`. `NedoCollider3D` reads a Godot `Shape3D` (plane, sphere, capsule,
+  box).
+
+**Automated tests**: step vs upstream golden trajectories (a few steps of a small sheet, with and
+without self-contact); DAT invariants (no VT/EE crossing after any iteration, on randomized
+cases); hash-grid pair sets vs brute force; collider SDFs vs analytic; integration tests for node
+properties.
+
+**Manual tests / rigs**: `rigs/cloth_hanging.tscn` (pinned flag, wind toggle), `rigs/cloth_drop_sphere.tscn`
+(sheet onto a sphere and onto the floor), `rigs/cloth_self_fold.tscn` (a sheet dropped onto itself,
+to check self-collision), `rigs/cloth_layers.tscn` (several sheets stacked). On-screen HUD shows
+step time, iterations, contact counts and intersection count. Small meshes, so these may run below
+real time on the CPU.
+
+**Exit**: no intersections in any rig across a 60 s run; matches upstream golden trajectories.
+
+## Phase 2: GPU port (real time)
+
+**Deliverables**
+- Compute shaders: predict, energy gradient, network (encoder, graph mean, block, heads,
+  global pooling), hash grid build/query, contact gradient, DAT. All of them run on the main
+  `RenderingDevice`, so their buffers can feed rendering directly.
+- Rendering without CPU readback: positions written to a texture, `Texture2DRD`, a vertex shader
+  that moves the mesh, and normals computed on the GPU.
+- `NedoCloth3D.backend = GPU | CPU` (CPU stays for debugging and for golden comparisons).
+
+**Automated tests**: GPU-vs-CPU comparisons for every kernel and for a full step (windowed test
+runner); performance regression benchmark logged to CSV.
+
+**Manual tests / rigs**: all Phase 1 rigs switched to GPU; `rigs/stress.tscn` (scales mesh
+resolution, shows a frame-time graph); visually compare CPU and GPU running side by side.
+
+**Exit**: a 3K-vertex sheet runs at 60 fps with 5 iterations and 5 substeps on the dev GPU;
+GPU matches CPU within tolerance.
+
+## Phase 3: Volumetric soft bodies
+
+**Deliverables**
+- `src/core` and GPU: tet model build, Stable Neo-Hookean energy and gradient (Lamé shift), the
+  surface-only contact detector with rest-exclusion radius, tet-graph edges for the network.
+- `NedoSoftBody3D`: imports tet meshes (`.msh` / `.node` / `.ele` and a simple JSON). The
+  render mesh is the surface, or an embedded high-res mesh skinned to the tets with barycentric
+  weights.
+
+**Automated tests**: tet energy and gradient vs upstream golden data and finite differences; a
+cube under gravity settles to the analytic sag within tolerance; inverted tets recover.
+
+**Manual tests / rigs**: `rigs/soft_drop.tscn` (squishy ball, E = 30/100/300 kPa switchable),
+`rigs/soft_beam.tscn` (cantilever beam, stiffness-ratio and mass-ratio variants matching upstream
+demos), `rigs/soft_recover.tscn` (teapot recovering from flattened and randomized states).
+
+**Exit**: upstream squishy-ball and beam scenes behave the same, in real time on the GPU.
+
+## Phase 4: Colliders and interaction
+
+**Deliverables**: triangle-mesh colliders (static and animated, through `MeshInstance3D` or
+`CollisionShape3D` with `ConcavePolygonShape3D`), kinematic motion through node transforms, mouse
+grab/pull (like the upstream web demo), signals on contact, cloth to soft-body contact, and
+several objects in one solver domain (`NedoWorld3D`).
+
+**Manual tests / rigs**: `rigs/interactive_pull.tscn`, `rigs/rotating_sphere_layers.tscn` (five
+sheets on a rotating sphere, matching upstream), `rigs/cloth_on_softbody.tscn`.
+
+## Phase 5: Characters
+
+Skinned-mesh colliders (GPU skinning from `Skeleton3D` poses), bone attachments, the coupled
+cloth-and-body stepper for fast motion, and stitching energy.
+Rig: Mixamo-style character with a dress and a jacket, looping dance animation.
+
+## Phase 6: Editor tools
+
+Stitch panels into a garment, drape/settle in the editor and save the result, and bake to a vertex
+animation texture for low-end playback.
+
+## Out of scope
+
+Training (upstream hasn't released it; the pretrained weights generalize), tearing/plasticity/fracture
+(not in upstream's released code), two-way coupling into Jolt rigid bodies (maybe later).
+
+## Licensing
+
+Upstream NeDO and the DAT code adapted from Newton are Apache-2.0. Ported files keep attribution
+headers, and `THIRD_PARTY_NOTICES.md` lists them. The pretrained checkpoint was trained on HOOD /
+ContourCraft / VTO data; check those terms before any commercial release.

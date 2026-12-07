@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.nta binary
+*.nedow binary
+*.png binary
+*.pt binary

@@ -1,0 +1,6 @@
+line-length = 120
+target-version = "py313"
+extend-exclude = ["thirdparty", "godot-cpp", ".venv"]
+
+[lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "NPY"]

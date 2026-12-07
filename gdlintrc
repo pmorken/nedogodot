@@ -1,0 +1,4 @@
+max-line-length: 120
+excluded_directories: !!set
+  .godot: null
+  addons: null

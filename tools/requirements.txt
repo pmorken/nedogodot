@@ -1,0 +1,13 @@
+# Dev/reference tooling for nedogodot (not needed to build the extension).
+# Install: python -m venv .venv && .venv/Scripts/python -m pip install -r tools/requirements.txt
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.14.1
+numpy==2.5.3
+warp-lang==1.18.0
+PyYAML==6.0.3
+pytest==9.0.1
+ruff==0.14.8
+gdtoolkit==4.5.0
+scons==4.10.1
+scipy==1.18.1
+trimesh==5.1.1
