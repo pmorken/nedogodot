@@ -161,7 +161,8 @@ func test_rendered_mesh_property_is_not_saved() -> void:
 	root.add_child(cloth)
 	cloth.owner = root
 	check_eq(packed.pack(root), OK, "pack scene")
-	var copy := packed.instantiate().get_child(0) as NedoCloth3D
+	var loaded := packed.instantiate()
+	var copy := loaded.get_child(0) as NedoCloth3D
 	check(copy.cloth_mesh != null, "cloth_mesh survives a save/load")
-	copy.free()
+	loaded.free()
 	root.free()

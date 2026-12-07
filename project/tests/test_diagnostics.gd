@@ -41,3 +41,14 @@ func test_benchmarks_run_on_small_grids() -> void:
 func test_benchmark_rejects_bad_arguments() -> void:
 	check(not NedoDiagnostics.benchmark_network(WEIGHTS, 1, 1)["ok"], "grid_size 1 accepted")
 	check(not NedoDiagnostics.benchmark_cloth_gradient(8, 0)["ok"], "0 iterations accepted")
+
+
+func test_gpu_diagnostics_degrade_gracefully() -> void:
+	# Headless runs have no RenderingDevice: the GPU entry points must explain that, not crash.
+	var info := NedoGpuDiagnostics.get_device_info()
+	if info["available"]:
+		return  # running windowed; covered by res://tests/gpu
+	check(not String(info["error"]).is_empty(), "unavailable device without an explanation")
+	var report := NedoGpuDiagnostics.check_kernels(16, 1)
+	check(not report["ok"], "kernel check claimed success without a device")
+	check(not String(report["error"]).is_empty(), "kernel check failed without an explanation")

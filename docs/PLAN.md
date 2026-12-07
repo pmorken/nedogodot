@@ -31,7 +31,7 @@ stitches and tet elasticity work with the pretrained weights and don't need retr
 src/core/     Pure C++17 (namespace nedo; godot-cpp builds with C++17, exceptions off). No Godot dependency. All the simulation math.
               The CPU reference and source of truth that the GPU kernels are validated against.
 src/godot/    GDExtension bindings: nodes, resources, editor plugins. Thin wrappers around core.
-src/gpu/      (Phase 2+) GLSL compute shaders + RenderingDevice orchestration.
+src/gpu/      (Phase 2+) GLSL compute shaders (src/gpu/shaders) + RenderingDevice orchestration.
 tests/core/   doctest unit tests for src/core (native executable, no Godot needed).
 tests/fixtures/ Golden data produced by tools/reference from the upstream Python implementation.
 project/      Godot project: addons/nedogodot (the shippable addon), rigs/ (manual test rigs),
@@ -162,6 +162,18 @@ resolution, shows a frame-time graph); visually compare CPU and GPU running side
 
 **Exit**: a 3K-vertex sheet runs at 60 fps with 5 iterations and 5 substeps on the dev GPU;
 GPU matches CPU within tolerance.
+
+**Chunks** (one checklist section each in `docs/manual-tests/phase2.md`)
+1. Infrastructure: GLSL embedded at build time (`tools/build/embed_shaders.py`, includes expanded),
+   `src/gpu` RAII layer over `RenderingDevice` (device, kernel cache, buffers, compute lists), first
+   kernel (`predict`) with the CPU step refactored into `src/core/predict`, `NedoGpuDiagnostics`,
+   windowed GPU test runner and a `gpu` gate step, `rigs/gpu_diagnostics.tscn`. *Done.*
+2. Per-vertex physics: inertia, stretching, bending, gravity and collider contact gradients.
+3. The network (encoder, graph mean, block, heads, global pooling).
+4. Contact detection (hash grid), cloth self-contact gradient and DAT.
+5. Full step on the GPU without readback; `Texture2DRD` vertex displacement and GPU normals;
+   `NedoCloth3D.backend`.
+6. `rigs/stress.tscn`, CPU/GPU side by side, CSV benchmark log.
 
 ## Phase 3: Volumetric soft bodies
 

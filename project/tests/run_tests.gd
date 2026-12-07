@@ -1,10 +1,12 @@
 extends SceneTree
-## Headless test runner: godot --headless --path project -s res://tests/run_tests.gd
-## Runs every `test_*` method of every res://tests/test_*.gd script. Exit code 1 on failure.
+## Test runner: godot --headless --path project -s res://tests/run_tests.gd [-- --dir=res://tests/gpu]
+## Runs every `test_*` method of every test_*.gd script in the directory (default res://tests).
+## GPU tests (res://tests/gpu) need a RenderingDevice, so run them windowed (without --headless).
+## Exit code 1 on failure.
 ## Tests start on the first frame: in _initialize() the root is not inside the tree yet, so nodes
 ## added there would never become part of the scene.
 
-const TEST_DIR := "res://tests"
+const DEFAULT_DIR := "res://tests"
 
 var _started := false
 
@@ -16,13 +18,21 @@ func _process(_delta: float) -> bool:
 	return false
 
 
+func _test_dir() -> String:
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--dir="):
+			return arg.trim_prefix("--dir=")
+	return DEFAULT_DIR
+
+
 func _run_all() -> void:
 	var failed := 0
 	var passed := 0
-	for file in DirAccess.get_files_at(TEST_DIR):
+	var test_dir := _test_dir()
+	for file in DirAccess.get_files_at(test_dir):
 		if not (file.begins_with("test_") and file.ends_with(".gd")) or file == "test_case.gd":
 			continue
-		var script: GDScript = load(TEST_DIR.path_join(file))
+		var script: GDScript = load(test_dir.path_join(file))
 		for method in script.get_script_method_list():
 			var method_name: String = method["name"]
 			if not method_name.begins_with("test_"):

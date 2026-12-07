@@ -113,29 +113,16 @@ StepStats ClothSolver::step(const StepControl &control) {
     previous_velocity_ = velocity_;
     has_previous_velocity_ = true;
   }
-  const float damping = config_.damping_rate != 0.0F ? std::exp(-config_.damping_rate * dt) : 1.0F;
-  const float vel_scale = dt * damping;
-  const float gravity_step = physics_.gravity * (dt * dt);
-  std::vector<Vec3> inertial(n);
-  for (size_t i = 0; i < n; ++i) {
-    inertial[i] = positions_[i] + vel_scale * velocity_[i];
-  }
-  const bool separate_target = config_.initialization != Initialization::Inertial && gravity_step != 0.0F;
+  PredictParams predict_params;
+  predict_params.dt = dt;
+  predict_params.velocity_scale = dt * (config_.damping_rate != 0.0F ? std::exp(-config_.damping_rate * dt) : 1.0F);
+  predict_params.gravity_step = physics_.gravity * (dt * dt);
+  predict_params.initialization = config_.initialization;
+  const bool separate_target = has_separate_target(predict_params);
+  std::vector<Vec3> inertial;
   std::vector<Vec3> target;
-  if (separate_target) {
-    target = inertial;
-    for (size_t i = 0; i < n; ++i) {
-      float dy = gravity_step;
-      if (config_.initialization == Initialization::Adaptive) {
-        dy = std::clamp((previous_velocity_[i].y - velocity_[i].y) * dt, 0.0F, gravity_step);
-      }
-      target[i].y = inertial[i].y - dy;
-    }
-  }
-  apply_pins(inertial, control);
-  if (separate_target) {
-    apply_pins(target, control);
-  }
+  predict(predict_params, positions_, velocity_, previous_velocity_, pin_indices_, control.pin_targets, inertial,
+          target);
 
   std::vector<Vec3> candidate;
   if (config_.self_collision) {

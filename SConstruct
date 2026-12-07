@@ -9,6 +9,8 @@ Common options (from godot-cpp): target=template_debug|template_release, dev_bui
 """
 
 import os
+import sys
+from pathlib import Path
 
 env = SConscript("godot-cpp/SConstruct", {"api_version": "4.7"})
 
@@ -19,6 +21,7 @@ IS_MSVC = env.get("is_msvc", False)
 
 core_sources = sorted(Glob("src/core/*.cpp", strings=True))
 godot_sources = sorted(Glob("src/godot/*.cpp", strings=True))
+gpu_sources = sorted(Glob("src/gpu/*.cpp", strings=True))
 test_sources = sorted(Glob("tests/core/*.cpp", strings=True))
 
 
@@ -31,10 +34,37 @@ def strict(e):
     return e
 
 
+# --- Embedded compute shaders ----------------------------------------------------------------
+sys.path.insert(0, os.path.join(ROOT, "tools", "build"))
+import embed_shaders  # noqa: E402
+
+
+def build_shader_header(target, source, env):
+    kernels = [os.path.abspath(str(s)) for s in source if os.path.dirname(os.path.abspath(str(s))).endswith("shaders")]
+    include_dir = os.path.join(ROOT, "src", "gpu", "shaders", "include")
+    try:
+        embed_shaders.write(Path(str(target[0])), [Path(k) for k in kernels], Path(include_dir))
+    except embed_shaders.EmbedError as error:
+        print(f"error: {error}")
+        return 1
+    return None
+
+
+shader_header = env.Command(
+    "build/gen/nedo_shaders.gen.h",
+    sorted(Glob("src/gpu/shaders/*.glsl", strings=True))
+    + sorted(Glob("src/gpu/shaders/include/*.glsl", strings=True))
+    + ["tools/build/embed_shaders.py"],
+    Action(build_shader_header, "Embedding compute shaders -> $TARGET"),
+)
+
 # --- Extension -------------------------------------------------------------------------------
 ext_env = strict(env.Clone())
-ext_env.Append(CPPPATH=["src/core", "src/godot"])
-ext_objects = [ext_env.SharedObject(f"build/ext/{os.path.splitext(s)[0]}", s) for s in core_sources + godot_sources]
+ext_env.Append(CPPPATH=["src/core", "src/godot", "src/gpu", "#build/gen"])
+ext_objects = [
+    ext_env.SharedObject(f"build/ext/{os.path.splitext(s)[0]}", s) for s in core_sources + godot_sources + gpu_sources
+]
+ext_env.Depends(ext_objects, shader_header)
 
 if env["platform"] == "macos":
     library = ext_env.SharedLibrary(

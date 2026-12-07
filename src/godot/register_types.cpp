@@ -8,6 +8,7 @@
 
 #include "nedo_cloth_3d.h"
 #include "nedo_diagnostics.h"
+#include "nedo_gpu_diagnostics.h"
 
 using namespace godot;
 
@@ -17,6 +18,7 @@ void initialize_nedogodot_module(ModuleInitializationLevel p_level) {
   }
   GDREGISTER_CLASS(NedoDiagnostics);
   GDREGISTER_CLASS(NedoCloth3D);
+  GDREGISTER_CLASS(NedoGpuDiagnostics);
 }
 
 void uninitialize_nedogodot_module(ModuleInitializationLevel p_level) {

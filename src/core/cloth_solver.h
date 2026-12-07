@@ -19,11 +19,10 @@
 #include "dat.h"
 #include "network.h"
 #include "parallel.h"
+#include "predict.h"
 #include "vec3.h"
 
 namespace nedo {
-
-enum class Initialization : int { Inertial = 0, Adaptive = 1, Gravity = 2 };
 
 struct SolverConfig {
   int iterations = 10;

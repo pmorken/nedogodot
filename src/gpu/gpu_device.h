@@ -1,0 +1,130 @@
+// Thin RAII layer over Godot's RenderingDevice for compute work.
+//
+//   Device   - a RenderingDevice (a private local one, or the main renderer's) plus a cache of
+//              compiled kernels (shader + compute pipeline) built from the embedded GLSL.
+//   Buffer   - a storage buffer owned by a Device, freed on destruction; byte or Vec3 upload and download.
+//   Commands - one compute list: dispatch(kernel, buffers, push constants, element count), barrier().
+//
+// Kernels bind their storage buffers at set 0, bindings 0..N-1, in the order given to dispatch().
+// Uniform sets are cached per (kernel, buffer list) and rebuilt when Godot invalidates them (it
+// does when a member buffer is freed).
+//
+// Threading: a local device may be used from any single thread. The main device must be used on
+// the rendering thread (or the main thread with the single-threaded rendering model).
+#pragma once
+
+#include <cstdint>
+#include <initializer_list>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <godot_cpp/classes/rendering_device.hpp>
+#include <godot_cpp/variant/rid.hpp>
+#include <godot_cpp/variant/string.hpp>
+
+#include "vec3.h"
+
+namespace nedo::gpu {
+
+constexpr uint32_t kGroupSize = 64; // NEDO_GROUP_SIZE in shaders/include/common.glsl
+
+struct Kernel {
+  std::string name;
+  godot::RID shader;
+  godot::RID pipeline;
+};
+
+class Buffer;
+
+class Device {
+public:
+  // A private RenderingDevice: work is submitted and waited on explicitly (wait()). Fails when the
+  // renderer is not RenderingDevice-based (e.g. --headless or the Compatibility renderer).
+  static std::unique_ptr<Device> create_local(godot::String &error);
+  // The main renderer's device (shares resources with rendering; submitted at frame end).
+  static std::unique_ptr<Device> main_device(godot::String &error);
+
+  Device(const Device &) = delete;
+  Device &operator=(const Device &) = delete;
+  ~Device();
+
+  [[nodiscard]] godot::RenderingDevice *rd() const { return rd_; }
+  [[nodiscard]] bool is_local() const { return owned_; }
+  [[nodiscard]] godot::String device_name() const;
+  [[nodiscard]] godot::String vendor_name() const;
+
+  // Compiles (once) and returns the embedded kernel `name` (file stem in src/gpu/shaders), or null
+  // with `error` set.
+  const Kernel *kernel(const std::string &name, godot::String &error);
+  // Compiles arbitrary GLSL compute source (for tests of the error path). Returns a kernel owned
+  // by the device, or null with `error` set.
+  const Kernel *compile(const std::string &name, const godot::String &source, godot::String &error);
+
+  // Local device: submit recorded work and block until it completes. Main device: no-op (reads
+  // through Buffer::download synchronise implicitly).
+  void wait();
+
+  godot::RID uniform_set(const Kernel &kernel, const std::vector<const Buffer *> &buffers);
+
+private:
+  Device(godot::RenderingDevice *rd, bool owned) : rd_(rd), owned_(owned) {}
+
+  godot::RenderingDevice *rd_;
+  bool owned_;
+  std::map<std::string, std::unique_ptr<Kernel>> kernels_;
+  std::map<std::vector<int64_t>, godot::RID> uniform_sets_;
+};
+
+class Buffer {
+public:
+  Buffer() = default;
+  // A storage buffer of `bytes` (at least 16), optionally initialised from `data`.
+  Buffer(Device &device, uint32_t bytes, const void *data = nullptr);
+  Buffer(const Buffer &) = delete;
+  Buffer &operator=(const Buffer &) = delete;
+  Buffer(Buffer &&other) noexcept;
+  Buffer &operator=(Buffer &&other) noexcept;
+  ~Buffer();
+
+  static Buffer from_vec3(Device &device, const std::vector<Vec3> &values);
+  static Buffer from_floats(Device &device, const std::vector<float> &values);
+  static Buffer from_ints(Device &device, const std::vector<int32_t> &values);
+
+  [[nodiscard]] bool valid() const { return device_ != nullptr && rid_.is_valid(); }
+  [[nodiscard]] const godot::RID &rid() const { return rid_; }
+  [[nodiscard]] uint32_t size() const { return size_; }
+
+  void upload(const void *data, uint32_t bytes, uint32_t offset = 0);
+  void download(void *out, uint32_t bytes, uint32_t offset = 0) const;
+  [[nodiscard]] std::vector<Vec3> download_vec3(size_t count) const;
+
+private:
+  void release();
+
+  Device *device_ = nullptr;
+  godot::RID rid_;
+  uint32_t size_ = 0;
+};
+
+class Commands {
+public:
+  explicit Commands(Device &device);
+  Commands(const Commands &) = delete;
+  Commands &operator=(const Commands &) = delete;
+  ~Commands(); // ends the compute list
+
+  // Dispatches ceil(elements / kGroupSize) groups. `push` (push_bytes, a multiple of 16) must match
+  // the kernel's push constant block. Nothing is dispatched for elements == 0.
+  void dispatch(const Kernel &kernel, std::initializer_list<const Buffer *> buffers, const void *push,
+                uint32_t push_bytes, uint32_t elements);
+  // Makes writes from earlier dispatches visible to later ones.
+  void barrier();
+
+private:
+  Device &device_;
+  int64_t list_;
+};
+
+} // namespace nedo::gpu

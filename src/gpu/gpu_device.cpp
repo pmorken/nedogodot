@@ -1,0 +1,269 @@
+#include "gpu_device.h"
+
+#include <algorithm>
+#include <cstring>
+#include <utility>
+
+#include <godot_cpp/classes/rd_shader_source.hpp>
+#include <godot_cpp/classes/rd_shader_spirv.hpp>
+#include <godot_cpp/classes/rd_uniform.hpp>
+#include <godot_cpp/classes/rendering_server.hpp>
+#include <godot_cpp/core/memory.hpp>
+#include <godot_cpp/variant/packed_byte_array.hpp>
+#include <godot_cpp/variant/typed_array.hpp>
+
+#include "nedo_shaders.gen.h"
+
+using godot::PackedByteArray;
+using godot::RenderingDevice;
+using godot::RID;
+using godot::String;
+
+namespace nedo::gpu {
+
+static_assert(sizeof(Vec3) == 3 * sizeof(float), "Vec3 arrays must match the shaders' packed float layout");
+
+namespace {
+
+constexpr uint32_t kMinBufferBytes = 16;
+constexpr size_t kUniformSetCachePurge = 256;
+
+PackedByteArray to_bytes(const void *data, uint32_t bytes) {
+  PackedByteArray out;
+  out.resize(bytes);
+  if (data != nullptr && bytes > 0) {
+    std::memcpy(out.ptrw(), data, bytes);
+  }
+  return out;
+}
+
+} // namespace
+
+// ------------------------------------------------------------------------------------------------
+// Device
+// ------------------------------------------------------------------------------------------------
+
+std::unique_ptr<Device> Device::create_local(String &error) {
+  godot::RenderingServer *rs = godot::RenderingServer::get_singleton();
+  RenderingDevice *rd = rs != nullptr ? rs->create_local_rendering_device() : nullptr;
+  if (rd == nullptr) {
+    error = "No RenderingDevice available (headless, or a non-RenderingDevice renderer such as Compatibility).";
+    return nullptr;
+  }
+  return std::unique_ptr<Device>(new Device(rd, true));
+}
+
+std::unique_ptr<Device> Device::main_device(String &error) {
+  godot::RenderingServer *rs = godot::RenderingServer::get_singleton();
+  RenderingDevice *rd = rs != nullptr ? rs->get_rendering_device() : nullptr;
+  if (rd == nullptr) {
+    error = "The renderer has no RenderingDevice (use Forward+ or Mobile).";
+    return nullptr;
+  }
+  return std::unique_ptr<Device>(new Device(rd, false));
+}
+
+Device::~Device() {
+  for (auto &[key, set] : uniform_sets_) {
+    if (rd_->uniform_set_is_valid(set)) {
+      rd_->free_rid(set);
+    }
+  }
+  for (auto &[name, kernel] : kernels_) {
+    if (rd_->compute_pipeline_is_valid(kernel->pipeline)) {
+      rd_->free_rid(kernel->pipeline);
+    }
+    if (kernel->shader.is_valid()) {
+      rd_->free_rid(kernel->shader);
+    }
+  }
+  if (owned_) {
+    godot::memdelete(rd_);
+  }
+}
+
+String Device::device_name() const { return rd_->get_device_name(); }
+
+String Device::vendor_name() const { return rd_->get_device_vendor_name(); }
+
+const Kernel *Device::kernel(const std::string &name, String &error) {
+  const auto found = kernels_.find(name);
+  if (found != kernels_.end()) {
+    return found->second.get();
+  }
+  for (const shaders::EmbeddedShader &shader : shaders::kAll) {
+    if (name == shader.name) {
+      return compile(name, String::utf8(shader.source), error);
+    }
+  }
+  error = String("Unknown kernel: ") + String::utf8(name.c_str());
+  return nullptr;
+}
+
+const Kernel *Device::compile(const std::string &name, const String &source, String &error) {
+  godot::Ref<godot::RDShaderSource> shader_source;
+  shader_source.instantiate();
+  shader_source->set_language(RenderingDevice::SHADER_LANGUAGE_GLSL);
+  shader_source->set_stage_source(RenderingDevice::SHADER_STAGE_COMPUTE, source);
+  const godot::Ref<godot::RDShaderSPIRV> spirv = rd_->shader_compile_spirv_from_source(shader_source);
+  const String label = String::utf8(name.c_str());
+  if (spirv.is_null()) {
+    error = "Kernel " + label + ": SPIR-V compilation returned nothing.";
+    return nullptr;
+  }
+  const String compile_error = spirv->get_stage_compile_error(RenderingDevice::SHADER_STAGE_COMPUTE);
+  if (!compile_error.is_empty()) {
+    error = "Kernel " + label + " failed to compile:\n" + compile_error;
+    return nullptr;
+  }
+  auto kernel = std::make_unique<Kernel>();
+  kernel->name = name;
+  kernel->shader = rd_->shader_create_from_spirv(spirv, label);
+  if (!kernel->shader.is_valid()) {
+    error = "Kernel " + label + ": shader creation failed.";
+    return nullptr;
+  }
+  kernel->pipeline = rd_->compute_pipeline_create(kernel->shader);
+  if (!kernel->pipeline.is_valid()) {
+    rd_->free_rid(kernel->shader);
+    error = "Kernel " + label + ": compute pipeline creation failed.";
+    return nullptr;
+  }
+  auto &slot = kernels_[name];
+  if (slot) { // recompiling under an existing name: release the old objects
+    rd_->free_rid(slot->shader);
+  }
+  slot = std::move(kernel);
+  return slot.get();
+}
+
+void Device::wait() {
+  if (owned_) {
+    rd_->submit();
+    rd_->sync();
+  }
+}
+
+RID Device::uniform_set(const Kernel &kernel, const std::vector<const Buffer *> &buffers) {
+  std::vector<int64_t> key;
+  key.reserve(buffers.size() + 1);
+  key.push_back(kernel.shader.get_id());
+  for (const Buffer *buffer : buffers) {
+    key.push_back(buffer->rid().get_id());
+  }
+  const auto found = uniform_sets_.find(key);
+  if (found != uniform_sets_.end() && rd_->uniform_set_is_valid(found->second)) {
+    return found->second;
+  }
+  if (uniform_sets_.size() >= kUniformSetCachePurge) {
+    for (auto it = uniform_sets_.begin(); it != uniform_sets_.end();) {
+      it = rd_->uniform_set_is_valid(it->second) ? std::next(it) : uniform_sets_.erase(it);
+    }
+  }
+  godot::TypedArray<godot::Ref<godot::RDUniform>> uniforms;
+  for (size_t binding = 0; binding < buffers.size(); ++binding) {
+    godot::Ref<godot::RDUniform> uniform;
+    uniform.instantiate();
+    uniform->set_uniform_type(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER);
+    uniform->set_binding(static_cast<int32_t>(binding));
+    uniform->add_id(buffers[binding]->rid());
+    uniforms.push_back(uniform);
+  }
+  const RID set = rd_->uniform_set_create(uniforms, kernel.shader, 0);
+  uniform_sets_[key] = set;
+  return set;
+}
+
+// ------------------------------------------------------------------------------------------------
+// Buffer
+// ------------------------------------------------------------------------------------------------
+
+Buffer::Buffer(Device &device, uint32_t bytes, const void *data)
+    : device_(&device), size_(std::max(bytes, kMinBufferBytes)) {
+  PackedByteArray initial = to_bytes(nullptr, size_);
+  if (data != nullptr && bytes > 0) {
+    std::memcpy(initial.ptrw(), data, bytes);
+  }
+  rid_ = device.rd()->storage_buffer_create(size_, initial);
+}
+
+Buffer::Buffer(Buffer &&other) noexcept
+    : device_(std::exchange(other.device_, nullptr)), rid_(std::exchange(other.rid_, RID())),
+      size_(std::exchange(other.size_, 0)) {}
+
+Buffer &Buffer::operator=(Buffer &&other) noexcept {
+  if (this != &other) {
+    release();
+    device_ = std::exchange(other.device_, nullptr);
+    rid_ = std::exchange(other.rid_, RID());
+    size_ = std::exchange(other.size_, 0);
+  }
+  return *this;
+}
+
+Buffer::~Buffer() { release(); }
+
+void Buffer::release() {
+  if (device_ != nullptr && rid_.is_valid()) {
+    device_->rd()->free_rid(rid_);
+  }
+  device_ = nullptr;
+  rid_ = RID();
+  size_ = 0;
+}
+
+Buffer Buffer::from_vec3(Device &device, const std::vector<Vec3> &values) {
+  return {device, static_cast<uint32_t>(values.size() * sizeof(Vec3)), values.data()};
+}
+
+Buffer Buffer::from_floats(Device &device, const std::vector<float> &values) {
+  return {device, static_cast<uint32_t>(values.size() * sizeof(float)), values.data()};
+}
+
+Buffer Buffer::from_ints(Device &device, const std::vector<int32_t> &values) {
+  return {device, static_cast<uint32_t>(values.size() * sizeof(int32_t)), values.data()};
+}
+
+void Buffer::upload(const void *data, uint32_t bytes, uint32_t offset) {
+  device_->rd()->buffer_update(rid_, offset, bytes, to_bytes(data, bytes));
+}
+
+void Buffer::download(void *out, uint32_t bytes, uint32_t offset) const {
+  const PackedByteArray data = device_->rd()->buffer_get_data(rid_, offset, bytes);
+  std::memcpy(out, data.ptr(), std::min<size_t>(bytes, static_cast<size_t>(data.size())));
+}
+
+std::vector<Vec3> Buffer::download_vec3(size_t count) const {
+  std::vector<Vec3> out(count);
+  if (count > 0) {
+    download(out.data(), static_cast<uint32_t>(count * sizeof(Vec3)));
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------------------------------------
+// Commands
+// ------------------------------------------------------------------------------------------------
+
+Commands::Commands(Device &device) : device_(device), list_(device.rd()->compute_list_begin()) {}
+
+Commands::~Commands() { device_.rd()->compute_list_end(); }
+
+void Commands::dispatch(const Kernel &kernel, std::initializer_list<const Buffer *> buffers, const void *push,
+                        uint32_t push_bytes, uint32_t elements) {
+  if (elements == 0) {
+    return;
+  }
+  RenderingDevice *rd = device_.rd();
+  const RID set = device_.uniform_set(kernel, std::vector<const Buffer *>(buffers));
+  rd->compute_list_bind_compute_pipeline(list_, kernel.pipeline);
+  rd->compute_list_bind_uniform_set(list_, set, 0);
+  if (push_bytes > 0) {
+    rd->compute_list_set_push_constant(list_, to_bytes(push, push_bytes), push_bytes);
+  }
+  rd->compute_list_dispatch(list_, (elements + kGroupSize - 1) / kGroupSize, 1, 1);
+}
+
+void Commands::barrier() { device_.rd()->compute_list_add_barrier(list_); }
+
+} // namespace nedo::gpu

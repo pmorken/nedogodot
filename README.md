@@ -5,7 +5,7 @@ the **Neural Deformable Optimizer** ([NeDO](https://zhoujingyu.com/nedo/), [code
 to Godot. The goals are self-colliding, multi-layer cloth and volumetric soft bodies with no
 interpenetration, beyond what Godot's built-in `SoftBody3D` can do.
 
-**Status:** Phase 1 (CPU solver and `NedoCloth3D` node) complete. Phase 2 (GPU port) next. See [docs/PLAN.md](docs/PLAN.md) for the roadmap and testing strategy.
+**Status:** Phase 1 (CPU solver and `NedoCloth3D` node) complete. Phase 2 (GPU port) in progress: chunk 1 (GPU infrastructure). See [docs/PLAN.md](docs/PLAN.md) for the roadmap and testing strategy.
 
 ## Setup
 
@@ -25,7 +25,7 @@ python -m SCons                     # extension → project/addons/nedogodot/bin
 python -m SCons tests               # native core tests → bin/nedo_tests
 python tools/check.py               # the full quality gate (format, build, tidy, tests, lint)
 python tools/check.py --fix         # apply formatters
-python tools/check.py --skip tidy   # quicker local loop
+python tools/check.py --skip tidy   # quicker local loop (--skip gpu on machines without a GPU)
 ```
 
 Manual test rigs: open `project/` in Godot and press F5. Each phase's checklist is in
@@ -37,10 +37,12 @@ Manual test rigs: open `project/` in Godot and press F5. Each phase's checklist 
 |------|----------|
 | `src/core/` | Pure C++17 simulation core (no Godot dependency). The CPU reference. |
 | `src/godot/` | GDExtension bindings. |
+| `src/gpu/` | Compute shaders (`shaders/*.glsl`, embedded at build time) and the `RenderingDevice` layer. |
 | `tests/core/`, `tests/fixtures/` | doctest unit and golden tests, plus golden data generated from upstream. |
 | `project/addons/nedogodot/` | The shippable addon: `.gdextension`, binaries, network weights. |
 | `project/rigs/`, `project/tests/` | Manual test rigs, headless GDScript integration tests. |
-| `tools/check.py` | Quality gate. |
+| `tools/check.py` | Quality gate. The `gpu` step opens a small window (GPU tests need a `RenderingDevice`). |
+| `tools/build/` | Build helpers (shader embedding). |
 | `tools/reference/` | Weight conversion and golden-fixture generation from upstream (Python, CPU). |
 | `thirdparty/` | doctest (vendored), upstream NeDO (submodule, pinned). |
 

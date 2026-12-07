@@ -1,6 +1,7 @@
 """Quality gate for nedogodot. Run from anywhere:  python tools/check.py [--fix] [--skip STEP ...]
 
-Steps (in order): format, build, tidy, unit, godot, ruff, gdscript.
+Steps (in order): format, build, tidy, unit, godot, gpu, ruff, gdscript.
+  (gpu opens a small window: GPU tests need a RenderingDevice, which --headless lacks.)
   --fix        apply clang-format / ruff --fix / gdformat instead of only checking
   --skip NAME  skip a step (repeatable), e.g. --skip tidy for a quick local loop
 Exit code is non-zero if any step fails. Uses the repo's .venv when present.
@@ -19,7 +20,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 VENV_SCRIPTS = ROOT / ".venv" / ("Scripts" if os.name == "nt" else "bin")
 CPP_DIRS = ("src", "tests/core")
-STEPS = ("format", "build", "tidy", "unit", "godot", "ruff", "gdscript")
+STEPS = ("format", "build", "tidy", "unit", "godot", "gpu", "ruff", "gdscript")
+# Godot reports leaks and script errors on stderr/stdout but still exits 0; treat them as failures.
+GODOT_FAILURE_MARKERS = ("ObjectDB instance was leaked", "SCRIPT ERROR:", "ERROR: ")
+# Errors that tests trigger on purpose (error-path tests).
+GODOT_EXPECTED_ERRORS = ("NedoCloth3D: cloth model: non-manifold edge",)
 
 
 def find_tool(name: str) -> str | None:
@@ -114,7 +119,33 @@ def step_godot(fix: bool) -> bool:
     # Import first so newly added scripts/classes are registered, then run the test runner.
     if not run([godot, "--headless", "--path", project, "--import"], capture_output=True):
         return False
-    return run([godot, "--headless", "--path", project, "-s", "res://tests/run_tests.gd"])
+    return run_godot_tests([godot, "--headless", "--path", project, "-s", "res://tests/run_tests.gd"])
+
+
+def step_gpu(fix: bool) -> bool:
+    godot = find_godot()
+    if not godot:
+        print("  Godot not found (set GODOT=path/to/godot)")
+        return False
+    project = str(ROOT / "project")
+    cmd = [godot, "--path", project, "--resolution", "320x180", "-s", "res://tests/run_tests.gd"]
+    return run_godot_tests([*cmd, "--", "--dir=res://tests/gpu"])
+
+
+def run_godot_tests(cmd: list[str]) -> bool:
+    """Run a Godot test command, echo its output, and fail on errors or leaks even if it exits 0."""
+    print("  $", " ".join(Path(c).name if i == 0 else c for i, c in enumerate(cmd))[:200], flush=True)
+    proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    output = proc.stdout + proc.stderr
+    print(output, end="", flush=True)
+    problems = [
+        line
+        for line in output.splitlines()
+        if any(m in line for m in GODOT_FAILURE_MARKERS) and not any(e in line for e in GODOT_EXPECTED_ERRORS)
+    ]
+    for line in problems:
+        print(f"  !! {line}")
+    return proc.returncode == 0 and not problems
 
 
 def step_ruff(fix: bool) -> bool:
