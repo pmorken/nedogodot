@@ -6,6 +6,7 @@
 #include <godot_cpp/core/defs.hpp>
 #include <godot_cpp/godot.hpp>
 
+#include "nedo_cloth_3d.h"
 #include "nedo_diagnostics.h"
 
 using namespace godot;
@@ -15,6 +16,7 @@ void initialize_nedogodot_module(ModuleInitializationLevel p_level) {
     return;
   }
   GDREGISTER_CLASS(NedoDiagnostics);
+  GDREGISTER_CLASS(NedoCloth3D);
 }
 
 void uninitialize_nedogodot_module(ModuleInitializationLevel p_level) {

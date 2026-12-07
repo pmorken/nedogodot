@@ -123,7 +123,8 @@ TEST_CASE("cloth energy and gradient match upstream Warp kernels (golden)") {
 TEST_CASE("cloth gradient matches central finite differences of the energy") {
   const ClothModel model = load_model();
   const TensorArchive fx = load_fixture("cloth_energy_body.nta");
-  const PhysicsParams params = load_params(fx);
+  PhysicsParams params = load_params(fx);
+  params.external_acceleration = {1.5F, -0.5F, 2.0F}; // exercise the (non-upstream) wind term too
   auto x = to_double(vec3s(get(fx, "x")));
   const auto inertial = to_double(vec3s(get(fx, "inertial")));
   const auto current = to_double(vec3s(get(fx, "current")));

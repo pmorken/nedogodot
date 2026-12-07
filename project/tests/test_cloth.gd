@@ -1,0 +1,149 @@
+extends NedoTestCase
+## Integration tests for NedoCloth3D (CPU backend), run headless with simulate_steps().
+
+
+func _make_sheet(size: float, subdivisions: int) -> NedoCloth3D:
+	var plane := PlaneMesh.new()
+	plane.size = Vector2(size, size)
+	plane.subdivide_width = subdivisions
+	plane.subdivide_depth = subdivisions
+	var cloth := NedoCloth3D.new()
+	cloth.cloth_mesh = plane
+	cloth.iterations = 6
+	return cloth
+
+
+func _add_static_shape(shape: Shape3D, origin: Vector3) -> StaticBody3D:
+	var body := StaticBody3D.new()
+	var collision := CollisionShape3D.new()
+	collision.shape = shape
+	body.add_child(collision)
+	body.position = origin
+	add_to_tree(body)
+	return body
+
+
+func test_plane_mesh_builds_expected_topology() -> void:
+	var cloth := _make_sheet(0.5, 9)
+	add_to_tree(cloth)
+	check(cloth.simulate_steps(1), "simulate_steps failed: %s" % cloth.get_last_error())
+	check_eq(cloth.get_simulated_vertex_count(), 11 * 11, "vertex count")
+	check_eq(cloth.get_simulated_face_count(), 10 * 10 * 2, "face count")
+
+
+func test_box_mesh_seams_are_welded() -> void:
+	var cloth := NedoCloth3D.new()
+	cloth.cloth_mesh = BoxMesh.new()  # 24 render vertices (split normals), 8 corners
+	add_to_tree(cloth)
+	check(cloth.simulate_steps(1), "simulate_steps failed: %s" % cloth.get_last_error())
+	check_eq(cloth.get_simulated_vertex_count(), 8, "welded vertex count")
+	check_eq(cloth.get_simulated_face_count(), 12, "face count")
+
+
+func test_pinned_corner_holds_and_free_cloth_falls() -> void:
+	var cloth := _make_sheet(0.4, 8)
+	cloth.position = Vector3(0, 1, 0)
+	add_to_tree(cloth)
+	var pinned := cloth.pin_vertices_in_box(
+		AABB(Vector3(-0.21, -0.1, -0.21), Vector3(0.02, 0.2, 0.02))
+	)
+	check_eq(pinned, 1, "pinned vertex count")
+	check(cloth.simulate_steps(30), "simulate_steps failed: %s" % cloth.get_last_error())
+	var positions := cloth.get_simulated_positions()
+	var corner := Vector3(-0.2, 1.0, -0.2)
+	var nearest := INF
+	var lowest := INF
+	for p in positions:
+		check(is_finite(p.x) and is_finite(p.y) and is_finite(p.z), "non-finite position")
+		nearest = minf(nearest, p.distance_to(corner))
+		lowest = minf(lowest, p.y)
+	check(nearest < 1e-4, "pinned corner moved (closest vertex %.5f m away)" % nearest)
+	check(lowest < 0.995, "free cloth did not fall (lowest y %.4f)" % lowest)
+
+
+func test_pins_follow_the_node() -> void:
+	var cloth := _make_sheet(0.4, 4)
+	add_to_tree(cloth)
+	cloth.pin_vertices_in_box(AABB(Vector3(-0.21, -0.1, -0.21), Vector3(0.02, 0.2, 0.02)))
+	cloth.simulate_steps(1)
+	cloth.position = Vector3(0.1, 0, 0)
+	cloth.simulate_steps(10)
+	var found := false
+	for p in cloth.get_simulated_positions():
+		found = found or p.distance_to(Vector3(-0.1, 0, -0.2)) < 1e-4
+	check(found, "pinned vertex did not follow the node to its new position")
+
+
+func test_cloth_drapes_over_sphere_collider() -> void:
+	var sphere := SphereShape3D.new()
+	sphere.radius = 0.15
+	_add_static_shape(sphere, Vector3.ZERO)
+	var cloth := _make_sheet(0.5, 12)
+	cloth.position = Vector3(0, 0.2, 0)
+	add_to_tree(cloth)
+	check(cloth.simulate_steps(120), "simulate_steps failed: %s" % cloth.get_last_error())
+	var min_gap := INF
+	for p in cloth.get_simulated_positions():
+		min_gap = minf(min_gap, p.length() - sphere.radius)
+	check(min_gap > -0.003, "cloth penetrated the sphere (gap %.4f m)" % min_gap)
+	check(min_gap < 0.02, "cloth never reached the sphere (gap %.4f m)" % min_gap)
+	check_eq(cloth.count_self_intersections(), 0, "self intersections")
+	var stats := cloth.get_last_step_stats()
+	check_eq(stats.get("colliders", -1), 1, "collider count in stats")
+
+
+func test_collision_mask_excludes_other_layers() -> void:
+	var sphere := SphereShape3D.new()
+	sphere.radius = 0.15
+	var body := _add_static_shape(sphere, Vector3.ZERO)
+	body.collision_layer = 2
+	var cloth := _make_sheet(0.5, 6)
+	cloth.position = Vector3(0, 0.2, 0)
+	cloth.collision_mask = 1
+	add_to_tree(cloth)
+	cloth.simulate_steps(5)
+	check_eq(cloth.get_last_step_stats().get("colliders", -1), 0, "colliders on an unmasked layer")
+
+
+func test_missing_mesh_reports_error() -> void:
+	var cloth := NedoCloth3D.new()
+	add_to_tree(cloth)
+	check(not cloth.simulate_steps(1), "simulate_steps succeeded without a mesh")
+	check(
+		cloth.get_last_error().contains("cloth_mesh"),
+		"unexpected error: %s" % cloth.get_last_error()
+	)
+
+
+func test_non_manifold_mesh_is_rejected() -> void:
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = PackedVector3Array(
+		[Vector3(0, 0, 0), Vector3(1, 0, 0), Vector3(0, 0, 1), Vector3(0, 1, 0), Vector3(0, -1, 0)]
+	)
+	arrays[Mesh.ARRAY_INDEX] = PackedInt32Array([0, 1, 2, 0, 1, 3, 0, 1, 4])
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	var cloth := NedoCloth3D.new()
+	cloth.cloth_mesh = mesh
+	add_to_tree(cloth)
+	check(not cloth.simulate_steps(1), "non-manifold mesh accepted")
+	check(
+		cloth.get_last_error().contains("non-manifold"),
+		"unexpected error: %s" % cloth.get_last_error()
+	)
+
+
+func test_properties_round_trip() -> void:
+	var cloth := NedoCloth3D.new()
+	cloth.iterations = 12
+	cloth.stretch_stiffness = 25.0
+	cloth.self_collision = false
+	cloth.contact_radius = 0.004
+	cloth.external_acceleration = Vector3(1, 0, 0)
+	check_eq(cloth.iterations, 12, "iterations")
+	check_eq(cloth.stretch_stiffness, 25.0, "stretch_stiffness")
+	check_eq(cloth.self_collision, false, "self_collision")
+	check(absf(cloth.contact_radius - 0.004) < 1e-6, "contact_radius")
+	check_eq(cloth.external_acceleration, Vector3(1, 0, 0), "external_acceleration")
+	cloth.free()

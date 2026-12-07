@@ -28,6 +28,8 @@ struct PhysicsParams {
   float cloth_contact_radius = 0.002F;
   float cloth_contact_stiffness = 1000.0F;
   float edge_epsilon = 1e-5F; // squared-length threshold for degenerate edges in EE closest points
+  Vec3 external_acceleration; // extra uniform acceleration (wind, gravity tweaks): energy -m a.x
+                              // (accounted in the gravity term; not part of upstream NeDO)
 };
 
 // Per-vertex body contact planes: entries [v * shapes + s].

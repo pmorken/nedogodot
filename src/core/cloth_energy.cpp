@@ -160,6 +160,7 @@ void cloth_gradient(const ClothModel &model, const PhysicsParams &params, const 
     const T mass = T(model.vertex_mass[i]);
     Vec3T<T> g = mass * (x[i] - inertial[i]) / (dt * dt);
     g.y += T(params.gravity) * mass;
+    g -= mass * Vec3T<T>(params.external_acceleration);
     if (body != nullptr && body->shapes > 0) {
       const BodyTerms<T> bt = body_contact_terms(i, x[i], current[i], *body, params, friction, epsilon);
       g += bt.contact_gradient + bt.slip_gradient;
@@ -222,7 +223,8 @@ EnergyTerms cloth_energy(const ClothModel &model, const PhysicsParams &params, c
     const T mass = T(model.vertex_mass[i]);
     const Vec3T<T> d = x[i] - inertial[i];
     terms[kInertia] += static_cast<double>(mass * dot(d, d) / (T(2) * dt * dt));
-    terms[kGravity] += static_cast<double>(T(params.gravity) * mass * x[i].y);
+    terms[kGravity] += static_cast<double>(T(params.gravity) * mass * x[i].y -
+                                           mass * dot(Vec3T<T>(params.external_acceleration), x[i]));
     if (body != nullptr && body->shapes > 0) {
       const BodyTerms<T> bt = body_contact_terms(i, x[i], current[i], *body, params, friction, epsilon);
       terms[kBodyContact] += static_cast<double>(bt.energy);
