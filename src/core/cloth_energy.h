@@ -6,6 +6,7 @@
 //        + sum_h 0.5 * w_h * theta_h^2                    dihedral bending
 //        + sum_i g * m_i * y_i                            gravity
 //        + body contact barrier + lagged friction         against per-vertex contact planes
+//        + cloth contact barrier + lagged friction        on VT / EE pairs of a contact snapshot
 #pragma once
 
 #include <array>
@@ -13,6 +14,7 @@
 #include <vector>
 
 #include "cloth_model.h"
+#include "contact_detection.h"
 #include "vec3.h"
 
 namespace nedo {
@@ -23,6 +25,9 @@ struct PhysicsParams {
   float body_contact_radius = 0.002F;
   float body_contact_stiffness = 1000.0F;
   float friction_eps = 0.01F; // friction smoothing epsilon is friction_eps * dt (a velocity * dt)
+  float cloth_contact_radius = 0.002F;
+  float cloth_contact_stiffness = 1000.0F;
+  float edge_epsilon = 1e-5F; // squared-length threshold for degenerate edges in EE closest points
 };
 
 // Per-vertex body contact planes: entries [v * shapes + s].
@@ -47,16 +52,16 @@ enum EnergyTerm : int {
 using EnergyTerms = std::array<double, kTermCount>;
 
 // Gradient of the incremental potential with respect to x (friction load is lagged, as upstream).
-// `body` may be null. Outputs `gradient` (resized to vertex count).
+// `body` and `cloth_pairs` may be null. Outputs `gradient` (resized to vertex count).
 template <typename T>
 void cloth_gradient(const ClothModel &model, const PhysicsParams &params, const std::vector<Vec3T<T>> &x,
                     const std::vector<Vec3T<T>> &inertial, const std::vector<Vec3T<T>> &current, const BodyPlanes *body,
-                    std::vector<Vec3T<T>> &gradient);
+                    std::vector<Vec3T<T>> &gradient, const ContactPairs *cloth_pairs = nullptr);
 
 template <typename T>
 EnergyTerms cloth_energy(const ClothModel &model, const PhysicsParams &params, const std::vector<Vec3T<T>> &x,
                          const std::vector<Vec3T<T>> &inertial, const std::vector<Vec3T<T>> &current,
-                         const BodyPlanes *body);
+                         const BodyPlanes *body, const ContactPairs *cloth_pairs = nullptr);
 
 double total(const EnergyTerms &terms);
 

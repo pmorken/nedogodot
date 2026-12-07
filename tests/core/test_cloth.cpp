@@ -251,3 +251,103 @@ TEST_CASE("stretching energy is C1 across the det = 1e-20 extension threshold") 
   const double d_above = slope_at(s_star * 1.001);
   CHECK(d_above == doctest::Approx(d_below).epsilon(1e-2));
 }
+
+namespace {
+
+struct ContactCase {
+  ClothModel model;
+  PhysicsParams params;
+  ContactPairs pairs;
+  std::vector<Vec3> x;
+  std::vector<Vec3> current;
+};
+
+ContactCase load_contact_case() {
+  const TensorArchive fx = load_fixture("cloth_contact.nta");
+  ContactCase c;
+  const auto &p = get(fx, "contact").f32;
+  ClothMaterial material;
+  material.friction = p.at(2);
+  material.cloth_friction = p.at(3);
+  REQUIRE(build_cloth_model(vec3s(get(fx, "rest")), int_rows<3>(get(fx, "faces")), {}, material, c.model).ok());
+  c.params.cloth_contact_radius = p.at(0);
+  c.params.cloth_contact_stiffness = p.at(1);
+  c.params.edge_epsilon = p.at(4);
+  c.params.dt = p.at(5);
+  c.params.friction_eps = p.at(6);
+  for (const auto &row : int_rows<2>(get(fx, "vt"))) {
+    c.pairs.vt_vertex.push_back(row[0]);
+    c.pairs.vt_face.push_back(row[1]);
+  }
+  for (const auto &row : int_rows<2>(get(fx, "ee"))) {
+    c.pairs.ee_a.push_back(row[0]);
+    c.pairs.ee_b.push_back(row[1]);
+  }
+  c.x = vec3s(get(fx, "x"));
+  c.current = vec3s(get(fx, "current"));
+  return c;
+}
+
+} // namespace
+
+TEST_CASE("cloth self-contact gradient and energy match upstream Warp kernels (golden)") {
+  const ContactCase c = load_contact_case();
+  std::vector<Vec3> with_contact;
+  std::vector<Vec3> without_contact;
+  cloth_gradient(c.model, c.params, c.x, c.x, c.current, nullptr, with_contact, &c.pairs);
+  cloth_gradient(c.model, c.params, c.x, c.x, c.current, nullptr, without_contact, nullptr);
+  std::vector<Vec3> contact_only(c.x.size());
+  for (size_t v = 0; v < c.x.size(); ++v) {
+    contact_only[v] = with_contact[v] - without_contact[v];
+  }
+  const TensorArchive fx = load_fixture("cloth_contact.nta");
+  const auto &expected = get(fx, "expected.contact_gradient").f32;
+  double scale = 0.0;
+  for (const float v : expected) {
+    scale = std::max(scale, static_cast<double>(std::fabs(v)));
+  }
+  CHECK(closeness(flatten(contact_only), expected, 1e-4 * scale, 1e-3) <= 1.0);
+
+  const EnergyTerms terms = cloth_energy(c.model, c.params, c.x, c.x, c.current, nullptr, &c.pairs);
+  const auto &expected_terms = get(fx, "expected.cloth_terms").f32;
+  CHECK(terms[kClothContact] == doctest::Approx(expected_terms.at(0)).epsilon(1e-4));
+  CHECK(terms[kClothFriction] == doctest::Approx(expected_terms.at(1)).epsilon(1e-4));
+}
+
+TEST_CASE("cloth self-contact gradient matches finite differences (frictionless, double)") {
+  ContactCase c = load_contact_case();
+  c.model.material.cloth_friction = 0.0F;
+  std::vector<Vec3d> x = to_double(c.x);
+  const std::vector<Vec3d> current = to_double(c.current);
+  std::vector<Vec3d> gradient;
+  cloth_gradient(c.model, c.params, x, x, current, nullptr, gradient, &c.pairs);
+  auto contact_energy = [&](const std::vector<Vec3d> &p) {
+    return cloth_energy(c.model, c.params, p, p, current, nullptr, &c.pairs)[kClothContact];
+  };
+  std::vector<Vec3d> elastic;
+  cloth_gradient(c.model, c.params, x, x, current, nullptr, elastic, nullptr);
+  const double h = 1e-7;
+  double worst = 0.0;
+  for (size_t v = 0; v < x.size(); ++v) {
+    for (int k = 0; k < 3; ++k) {
+      const double saved = x[v][k];
+      x[v][k] = saved + h;
+      const double plus = contact_energy(x);
+      x[v][k] = saved - h;
+      const double minus = contact_energy(x);
+      x[v][k] = saved;
+      const double analytic = gradient[v][k] - elastic[v][k];
+      worst = std::max(worst, std::fabs((plus - minus) / (2 * h) - analytic) / (1e-2 + std::fabs(analytic)));
+    }
+  }
+  CHECK(worst < 1e-3);
+}
+
+TEST_CASE("cloth self-contact is inactive beyond the contact radius and with zero stiffness") {
+  ContactCase c = load_contact_case();
+  c.params.cloth_contact_radius = 1e-4F; // layers are ~1 cm apart
+  CHECK(cloth_energy(c.model, c.params, c.x, c.x, c.current, nullptr, &c.pairs)[kClothContact] == 0.0);
+  c.params.cloth_contact_radius = 0.03F;
+  c.params.cloth_contact_stiffness = 0.0F;
+  CHECK(cloth_energy(c.model, c.params, c.x, c.x, c.current, nullptr, &c.pairs)[kClothContact] == 0.0);
+}

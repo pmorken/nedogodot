@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "cloth_contact.h"
 #include "contact_potential.h"
 
 namespace nedo {
@@ -148,7 +149,7 @@ void stretching_coefficients(const ClothMaterial &m, double &bulk, double &slope
 template <typename T>
 void cloth_gradient(const ClothModel &model, const PhysicsParams &params, const std::vector<Vec3T<T>> &x,
                     const std::vector<Vec3T<T>> &inertial, const std::vector<Vec3T<T>> &current, const BodyPlanes *body,
-                    std::vector<Vec3T<T>> &gradient) {
+                    std::vector<Vec3T<T>> &gradient, const ContactPairs *cloth_pairs) {
   const size_t n = x.size();
   const T dt = T(params.dt);
   const T epsilon = T(params.friction_eps) * dt;
@@ -190,12 +191,29 @@ void cloth_gradient(const ClothModel &model, const PhysicsParams &params, const 
       gradient[static_cast<size_t>(hinge[c])] += b.g[c];
     }
   }
+
+  if (cloth_pairs != nullptr && params.cloth_contact_stiffness != 0.0F) {
+    const T radius = T(params.cloth_contact_radius);
+    const T stiffness = T(params.cloth_contact_stiffness);
+    const T self_friction = T(model.material.self_friction());
+    contact::for_each_pair(
+        model, x, *cloth_pairs, radius, T(params.edge_epsilon), [&](const contact::PairGeometry<T> &g) {
+          const contact::Terms<T> ct = contact::contact_terms(g, x, current, radius, stiffness, self_friction, epsilon);
+          if (!ct.active) {
+            return;
+          }
+          const Vec3T<T> force = ct.force + ct.slip_gradient;
+          for (size_t corner = 0; corner < 4; ++corner) {
+            gradient[static_cast<size_t>(g.ids[corner])] += g.weights[corner] * force;
+          }
+        });
+  }
 }
 
 template <typename T>
 EnergyTerms cloth_energy(const ClothModel &model, const PhysicsParams &params, const std::vector<Vec3T<T>> &x,
                          const std::vector<Vec3T<T>> &inertial, const std::vector<Vec3T<T>> &current,
-                         const BodyPlanes *body) {
+                         const BodyPlanes *body, const ContactPairs *cloth_pairs) {
   EnergyTerms terms{};
   const T dt = T(params.dt);
   const T epsilon = T(params.friction_eps) * dt;
@@ -229,6 +247,20 @@ EnergyTerms cloth_energy(const ClothModel &model, const PhysicsParams &params, c
                 x[static_cast<size_t>(hinge[3])], T(model.bending_weight[h]), true, false);
     terms[kBending] += static_cast<double>(b.value);
   }
+  if (cloth_pairs != nullptr && params.cloth_contact_stiffness != 0.0F) {
+    const T radius = T(params.cloth_contact_radius);
+    const T stiffness = T(params.cloth_contact_stiffness);
+    const T self_friction = T(model.material.self_friction());
+    contact::for_each_pair(
+        model, x, *cloth_pairs, radius, T(params.edge_epsilon), [&](const contact::PairGeometry<T> &g) {
+          const contact::Terms<T> ct = contact::contact_terms(g, x, current, radius, stiffness, self_friction, epsilon);
+          // Upstream accumulates a non-finite distance so NaNs surface in the energy.
+          if (ct.active || !std::isfinite(ct.value)) {
+            terms[kClothContact] += static_cast<double>(ct.value);
+            terms[kClothFriction] += static_cast<double>(ct.work);
+          }
+        });
+  }
   return terms;
 }
 
@@ -242,13 +274,15 @@ double total(const EnergyTerms &terms) {
 
 template void cloth_gradient<float>(const ClothModel &, const PhysicsParams &, const std::vector<Vec3> &,
                                     const std::vector<Vec3> &, const std::vector<Vec3> &, const BodyPlanes *,
-                                    std::vector<Vec3> &);
+                                    std::vector<Vec3> &, const ContactPairs *);
 template void cloth_gradient<double>(const ClothModel &, const PhysicsParams &, const std::vector<Vec3d> &,
                                      const std::vector<Vec3d> &, const std::vector<Vec3d> &, const BodyPlanes *,
-                                     std::vector<Vec3d> &);
+                                     std::vector<Vec3d> &, const ContactPairs *);
 template EnergyTerms cloth_energy<float>(const ClothModel &, const PhysicsParams &, const std::vector<Vec3> &,
-                                         const std::vector<Vec3> &, const std::vector<Vec3> &, const BodyPlanes *);
+                                         const std::vector<Vec3> &, const std::vector<Vec3> &, const BodyPlanes *,
+                                         const ContactPairs *);
 template EnergyTerms cloth_energy<double>(const ClothModel &, const PhysicsParams &, const std::vector<Vec3d> &,
-                                          const std::vector<Vec3d> &, const std::vector<Vec3d> &, const BodyPlanes *);
+                                          const std::vector<Vec3d> &, const std::vector<Vec3d> &, const BodyPlanes *,
+                                          const ContactPairs *);
 
 } // namespace nedo

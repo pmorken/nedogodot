@@ -204,6 +204,116 @@ def evaluate_cloth_energy(model, config_module, x, inertial, current, body=None)
     return gradient.numpy(), values.numpy().sum(axis=1)
 
 
+def all_candidate_pairs(faces: np.ndarray, edges: np.ndarray, vertex_count: int):
+    """Every VT pair (v not in f) and every EE pair (a < b, no shared vertex)."""
+    vt = [(v, f) for v in range(vertex_count) for f in range(len(faces)) if v not in faces[f]]
+    ee = [
+        (a, b)
+        for a in range(len(edges))
+        for b in range(a + 1, len(edges))
+        if not set(edges[a].tolist()) & set(edges[b].tolist())
+    ]
+    return np.array(vt, np.int32), np.array(ee, np.int32)
+
+
+def make_contact_fixture(out_dir: Path) -> None:
+    """Sheet folded over itself; cloth contact gradient/energy over every candidate pair."""
+    wp.init()
+    kernels = upstream.module("energy.kernels")
+    rest, faces = grid_mesh(9, 7, curve=0.0)
+    model, _ = build_cloth_model(rest, faces)
+    rng = np.random.default_rng(7)
+    rest_np = model.rest.numpy()
+    x = rest_np.copy()
+    right = x[:, 0] > 0.0
+    x[right, 0] = -x[right, 0] + 0.02  # fold the right half back over the left half...
+    x[right, 1] = 0.012  # ...one layer up
+    x[right, 2] += 0.01
+    x += rng.normal(0, 0.002, x.shape).astype(np.float32)
+    current = x - rng.normal(0, 0.003, x.shape).astype(np.float32)
+
+    faces_np, edges_np = model.faces.numpy(), model.edges.numpy()
+    vt, ee = all_candidate_pairs(faces_np, edges_np, len(x))
+    radius, stiffness, friction, cloth_friction, edge_eps = 0.03, 500.0, 0.6, 0.3, 1e-5
+    phys = model.config
+    epsilon = phys.friction_eps * phys.dt
+
+    x_wp, current_wp = _wp(x, wp.vec3), _wp(current, wp.vec3)
+    faces_wp, edges_wp = _wp(faces_np.astype(np.int32), wp.int32), _wp(edges_np.astype(np.int32), wp.int32)
+    face_spheres = wp.zeros(len(faces_np), dtype=wp.vec4, device=DEVICE)
+    edge_spheres = wp.zeros(len(edges_np), dtype=wp.vec4, device=DEVICE)
+    wp.launch(
+        kernels.build_primitive_spheres,
+        max(len(faces_np), len(edges_np)),
+        device=DEVICE,
+        inputs=[x_wp, faces_wp, edges_wp, face_spheres, edge_spheres],
+    )
+    gradient = wp.zeros(len(x), dtype=wp.vec3, device=DEVICE)
+    no_counts = _wp(np.zeros(0, np.int32), wp.int32)
+    vt_v, vt_f = _wp(vt[:, 0].copy(), wp.int32), _wp(vt[:, 1].copy(), wp.int32)
+    ee_a, ee_b = _wp(ee[:, 0].copy(), wp.int32), _wp(ee[:, 1].copy(), wp.int32)
+    wp.launch(
+        kernels.cloth_vt_gradient,
+        len(vt),
+        device=DEVICE,
+        inputs=[x_wp, current_wp, faces_wp, face_spheres, vt_v, vt_f, radius, stiffness, cloth_friction, epsilon]
+        + [no_counts, len(vt), gradient],
+    )
+    wp.launch(
+        kernels.cloth_ee_gradient,
+        len(ee),
+        device=DEVICE,
+        inputs=[x_wp, current_wp, edges_wp, edge_spheres, ee_a, ee_b, radius, stiffness, cloth_friction, epsilon]
+        + [edge_eps, no_counts, len(ee), gradient],
+    )
+
+    bins = max(len(x), len(faces_np), len(model.bending_indices), len(vt) + len(ee))
+    traj = kernels.EnergyTrajectory()
+    traj.count = bins
+    traj.gravity, traj.dt, traj.epsilon = phys.gravity, phys.dt, epsilon
+    traj.body_radius, traj.cloth_radius, traj.edge_epsilon = phys.body_contact_radius, radius, edge_eps
+    traj.x, traj.inertial, traj.current = x_wp, x_wp, current_wp
+    traj.mass, traj.faces, traj.dm, traj.area = (
+        _wp(model.vertex_mass),
+        faces_wp,
+        _wp(model.dm_inverse),
+        _wp(model.face_area),
+    )
+    traj.hinges, traj.bending_weight, traj.edges = (
+        _wp(model.bending_indices.int(), wp.int32),
+        _wp(model.bending_weight),
+        edges_wp,
+    )
+    traj.vertices, traj.face_ids, traj.first_edges, traj.second_edges = vt_v, vt_f, ee_a, ee_b
+    empty_planes = _wp(np.zeros((0, 0, 3), np.float32), wp.vec3)
+    traj.points = traj.body_displacement = traj.normals = empty_planes
+    traj.mu, traj.bulk, traj.slope = model.material.tri_ke, 30.0, 0.0
+    traj.body_friction, traj.cloth_friction = friction, cloth_friction
+    traj.body_k, traj.cloth_k = phys.body_contact_stiffness, stiffness
+    values = wp.zeros((8, bins), dtype=float, device=DEVICE)
+    traj.values = values
+    wp.launch(kernels.physical_values, bins, inputs=[traj], device=DEVICE)
+    terms = values.numpy().sum(axis=1)
+
+    contact_gradient = gradient.numpy()
+    active = int((np.linalg.norm(contact_gradient, axis=1) > 0).sum())
+    assert active > 10, f"fixture has too few active contacts ({active})"
+    nta.save(
+        out_dir / "cloth_contact.nta",
+        {
+            "rest": model.rest,
+            "faces": model.faces,
+            "x": x,
+            "current": current,
+            "vt": vt,
+            "ee": ee,
+            "contact": [radius, stiffness, friction, cloth_friction, edge_eps, phys.dt, phys.friction_eps],
+            "expected.contact_gradient": contact_gradient,
+            "expected.cloth_terms": terms[6:8],
+        },
+    )
+
+
 def make_cloth_fixtures(out_dir: Path) -> None:
     wp.init()
     rest, faces = grid_mesh(8, 6, curve=0.4)
@@ -296,6 +406,7 @@ def main() -> None:
     torch.manual_seed(0)
     make_network_fixtures(out_dir)
     make_cloth_fixtures(out_dir)
+    make_contact_fixture(out_dir)
     for path in sorted(out_dir.glob("*.nta")):
         print(f"{path.relative_to(REPO_ROOT)}  {path.stat().st_size} bytes")
 

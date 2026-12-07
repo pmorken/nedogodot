@@ -16,6 +16,9 @@ struct ClothMaterial {
   float tri_ka = 20.0F;  // area modulus; bulk = tri_ka + tri_ke
   float edge_ke = 1e-3F; // bending: 0.5 * edge_ke * rest_length * angle^2
   float friction = 0.6F;
+  float cloth_friction = -1.0F; // self-contact friction; negative means "same as friction"
+
+  [[nodiscard]] float self_friction() const { return cloth_friction < 0.0F ? friction : cloth_friction; }
 };
 
 struct ClothModel {
