@@ -22,6 +22,7 @@ struct ClothBuffers {
   float friction = 0.0F;   // body friction coefficient
 
   Buffer faces;          // int[3F]
+  Buffer edges;          // int[2E]
   Buffer dm_inverse;     // vec4[F]
   Buffer face_area;      // float[F]
   Buffer hinges;         // ivec4[H]

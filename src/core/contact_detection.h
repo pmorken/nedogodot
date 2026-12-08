@@ -38,6 +38,17 @@ struct ContactFilter {
   [[nodiscard]] bool excludes_vt(int32_t vertex, int32_t face) const;
   [[nodiscard]] bool excludes_ee(int32_t e1, int32_t e2) const; // any order
 
+  // The same exclusions as sorted rows (for the GPU, which avoids 64-bit keys): faces excluded for
+  // vertex v are vt_faces[vt_offsets[v] .. vt_offsets[v+1]); edges e2 > e excluded for edge e are
+  // ee_others[ee_offsets[e] .. ee_offsets[e+1]). Both ascending.
+  struct Rows {
+    std::vector<int32_t> vt_offsets;
+    std::vector<int32_t> vt_faces;
+    std::vector<int32_t> ee_offsets;
+    std::vector<int32_t> ee_others;
+  };
+  [[nodiscard]] Rows rows(size_t vertex_count) const;
+
   // rings = 1 excludes only pairs sharing a vertex; rings = 2 also excludes 1-ring neighbours, etc.
   static ContactFilter build(const std::vector<std::array<int32_t, 3>> &faces,
                              const std::vector<std::array<int32_t, 2>> &edges, size_t vertex_count, int rings);

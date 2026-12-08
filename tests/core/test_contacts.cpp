@@ -3,6 +3,7 @@
 #include "cloth_model.h"
 #include "contact_detection.h"
 #include "geometry.h"
+#include "mesh_builders.h"
 
 #include "test_support.h"
 #include "thread_executor.h"
@@ -162,4 +163,48 @@ TEST_CASE("count_intersections detects crossing triangles and nothing else") {
   std::vector<Vec3> sheet;
   const ClothModel model = crumpled_sheet(10, 0.0F, 1, sheet);
   CHECK(count_intersections(model.rest, model.faces, model.edges) == 0);
+}
+
+TEST_CASE("contact filter rows hold exactly the excluded pairs, ascending") {
+  ClothModel model;
+  REQUIRE(make_grid_cloth(7, 0.3F, ClothMaterial{}, model).ok());
+  for (const int rings : {1, 2}) {
+    CAPTURE(rings);
+    const ContactFilter filter = ContactFilter::build(model.faces, model.edges, model.vertex_count(), rings);
+    const ContactFilter::Rows rows = filter.rows(model.vertex_count());
+    REQUIRE(rows.vt_offsets.size() == model.vertex_count() + 1);
+    REQUIRE(rows.ee_offsets.size() == model.edges.size() + 1);
+    CHECK(rows.vt_faces.size() == filter.vt_keys.size());
+    CHECK(rows.ee_others.size() == filter.ee_keys.size());
+    for (size_t v = 0; v < model.vertex_count(); ++v) {
+      for (auto k = static_cast<size_t>(rows.vt_offsets[v]); k < static_cast<size_t>(rows.vt_offsets[v + 1]); ++k) {
+        CHECK(filter.excludes_vt(static_cast<int32_t>(v), rows.vt_faces[k]));
+        if (k > static_cast<size_t>(rows.vt_offsets[v])) {
+          CHECK(rows.vt_faces[k - 1] < rows.vt_faces[k]);
+        }
+      }
+    }
+    for (size_t e = 0; e < model.edges.size(); ++e) {
+      for (auto k = static_cast<size_t>(rows.ee_offsets[e]); k < static_cast<size_t>(rows.ee_offsets[e + 1]); ++k) {
+        CHECK(rows.ee_others[k] > static_cast<int32_t>(e));
+        CHECK(filter.excludes_ee(static_cast<int32_t>(e), rows.ee_others[k]));
+      }
+    }
+  }
+}
+
+TEST_CASE("layered cloth is intersection-free and dense in contacts") {
+  ClothModel model;
+  REQUIRE(make_layered_cloth(12, 0.2F, 3, 0.006F, 0.002F, 5, ClothMaterial{}, model).ok());
+  CHECK(model.vertex_count() == 3 * 144);
+  CHECK(count_intersections(model.rest, model.faces, model.edges) == 0);
+  ContactPairs pairs;
+  DetectionInput in;
+  in.positions = &model.rest;
+  in.faces = &model.faces;
+  in.edges = &model.edges;
+  in.radius = 0.02F;
+  detect_contacts(in, pairs);
+  CHECK(pairs.vt_count() > 1000);
+  CHECK(pairs.ee_count() > 1000);
 }

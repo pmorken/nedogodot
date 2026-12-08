@@ -50,6 +50,7 @@ ClothBuffers ClothBuffers::upload(Device &device, const ClothModel &model) {
   out.friction = model.material.friction;
 
   out.faces = Buffer::from_ints(device, flatten(model.faces));
+  out.edges = Buffer::from_ints(device, flatten(model.edges));
   out.dm_inverse = Buffer::from_floats(device, flatten(model.dm_inverse));
   out.face_area = Buffer::from_floats(device, model.face_area);
   out.hinges = Buffer::from_ints(device, flatten(model.hinges));

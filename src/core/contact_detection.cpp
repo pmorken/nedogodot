@@ -187,6 +187,30 @@ bool ContactFilter::excludes_ee(int32_t e1, int32_t e2) const {
   return contains_key(ee_keys, lo * static_cast<int64_t>(edge_count) + hi);
 }
 
+ContactFilter::Rows ContactFilter::rows(size_t vertex_count) const {
+  Rows out;
+  out.vt_offsets.assign(vertex_count + 1, 0);
+  out.ee_offsets.assign(edge_count + 1, 0);
+  const auto faces = static_cast<int64_t>(face_count);
+  const auto edges = static_cast<int64_t>(edge_count);
+  // Keys are sorted, so grouping by the leading index yields ascending rows.
+  for (const int64_t key : vt_keys) {
+    ++out.vt_offsets[static_cast<size_t>(key / faces) + 1];
+    out.vt_faces.push_back(static_cast<int32_t>(key % faces));
+  }
+  for (const int64_t key : ee_keys) {
+    ++out.ee_offsets[static_cast<size_t>(key / edges) + 1];
+    out.ee_others.push_back(static_cast<int32_t>(key % edges));
+  }
+  for (size_t v = 0; v < vertex_count; ++v) {
+    out.vt_offsets[v + 1] += out.vt_offsets[v];
+  }
+  for (size_t e = 0; e < edge_count; ++e) {
+    out.ee_offsets[e + 1] += out.ee_offsets[e];
+  }
+  return out;
+}
+
 ContactFilter ContactFilter::build(const std::vector<std::array<int32_t, 3>> &faces,
                                    const std::vector<std::array<int32_t, 2>> &edges, size_t vertex_count, int rings) {
   ContactFilter filter;

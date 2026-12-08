@@ -3,11 +3,16 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <random>
+#include <utility>
 
 #include "cloth_energy.h"
 #include "colliders.h"
+#include "contact_buffers.h"
+#include "contact_detection.h"
+#include "geometry.h"
 #include "kernels.h"
 #include "mesh_builders.h"
 #include "network_buffers.h"
@@ -442,6 +447,104 @@ CheckResult check_network(Device &device, const NetworkWeights &weights, uint32_
   return result;
 }
 
+// Distance of a pair in double precision (to tell borderline disagreements from real ones).
+double pair_distance(const ClothModel &model, const std::vector<Vec3> &x, bool vt, int32_t a, int32_t b) {
+  const auto at = [&](int32_t i) { return Vec3d(x[static_cast<size_t>(i)]); };
+  if (vt) {
+    const auto &f = model.faces[static_cast<size_t>(b)];
+    const ClosestPoint<double> cp = triangle_closest_point(at(f[0]), at(f[1]), at(f[2]), at(a));
+    return length(at(a) - cp.point);
+  }
+  const auto &e1 = model.edges[static_cast<size_t>(a)];
+  const auto &e2 = model.edges[static_cast<size_t>(b)];
+  return closest_point_edge_edge(at(e1[0]), at(e1[1]), at(e2[0]), at(e2[1]), 1e-10).dist;
+}
+
+// Pairs in one list but not the other, ignoring those within `slack` of the radius (float
+// rounding decides those either way).
+size_t unexplained_mismatches(const ClothModel &model, const std::vector<Vec3> &x, bool vt,
+                              const std::vector<int32_t> &cpu_a, const std::vector<int32_t> &cpu_b,
+                              const std::vector<int32_t> &gpu_a, const std::vector<int32_t> &gpu_b, double radius,
+                              double slack) {
+  std::vector<std::pair<int32_t, int32_t>> cpu;
+  std::vector<std::pair<int32_t, int32_t>> gpu;
+  for (size_t i = 0; i < cpu_a.size(); ++i) {
+    cpu.emplace_back(cpu_a[i], cpu_b[i]);
+  }
+  for (size_t i = 0; i < gpu_a.size(); ++i) {
+    gpu.emplace_back(gpu_a[i], gpu_b[i]);
+  }
+  std::sort(cpu.begin(), cpu.end());
+  std::sort(gpu.begin(), gpu.end());
+  std::vector<std::pair<int32_t, int32_t>> only;
+  std::set_symmetric_difference(cpu.begin(), cpu.end(), gpu.begin(), gpu.end(), std::back_inserter(only));
+  size_t unexplained = 0;
+  for (const auto &[a, b] : only) {
+    if (std::fabs(pair_distance(model, x, vt, a, b) - radius) > slack) {
+      ++unexplained;
+    }
+  }
+  return unexplained;
+}
+
+// GPU contact detection vs the CPU's on stacked, jittered layers (dense VT and EE contacts) with
+// the 1-ring topology filter. Passes when both find the same pairs in the same order, apart from
+// pairs whose distance is within rounding of the query radius. max_error counts the rest.
+CheckResult check_detection(Device &device, uint32_t vertex_count, std::mt19937 &rng) {
+  CheckResult result;
+  result.kernel = "detect_contacts";
+  result.variant = "3 layers";
+  const int side = std::max(
+      3, static_cast<int>(std::ceil(std::sqrt(static_cast<double>(std::max<uint32_t>(vertex_count, 27)) / 3.0))));
+  ClothModel model;
+  // About 1.6 cm vertex spacing at every size, so pair density does not grow with the vertex count.
+  const float size = 0.016F * static_cast<float>(side - 1);
+  const Status status = make_layered_cloth(side, size, 3, 0.006F, 0.0025F, rng(), ClothMaterial{}, model);
+  if (!status.ok()) {
+    result.error = status.message();
+    return result;
+  }
+  const ContactFilter filter = ContactFilter::build(model.faces, model.edges, model.vertex_count(), 1);
+  DetectionInput in;
+  in.positions = &model.rest;
+  in.faces = &model.faces;
+  in.edges = &model.edges;
+  in.filter = &filter;
+  in.radius = 0.02F;
+  ContactPairs cpu;
+  detect_contacts(in, cpu);
+
+  const ClothBuffers cloth = ClothBuffers::upload(device, model);
+  ContactBuffers contacts = ContactBuffers::create(device, model, &filter, in.radius, in.edge_epsilon, 64);
+  const Buffer b_x = Buffer::from_vec3(device, model.rest);
+  result.gpu_ms = timed(device, result, [&](Commands &commands, godot::String &error) {
+    return gpu::detect_contacts(device, commands, cloth, contacts, b_x, error);
+  });
+  if (!result.error.empty()) {
+    return result;
+  }
+  bool overflow = false;
+  const ContactPairs gpu = contacts.download_pairs(&overflow);
+  if (overflow) {
+    result.error = "pair capacity overflow";
+    return result;
+  }
+  const double slack = 1e-6;
+  result.max_error = static_cast<double>(
+      unexplained_mismatches(model, model.rest, true, cpu.vt_vertex, cpu.vt_face, gpu.vt_vertex, gpu.vt_face, in.radius,
+                             slack) +
+      unexplained_mismatches(model, model.rest, false, cpu.ee_a, cpu.ee_b, gpu.ee_a, gpu.ee_b, in.radius, slack));
+  result.max_reference = static_cast<double>(cpu.vt_count() + cpu.ee_count());
+  // Same order: where the lists have the same length, they must be identical element by element.
+  if (cpu.vt_count() == gpu.vt_count() && cpu.ee_count() == gpu.ee_count() &&
+      (cpu.vt_vertex != gpu.vt_vertex || cpu.vt_face != gpu.vt_face || cpu.ee_a != gpu.ee_a || cpu.ee_b != gpu.ee_b)) {
+    result.error = "same pairs in a different order";
+  }
+  result.tolerance = 0.0;
+  result.passed = result.error.empty() && result.max_error == 0.0 && result.max_reference > 0.0;
+  return result;
+}
+
 } // namespace
 
 std::vector<CheckResult> run_kernel_checks(Device &device, uint32_t vertex_count, uint32_t seed,
@@ -456,6 +559,7 @@ std::vector<CheckResult> run_kernel_checks(Device &device, uint32_t vertex_count
   results.push_back(check_cloth_gradient(device, vertex_count, true, 0.0F, rng));
   results.push_back(check_cloth_gradient(device, vertex_count, true, 0.6F, rng));
   results.push_back(check_degenerate_gradient(device, rng));
+  results.push_back(check_detection(device, vertex_count, rng));
   if (weights != nullptr) {
     results.push_back(check_network(device, *weights, vertex_count, false, rng));
     results.push_back(check_network(device, *weights, vertex_count, true, rng));
