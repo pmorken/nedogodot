@@ -79,12 +79,12 @@ bool dat_project(Device &device, Commands &commands, const ClothBuffers &cloth, 
   const ClipPush ee{contacts.edge_count, 1, contacts.ee_capacity, params.gamma};
   commands.dispatch(*clip,
                     {&current, &dat.displacement, &cloth.faces, &cloth.edges, &dat.vertex_bounds, &dat.face_bounds,
-                     &contacts.vt_offsets, &contacts.vt_faces, &dat.fractions},
-                    &vt, sizeof(vt), vt.count);
+                     &contacts.vt_offsets, &contacts.vt_faces, &dat.fractions, &contacts.vt_owner},
+                    &vt, sizeof(vt), contacts.vt_capacity); // one thread per pair of capacity
   commands.dispatch(*clip,
                     {&current, &dat.displacement, &cloth.faces, &cloth.edges, &dat.edge_bounds, &dat.edge_bounds,
-                     &contacts.ee_offsets, &contacts.ee_others, &dat.fractions},
-                    &ee, sizeof(ee), ee.count);
+                     &contacts.ee_offsets, &contacts.ee_others, &dat.fractions, &contacts.ee_owner},
+                    &ee, sizeof(ee), contacts.ee_capacity);
   commands.barrier();
 
   const float radius = params.budget_radius();

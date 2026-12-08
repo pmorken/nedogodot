@@ -18,6 +18,8 @@
 
 #include <cstdint>
 #include <memory>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "cloth_buffers.h"
@@ -82,6 +84,14 @@ public:
   [[nodiscard]] GpuStepStats read_stats() const;
   void set_state(const SolverState &state);
 
+  // Profiling: when on, step() records a GPU timestamp after each stage, named
+  // "nedo_stage:<sequence>:<stage>" (stages: predict, detect, start_projection, gradient, network,
+  // propose, dat, refresh, finish). Read them with read_stage_times() after the work completed.
+  void set_profiling(bool enabled) { profiling_ = enabled; }
+  // GPU milliseconds per stage, summed over the profiled steps since the last call (local device:
+  // call after wait()). Empty if the driver reports no timestamps.
+  [[nodiscard]] std::vector<std::pair<std::string, double>> read_stage_times() const;
+
   [[nodiscard]] Device &device() const { return *device_; }
   [[nodiscard]] const ClothModel &model() const { return model_; }
   [[nodiscard]] const ClothBuffers &cloth() const { return *cloth_; }
@@ -96,6 +106,7 @@ private:
   bool build_gates(godot::String &error);
   void ensure_colliders(const StepControl &control);
   bool gate(Commands &commands, uint32_t mode, godot::String &error);
+  void mark(Commands &commands, const char *stage);
   bool detect_gated(Commands &commands, const Buffer &x, godot::String &error);
   bool project(Commands &commands, const Buffer &proposed, godot::String &error);
   bool accept(Commands &commands, const Buffer &projected, bool write_update, godot::String &error);
@@ -113,6 +124,8 @@ private:
   bool has_snapshot_ = false;
   bool force_detect_ = false;
   bool detect_from_source_ = false;
+  bool profiling_ = false;
+  uint32_t mark_sequence_ = 0;
 
   Network network_;
   std::unique_ptr<NetworkState> network_state_;

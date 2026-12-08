@@ -15,6 +15,9 @@ layout(set = 0, binding = 2, std430) restrict buffer BucketCount { uint bucket_c
 layout(set = 0, binding = 3, std430) restrict readonly buffer BucketOffsets { uint bucket_offsets[]; };
 layout(set = 0, binding = 4, std430) restrict buffer BucketCursor { uint bucket_cursor[]; };
 layout(set = 0, binding = 5, std430) restrict writeonly buffer Items { int items[]; };
+// Mode 1 also copies each primitive's bounds into its slot (lo, hi), so queries scanning a bucket
+// read contiguous memory.
+layout(set = 0, binding = 6, std430) restrict writeonly buffer SlotBounds { float slot_bounds[]; };
 
 layout(push_constant, std430) uniform Params {
 	uint count;
@@ -39,6 +42,9 @@ void main() {
 	if (params.mode == 0u) {
 		atomicAdd(bucket_count[b], 1u);
 	} else {
-		items[bucket_offsets[b] + atomicAdd(bucket_cursor[b], 1u)] = int(id);
+		uint slot = bucket_offsets[b] + atomicAdd(bucket_cursor[b], 1u);
+		items[slot] = int(id);
+		STORE3(slot_bounds, 2u * slot, LOAD3(bounds, 2u * id));
+		STORE3(slot_bounds, 2u * slot + 1u, LOAD3(bounds, 2u * id + 1u));
 	}
 }

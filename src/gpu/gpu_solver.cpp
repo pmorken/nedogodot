@@ -257,6 +257,40 @@ bool GpuClothSolver::gate(Commands &commands, uint32_t mode, godot::String &erro
   return true;
 }
 
+void GpuClothSolver::mark(Commands &commands, const char *stage) {
+  if (profiling_) {
+    commands.timestamp(godot::String("nedo_stage:") + godot::String::num_uint64(mark_sequence_++) + ":" + stage);
+  }
+}
+
+std::vector<std::pair<std::string, double>> GpuClothSolver::read_stage_times() const {
+  godot::RenderingDevice *rd = device_->rd();
+  std::vector<std::pair<std::string, double>> totals;
+  bool have_previous = false;
+  uint64_t previous = 0;
+  const uint32_t count = rd->get_captured_timestamps_count();
+  for (uint32_t i = 0; i < count; ++i) {
+    const godot::String name = rd->get_captured_timestamp_name(i);
+    if (!name.begins_with("nedo_stage:")) {
+      continue;
+    }
+    const uint64_t time = rd->get_captured_timestamp_gpu_time(i);
+    const std::string stage = name.get_slice(":", 2).utf8().get_data();
+    if (have_previous && stage != "begin") {
+      const double ms = static_cast<double>(time - previous) / 1.0e6; // nanoseconds
+      auto found = std::find_if(totals.begin(), totals.end(), [&](const auto &t) { return t.first == stage; });
+      if (found == totals.end()) {
+        totals.emplace_back(stage, ms);
+      } else {
+        found->second += ms;
+      }
+    }
+    previous = time;
+    have_previous = true;
+  }
+  return totals;
+}
+
 bool GpuClothSolver::detect_gated(Commands &commands, const Buffer &x, godot::String &error) {
   commands.begin_gate(gate_args_, 0);
   const bool ok = detect_contacts(*device_, commands, *cloth_, *contacts_, x, error);
@@ -326,6 +360,7 @@ bool GpuClothSolver::record_step(Commands &commands, bool separate_target, const
   }
   const Buffer &pin_slot = has_pins ? pin_slot_ : no_pin_slot_;
   const CountPush copy_push{3 * n_, 0, {0, 0}};
+  mark(commands, "begin");
 
   // --- prepare -----------------------------------------------------------------------------------
   if (body.shapes > 0 && !body_planes(d, commands, n_, positions_, colliders_, body, error)) {
@@ -343,6 +378,7 @@ bool GpuClothSolver::record_step(Commands &commands, bool separate_target, const
     return false;
   }
   commands.barrier();
+  mark(commands, "predict");
 
   const bool self_collision = config_.self_collision;
   if (self_collision) {
@@ -358,6 +394,7 @@ bool GpuClothSolver::record_step(Commands &commands, bool separate_target, const
       has_snapshot_ = true;
       force_detect_ = false;
       detect_from_source_ = false;
+      mark(commands, "detect");
     }
     if (separate_target) {
       commands.dispatch(*copy, {&positions_, &candidate_}, &copy_push, sizeof(copy_push), 3 * n_);
@@ -400,6 +437,7 @@ bool GpuClothSolver::record_step(Commands &commands, bool separate_target, const
                       3 * n_);
     commands.barrier();
   }
+  mark(commands, "start_projection");
 
   // --- iterate -----------------------------------------------------------------------------------
   GradientInputs inputs;
@@ -414,21 +452,25 @@ bool GpuClothSolver::record_step(Commands &commands, bool separate_target, const
       return false;
     }
     commands.barrier();
+    mark(commands, "gradient");
     if (!network_forward(d, commands, network_, *network_state_, gradient_, pinned_, row_ptr_, neighbors_, update_,
                          error)) {
       return false;
     }
     commands.barrier();
+    mark(commands, "network");
     commands.dispatch(*propose,
                       {&candidate_, &update_, &pin_slot, has_pins ? &pin_targets_ : &d.placeholder(), &proposal_},
                       &propose_push, sizeof(propose_push), n_);
     commands.barrier();
+    mark(commands, "propose");
     if (self_collision) {
       if (!project(commands, proposal_, error) || !accept(commands, projected_, true, error) ||
           !gate(commands, kAfterProject, error)) {
         return false;
       }
       commands.barrier();
+      mark(commands, "dat");
       if (!detect_gated(commands, candidate_, error)) {
         return false;
       }
@@ -436,6 +478,7 @@ bool GpuClothSolver::record_step(Commands &commands, bool separate_target, const
       return false;
     }
     commands.barrier();
+    mark(commands, "refresh");
   }
 
   // --- finish ------------------------------------------------------------------------------------
@@ -446,6 +489,7 @@ bool GpuClothSolver::record_step(Commands &commands, bool separate_target, const
     return false;
   }
   commands.barrier();
+  mark(commands, "finish");
   if (!config_.reuse_contacts) {
     has_snapshot_ = false;
   }

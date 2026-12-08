@@ -106,10 +106,12 @@ ContactBuffers ContactBuffers::create(Device &device, const ClothModel &model, c
   c.face_bucket_offsets = uints(device, c.face_table + 1);
   c.face_bucket_cursor = uints(device, c.face_table);
   c.face_items = uints(device, c.face_count);
+  c.face_slot_bounds = Buffer(device, static_cast<uint32_t>(2 * c.face_count * sizeof(Vec3)));
   c.edge_bucket_count = uints(device, c.edge_table);
   c.edge_bucket_offsets = uints(device, c.edge_table + 1);
   c.edge_bucket_cursor = uints(device, c.edge_table);
   c.edge_items = uints(device, c.edge_count);
+  c.edge_slot_bounds = Buffer(device, static_cast<uint32_t>(2 * c.edge_count * sizeof(Vec3)));
   c.vt_count = uints(device, c.vertex_count);
   c.vt_offsets = uints(device, c.vertex_count + 1);
   c.vt_faces = uints(device, c.vt_capacity);
@@ -118,6 +120,8 @@ ContactBuffers ContactBuffers::create(Device &device, const ClothModel &model, c
   c.ee_offsets = uints(device, c.edge_count + 1);
   c.ee_others = uints(device, c.ee_capacity);
   c.ee_owner = uints(device, c.ee_capacity);
+  c.vt_scratch = uints(device, static_cast<size_t>(c.vertex_count) * kScratchWidth);
+  c.ee_scratch = uints(device, static_cast<size_t>(c.edge_count) * kScratchWidth);
   c.status = uints(device, 4);
   c.reference = Buffer(device, static_cast<uint32_t>(c.vertex_count * sizeof(Vec3)));
   const size_t slots = 4 * (static_cast<size_t>(c.vt_capacity) + c.ee_capacity);
@@ -126,6 +130,7 @@ ContactBuffers ContactBuffers::create(Device &device, const ClothModel &model, c
   c.inc_cursor = uints(device, c.vertex_count);
   c.inc_slots = uints(device, slots);
   c.contact_slots = Buffer(device, static_cast<uint32_t>(slots * sizeof(Vec3)));
+  c.contact_sum = Buffer(device, static_cast<uint32_t>(c.vertex_count * sizeof(Vec3)));
   return c;
 }
 
@@ -265,9 +270,11 @@ bool detect_contacts(Device &device, Commands &commands, const ClothBuffers &clo
   GridPush face_grid{c.face_count, 0, c.face_table, 0, c.radius, 0.5F, {0, 0}};
   GridPush edge_grid{c.edge_count, 0, c.edge_table, 1, c.radius, 1.0F, {0, 0}};
   const std::initializer_list<const Buffer *> face_grid_buffers = {
-      &c.face_bounds, &c.extents, &c.face_bucket_count, &c.face_bucket_offsets, &c.face_bucket_cursor, &c.face_items};
+      &c.face_bounds,        &c.extents,    &c.face_bucket_count, &c.face_bucket_offsets,
+      &c.face_bucket_cursor, &c.face_items, &c.face_slot_bounds};
   const std::initializer_list<const Buffer *> edge_grid_buffers = {
-      &c.edge_bounds, &c.extents, &c.edge_bucket_count, &c.edge_bucket_offsets, &c.edge_bucket_cursor, &c.edge_items};
+      &c.edge_bounds,        &c.extents,    &c.edge_bucket_count, &c.edge_bucket_offsets,
+      &c.edge_bucket_cursor, &c.edge_items, &c.edge_slot_bounds};
   commands.dispatch(*grid, face_grid_buffers, &face_grid, sizeof(face_grid), c.face_count);
   commands.dispatch(*grid, edge_grid_buffers, &edge_grid, sizeof(edge_grid), c.edge_count);
   commands.barrier();
@@ -285,23 +292,25 @@ bool detect_contacts(Device &device, Commands &commands, const ClothBuffers &clo
   PairsPush vt{c.vertex_count, 0, 0, c.face_table, c.radius, c.edge_epsilon, c.vt_capacity, filter};
   PairsPush ee{c.edge_count, 1, 0, c.edge_table, c.radius, c.edge_epsilon, c.ee_capacity, filter};
   const std::initializer_list<const Buffer *> vt_buffers = {
-      &x,          &cloth.faces,           &cloth.edges,  &c.face_bounds,       &c.edge_bounds,
-      &c.extents,  &c.face_bucket_offsets, &c.face_items, &c.filter_vt_offsets, &c.filter_vt_faces,
-      &c.vt_count, &c.vt_offsets,          &c.vt_faces,   &c.vt_owner};
+      &x,           &cloth.faces,           &cloth.edges,  &c.face_bounds,       &c.edge_bounds,
+      &c.extents,   &c.face_bucket_offsets, &c.face_items, &c.filter_vt_offsets, &c.filter_vt_faces,
+      &c.vt_count,  &c.vt_offsets,          &c.vt_faces,   &c.vt_owner,          &c.face_slot_bounds,
+      &c.vt_scratch};
   const std::initializer_list<const Buffer *> ee_buffers = {
-      &x,          &cloth.faces,           &cloth.edges,  &c.face_bounds,       &c.edge_bounds,
-      &c.extents,  &c.edge_bucket_offsets, &c.edge_items, &c.filter_ee_offsets, &c.filter_ee_others,
-      &c.ee_count, &c.ee_offsets,          &c.ee_others,  &c.ee_owner};
-  commands.dispatch(*pairs, vt_buffers, &vt, sizeof(vt), c.vertex_count);
-  commands.dispatch(*pairs, ee_buffers, &ee, sizeof(ee), c.edge_count);
+      &x,           &cloth.faces,           &cloth.edges,  &c.face_bounds,       &c.edge_bounds,
+      &c.extents,   &c.edge_bucket_offsets, &c.edge_items, &c.filter_ee_offsets, &c.filter_ee_others,
+      &c.ee_count,  &c.ee_offsets,          &c.ee_others,  &c.ee_owner,          &c.edge_slot_bounds,
+      &c.ee_scratch};
+  commands.dispatch_groups(*pairs, vt_buffers, &vt, sizeof(vt), c.vertex_count); // a workgroup per row
+  commands.dispatch_groups(*pairs, ee_buffers, &ee, sizeof(ee), c.edge_count);
   commands.barrier();
   run_scan(c.vt_count, c.vt_offsets, c.vertex_count, c.vt_capacity, 0);
   run_scan(c.ee_count, c.ee_offsets, c.edge_count, c.ee_capacity, 1);
   commands.barrier();
   vt.mode = 1;
   ee.mode = 1;
-  commands.dispatch(*pairs, vt_buffers, &vt, sizeof(vt), c.vertex_count);
-  commands.dispatch(*pairs, ee_buffers, &ee, sizeof(ee), c.edge_count);
+  commands.dispatch_groups(*pairs, vt_buffers, &vt, sizeof(vt), c.vertex_count); // a workgroup per row
+  commands.dispatch_groups(*pairs, ee_buffers, &ee, sizeof(ee), c.edge_count);
   commands.barrier();
   return build_contact_incidence(device, commands, cloth, c, error);
 }

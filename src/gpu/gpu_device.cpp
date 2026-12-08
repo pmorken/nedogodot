@@ -375,6 +375,16 @@ void Commands::barrier() {
   }
 }
 
+void Commands::timestamp(const godot::String &name) {
+  if (grids_ != nullptr) {
+    return;
+  }
+  RenderingDevice *rd = device_.rd();
+  rd->compute_list_end();
+  rd->capture_timestamp(name);
+  list_ = rd->compute_list_begin();
+}
+
 void Commands::begin_gate(const Buffer &args, uint32_t first_slot) {
   gate_args_ = &args;
   gate_first_ = first_slot;

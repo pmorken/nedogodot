@@ -55,8 +55,9 @@ void NedoGpuDiagnostics::_bind_methods() {
                               &NedoGpuDiagnostics::benchmark, DEFVAL(25), DEFVAL(String(kDefaultWeights)));
   ClassDB::bind_static_method(
       "NedoGpuDiagnostics",
-      D_METHOD("benchmark_solver", "grid_size", "iterations", "substeps", "frames", "weights_path"),
-      &NedoGpuDiagnostics::benchmark_solver, DEFVAL(5), DEFVAL(5), DEFVAL(20), DEFVAL(String(kDefaultWeights)));
+      D_METHOD("benchmark_solver", "grid_size", "iterations", "substeps", "frames", "settle_frames", "weights_path"),
+      &NedoGpuDiagnostics::benchmark_solver, DEFVAL(5), DEFVAL(5), DEFVAL(20), DEFVAL(6),
+      DEFVAL(String(kDefaultWeights)));
 }
 
 Dictionary NedoGpuDiagnostics::get_device_info() {
@@ -159,11 +160,11 @@ Dictionary NedoGpuDiagnostics::compile_glsl(const String &source) {
 }
 
 Dictionary NedoGpuDiagnostics::benchmark_solver(int grid_size, int iterations, int substeps, int frames,
-                                                const String &weights_path) {
+                                                int settle_frames, const String &weights_path) {
   Dictionary out;
   out["ok"] = false;
   if (grid_size < 4 || grid_size > 512 || iterations < 1 || iterations > 100 || substeps < 1 || substeps > 20 ||
-      frames < 1 || frames > 1000) {
+      frames < 1 || frames > 1000 || settle_frames < 0 || settle_frames > 1000) {
     out["error"] = "grid_size must be in [4, 512], iterations in [1, 100], substeps in [1, 20], frames in [1, 1000]";
     return out;
   }
@@ -175,7 +176,7 @@ Dictionary NedoGpuDiagnostics::benchmark_solver(int grid_size, int iterations, i
     return out;
   }
   const nedo::gpu::SolverBenchmarkResult r =
-      nedo::gpu::benchmark_solver(device, *weights, grid_size, iterations, substeps, frames);
+      nedo::gpu::benchmark_solver(device, *weights, grid_size, iterations, substeps, frames, settle_frames);
   out["ok"] = r.error.empty();
   out["error"] = String::utf8(r.error.c_str());
   out["vertices"] = static_cast<int64_t>(r.vertices);
@@ -185,6 +186,11 @@ Dictionary NedoGpuDiagnostics::benchmark_solver(int grid_size, int iterations, i
   out["detections"] = r.detections;
   out["contact_pairs"] = static_cast<int64_t>(r.contact_pairs);
   out["pairs_per_owner"] = static_cast<int64_t>(r.pairs_per_owner);
+  Dictionary stages;
+  for (const auto &[name, ms] : r.stage_ms) {
+    stages[String::utf8(name.c_str())] = ms;
+  }
+  out["stage_ms"] = stages;
   return out;
 }
 

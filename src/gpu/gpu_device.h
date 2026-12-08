@@ -175,6 +175,9 @@ public:
                        uint32_t push_bytes, uint32_t groups);
   // Makes writes from earlier dispatches visible to later ones.
   void barrier();
+  // Ends the compute list, records a GPU timestamp named `name` (RenderingDevice::capture_timestamp)
+  // and begins a new list. For profiling: read the times after the work has completed.
+  void timestamp(const godot::String &name);
 
   // Gated region: until end_gate(), each dispatch is indirect and reads its group counts from the
   // next slot of `args` (an indirect-arguments buffer), starting at slot `first_slot`. A kernel

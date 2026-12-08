@@ -1,10 +1,14 @@
 #version 450
-// Contact pair rows (GPU port of detect_contacts in src/core/contact_detection.cpp), one thread per
-// row owner:
+// Contact pair rows (GPU port of detect_contacts in src/core/contact_detection.cpp), one workgroup
+// per row owner: the threads split the owner's candidates (the primitives in the buckets of the 27
+// cells around it), collect the hits in shared memory and sort them there (bitonic).
 //   kind 0 (VT): owner = vertex v, items = faces f with v not in f, dist(v, f) < radius, not filtered
 //   kind 1 (EE): owner = edge e,  items = edges e2 > e sharing no vertex, dist < radius, not filtered
-//   mode 0: row_count[owner] = number of items
-//   mode 1: writes the items at row_offsets[owner].., sorted ascending, with row_owner alongside
+//   mode 0: row_count[owner] = number of items; rows of up to SCRATCH_WIDTH items are also stored,
+//           sorted, in scratch[owner * SCRATCH_WIDTH ..]
+//   mode 1: writes the items at row_offsets[owner].., sorted ascending, with row_owner alongside:
+//           copied from the scratch, or (longer rows) found again; rows longer than ROW_SHARED_MAX
+//           fall back to one thread and an insertion sort in global memory
 // Flattened, the rows give exactly the CPU's pair order (VT by vertex then face; EE by a then b).
 // Rows past `capacity` are dropped; the scan between the passes flags that as overflow.
 
@@ -13,6 +17,9 @@
 #include "geometry.glsl"
 
 layout(local_size_x = NEDO_GROUP_SIZE) in;
+
+#define ROW_SHARED_MAX 1024
+#define SCRATCH_WIDTH 128 // must match ContactBuffers::kScratchWidth
 
 layout(set = 0, binding = 0, std430) restrict readonly buffer X { float x[]; };
 layout(set = 0, binding = 1, std430) restrict readonly buffer Faces { int faces[]; };
@@ -24,10 +31,12 @@ layout(set = 0, binding = 6, std430) restrict readonly buffer BucketOffsets { ui
 layout(set = 0, binding = 7, std430) restrict readonly buffer Items { int items[]; };
 layout(set = 0, binding = 8, std430) restrict readonly buffer FilterOffsets { int filter_offsets[]; };
 layout(set = 0, binding = 9, std430) restrict readonly buffer FilterItems { int filter_items[]; };
-layout(set = 0, binding = 10, std430) restrict writeonly buffer RowCount { uint row_count[]; };
+layout(set = 0, binding = 10, std430) restrict buffer RowCount { uint row_count[]; };
 layout(set = 0, binding = 11, std430) restrict readonly buffer RowOffsets { uint row_offsets[]; };
 layout(set = 0, binding = 12, std430) restrict buffer RowItems { int row_items[]; };
 layout(set = 0, binding = 13, std430) restrict writeonly buffer RowOwner { int row_owner[]; };
+layout(set = 0, binding = 14, std430) restrict readonly buffer SlotBounds { float slot_bounds[]; };
+layout(set = 0, binding = 15, std430) restrict buffer Scratch { int scratch[]; };
 
 layout(push_constant, std430) uniform Params {
 	uint count; // row owners: vertices (VT) or edges (EE)
@@ -100,59 +109,45 @@ bool ee_hit(uint e, int other) {
 	return !filtered(e, other);
 }
 
-void main() {
-	uint owner = NEDO_GLOBAL_INDEX;
-	if (owner >= params.count) {
-		return;
-	}
-	bool vt = params.kind == 0u;
-	float pad = params.radius + 1e-6;
-	float pad_sq = pad * pad;
+shared uint s_bucket_start[27];
+shared uint s_prefix[28]; // exclusive prefix of the bucket sizes; s_prefix[bucket_total] = candidates
+shared uint s_bucket_total;
+shared uint s_found;
+shared int s_hits[ROW_SHARED_MAX];
+
+struct Query {
 	vec3 lo;
 	vec3 hi;
-	if (vt) {
-		lo = LOAD3(x, owner);
-		hi = lo;
-	} else {
-		lo = LOAD3(edge_bounds, 2u * owner);
-		hi = LOAD3(edge_bounds, 2u * owner + 1u);
-	}
-	float cell = vt ? grid_cell_size(params.radius, uintBitsToFloat(extents[0]), 0.5)
-					: grid_cell_size(params.radius, uintBitsToFloat(extents[1]), 1.0);
-	uint buckets[27];
-	uint bucket_total = grid_neighbour_buckets(grid_cell_of((lo + hi) * 0.5, cell), params.table_size, buckets);
+	float pad_sq;
+};
 
-	uint base = params.mode == 1u ? row_offsets[owner] : 0u;
+// Candidate `item` in bucket slot `slot` (its bounds are slot_bounds[2 slot], [2 slot + 1]).
+bool candidate_hit(uint owner, Query q, uint slot, int item) {
+	if (params.kind == 1u && uint(item) <= owner) {
+		return false;
+	}
+	if (!(aabb_gap_sq(q.lo, q.hi, LOAD3(slot_bounds, 2u * slot), LOAD3(slot_bounds, 2u * slot + 1u)) < q.pad_sq)) {
+		return false;
+	}
+	return params.kind == 0u ? vt_hit(owner, item, q.lo) : ee_hit(owner, item);
+}
+
+// One thread fills and insertion-sorts a row in global memory (rows too long for shared memory).
+void fill_row_serial(uint owner, Query q, uint base) {
 	uint found = 0u;
-	for (uint k = 0u; k < bucket_total; ++k) {
-		for (uint slot = bucket_offsets[buckets[k]]; slot < bucket_offsets[buckets[k] + 1u]; ++slot) {
+	for (uint k = 0u; k < s_bucket_total; ++k) {
+		for (uint i = 0u; i < s_prefix[k + 1u] - s_prefix[k]; ++i) {
+			uint slot = s_bucket_start[k] + i;
 			int item = items[slot];
-			bool hit;
-			if (vt) {
-				hit = aabb_gap_sq(lo, hi, LOAD3(face_bounds, 2u * uint(item)), LOAD3(face_bounds, 2u * uint(item) + 1u)) <
-								pad_sq &&
-						vt_hit(owner, item, lo);
-			} else {
-				hit = uint(item) > owner &&
-						aabb_gap_sq(lo, hi, LOAD3(edge_bounds, 2u * uint(item)), LOAD3(edge_bounds, 2u * uint(item) + 1u)) <
-								pad_sq &&
-						ee_hit(owner, item);
+			if (candidate_hit(owner, q, slot, item)) {
+				if (base + found < params.capacity) {
+					row_items[base + found] = item;
+					row_owner[base + found] = int(owner);
+				}
+				found += 1u;
 			}
-			if (!hit) {
-				continue;
-			}
-			if (params.mode == 1u && base + found < params.capacity) {
-				row_items[base + found] = item;
-				row_owner[base + found] = int(owner);
-			}
-			found += 1u;
 		}
 	}
-	if (params.mode == 0u) {
-		row_count[owner] = found;
-		return;
-	}
-	// Insertion sort of the row (rows are short).
 	uint end = min(base + found, params.capacity);
 	for (uint i = base + 1u; i < end; ++i) {
 		int value = row_items[i];
@@ -162,5 +157,123 @@ void main() {
 			j -= 1u;
 		}
 		row_items[j] = value;
+	}
+}
+
+void main() {
+	uint owner = NEDO_GROUP_INDEX;
+	if (owner >= params.count) {
+		return; // uniform across the workgroup
+	}
+	uint tid = gl_LocalInvocationID.x;
+	if (params.mode == 1u) {
+		uint stored = row_count[owner];
+		if (stored <= SCRATCH_WIDTH) {
+			uint base = row_offsets[owner];
+			for (uint i = tid; i < stored; i += NEDO_GROUP_SIZE) {
+				if (base + i < params.capacity) {
+					row_items[base + i] = scratch[owner * SCRATCH_WIDTH + i];
+					row_owner[base + i] = int(owner);
+				}
+			}
+			return; // uniform: every thread read the same count
+		}
+	}
+	bool vt = params.kind == 0u;
+	float pad = params.radius + 1e-6;
+	Query q;
+	q.pad_sq = pad * pad;
+	if (vt) {
+		q.lo = LOAD3(x, owner);
+		q.hi = q.lo;
+	} else {
+		q.lo = LOAD3(edge_bounds, 2u * owner);
+		q.hi = LOAD3(edge_bounds, 2u * owner + 1u);
+	}
+	if (tid == 0u) {
+		float cell = vt ? grid_cell_size(params.radius, uintBitsToFloat(extents[0]), 0.5)
+						: grid_cell_size(params.radius, uintBitsToFloat(extents[1]), 1.0);
+		uint buckets[27];
+		uint bucket_total = grid_neighbour_buckets(grid_cell_of((q.lo + q.hi) * 0.5, cell), params.table_size, buckets);
+		uint running = 0u;
+		for (uint k = 0u; k < bucket_total; ++k) {
+			uint begin = bucket_offsets[buckets[k]];
+			s_bucket_start[k] = begin;
+			s_prefix[k] = running;
+			running += bucket_offsets[buckets[k] + 1u] - begin;
+		}
+		s_prefix[bucket_total] = running;
+		s_bucket_total = bucket_total;
+		s_found = 0u;
+	}
+	memoryBarrierShared();
+	barrier();
+
+	uint candidates = s_prefix[s_bucket_total];
+	uint k = 0u;
+	for (uint c = tid; c < candidates; c += NEDO_GROUP_SIZE) {
+		while (s_prefix[k + 1u] <= c) {
+			k += 1u;
+		}
+		uint slot = s_bucket_start[k] + (c - s_prefix[k]);
+		int item = items[slot];
+		if (candidate_hit(owner, q, slot, item)) {
+			uint hit = atomicAdd(s_found, 1u);
+			if (hit < ROW_SHARED_MAX) {
+				s_hits[hit] = item;
+			}
+		}
+	}
+	memoryBarrierShared();
+	barrier();
+	uint found = s_found;
+	if (params.mode == 0u && tid == 0u) {
+		row_count[owner] = found;
+	}
+	if (params.mode == 0u && found > SCRATCH_WIDTH) {
+		return; // found again by mode 1
+	}
+	uint base = params.mode == 1u ? row_offsets[owner] : 0u;
+	if (found > ROW_SHARED_MAX) {
+		if (tid == 0u) {
+			fill_row_serial(owner, q, base);
+		}
+		return;
+	}
+	// Bitonic sort of the hits (items are distinct: each primitive lives in exactly one bucket).
+	uint size = 1u;
+	while (size < found) {
+		size <<= 1u;
+	}
+	for (uint i = found + tid; i < size; i += NEDO_GROUP_SIZE) {
+		s_hits[i] = 0x7FFFFFFF;
+	}
+	memoryBarrierShared();
+	barrier();
+	for (uint span = 2u; span <= size; span <<= 1u) {
+		for (uint j = span >> 1u; j > 0u; j >>= 1u) {
+			for (uint i = tid; i < size; i += NEDO_GROUP_SIZE) {
+				uint partner = i ^ j;
+				if (partner > i) {
+					bool ascending = (i & span) == 0u;
+					int a = s_hits[i];
+					int b = s_hits[partner];
+					if ((a > b) == ascending) {
+						s_hits[i] = b;
+						s_hits[partner] = a;
+					}
+				}
+			}
+			memoryBarrierShared();
+			barrier();
+		}
+	}
+	for (uint i = tid; i < found; i += NEDO_GROUP_SIZE) {
+		if (params.mode == 0u) {
+			scratch[owner * SCRATCH_WIDTH + i] = s_hits[i];
+		} else if (base + i < params.capacity) {
+			row_items[base + i] = s_hits[i];
+			row_owner[base + i] = int(owner);
+		}
 	}
 }

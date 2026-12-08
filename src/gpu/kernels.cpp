@@ -97,7 +97,8 @@ bool cloth_gradient(Device &device, Commands &commands, const ClothBuffers &clot
   const Kernel *bending = stretching != nullptr ? device.kernel("bending", error) : nullptr;
   const Kernel *gather = bending != nullptr ? device.kernel("cloth_gradient", error) : nullptr;
   const Kernel *terms = gather != nullptr ? device.kernel("contact_terms", error) : nullptr;
-  if (terms == nullptr) {
+  const Kernel *contact_gather = terms != nullptr ? device.kernel("contact_gather", error) : nullptr;
+  if (contact_gather == nullptr) {
     return false;
   }
   const ContactBuffers *contacts = params.cloth_contact_stiffness != 0.0F ? inputs.contacts : nullptr;
@@ -117,14 +118,15 @@ bool cloth_gradient(Device &device, Commands &commands, const ClothBuffers &clot
     ee.kind = 1;
     ee.pair_base = contacts->vt_capacity;
     ee.capacity = contacts->ee_capacity;
+    // One thread per pair of capacity; those past the row total exit at once.
     commands.dispatch(*terms,
                       {inputs.x, inputs.current, &cloth.faces, &cloth.edges, &contacts->vt_offsets, &contacts->vt_faces,
-                       &contacts->contact_slots},
-                      &vt, sizeof(vt), vt.count);
+                       &contacts->contact_slots, &contacts->vt_owner},
+                      &vt, sizeof(vt), contacts->vt_capacity);
     commands.dispatch(*terms,
                       {inputs.x, inputs.current, &cloth.faces, &cloth.edges, &contacts->ee_offsets,
-                       &contacts->ee_others, &contacts->contact_slots},
-                      &ee, sizeof(ee), ee.count);
+                       &contacts->ee_others, &contacts->contact_slots, &contacts->ee_owner},
+                      &ee, sizeof(ee), contacts->ee_capacity);
   }
   const StretchingPush stretch_push{cloth.face_count, cloth.mu, cloth.bulk, cloth.slope};
   commands.dispatch(*stretching, {inputs.x, &cloth.faces, &cloth.dm_inverse, &cloth.face_area, &cloth.element_slots},
@@ -133,6 +135,14 @@ bool cloth_gradient(Device &device, Commands &commands, const ClothBuffers &clot
   commands.dispatch(*bending, {inputs.x, &cloth.hinges, &cloth.bending_weight, &cloth.element_slots}, &bend_push,
                     sizeof(bend_push), cloth.hinge_count);
   commands.barrier();
+  if (contacts != nullptr) {
+    const CountPush gather_push{contacts->vertex_count, 0, {0, 0}};
+    commands.dispatch_groups(
+        *contact_gather,
+        {&contacts->inc_offsets, &contacts->inc_slots, &contacts->contact_slots, &contacts->contact_sum}, &gather_push,
+        sizeof(gather_push), contacts->vertex_count); // a workgroup per vertex
+    commands.barrier();
+  }
   const GradientPush push{cloth.vertex_count,
                           inputs.body.shapes,
                           params.dt,
@@ -149,9 +159,7 @@ bool cloth_gradient(Device &device, Commands &commands, const ClothBuffers &clot
                     {inputs.x, inputs.inertial, inputs.current, &cloth.vertex_mass, &cloth.gather_offsets,
                      &cloth.gather_slots, &cloth.element_slots, or_placeholder(device, inputs.body.points),
                      or_placeholder(device, inputs.body.displacement), or_placeholder(device, inputs.body.normals),
-                     &gradient, contacts != nullptr ? &contacts->inc_offsets : &device.placeholder(),
-                     contacts != nullptr ? &contacts->inc_slots : &device.placeholder(),
-                     contacts != nullptr ? &contacts->contact_slots : &device.placeholder()},
+                     &gradient, contacts != nullptr ? &contacts->contact_sum : &device.placeholder()},
                     &push, sizeof(push), cloth.vertex_count);
   return true;
 }

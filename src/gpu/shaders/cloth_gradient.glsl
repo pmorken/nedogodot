@@ -1,8 +1,8 @@
 #version 450
 // Per-vertex gradient of the incremental potential: inertia, gravity and external acceleration,
 // body contact and lagged friction against the per-vertex collider planes, then the vertex's
-// stretching / bending element slots and (when has_contacts) its cloth self-contact slots, each
-// summed in a fixed order matching the CPU. GPU port of nedo::cloth_gradient
+// stretching / bending element slots summed in the CPU's order, and (when has_contacts) its cloth
+// self-contact sum (contact_gather.glsl). GPU port of nedo::cloth_gradient
 // (src/core/cloth_energy.cpp).
 
 #include "common.glsl"
@@ -21,9 +21,7 @@ layout(set = 0, binding = 7, std430) restrict readonly buffer BodyPoints { float
 layout(set = 0, binding = 8, std430) restrict readonly buffer BodyDisplacement { float body_displacement[]; };
 layout(set = 0, binding = 9, std430) restrict readonly buffer BodyNormals { float body_normals[]; };
 layout(set = 0, binding = 10, std430) restrict writeonly buffer Gradient { float gradient[]; };
-layout(set = 0, binding = 11, std430) restrict readonly buffer IncOffsets { uint inc_offsets[]; };
-layout(set = 0, binding = 12, std430) restrict readonly buffer IncSlots { uint inc_slots[]; };
-layout(set = 0, binding = 13, std430) restrict readonly buffer ContactSlots { float contact_slots[]; };
+layout(set = 0, binding = 11, std430) restrict readonly buffer ContactSum { float contact_sum[]; };
 
 layout(push_constant, std430) uniform Params {
 	uint vertex_count;
@@ -77,9 +75,7 @@ void main() {
 		g += LOAD3(slots, uint(gather_slots[k]));
 	}
 	if (params.has_contacts != 0u) {
-		for (uint k = inc_offsets[i]; k < inc_offsets[i + 1u]; ++k) {
-			g += LOAD3(contact_slots, inc_slots[k]);
-		}
+		g += LOAD3(contact_sum, i);
 	}
 	STORE3(gradient, i, g);
 }

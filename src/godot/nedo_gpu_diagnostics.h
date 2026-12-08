@@ -41,7 +41,9 @@ public:
   // onto a sphere, `substeps` steps of `iterations` iterations per frame, one submission per frame.
   // {ok, error, vertices, frame_ms, record_ms (CPU recording time), dispatches, detections (per
   // frame), contact_pairs, pairs_per_owner}
-  static Dictionary benchmark_solver(int grid_size, int iterations, int substeps, int frames,
+  // settle_frames untimed frames come first: a few time the cloth falling (frequent re-detection),
+  // about 120 time it draped over the sphere.
+  static Dictionary benchmark_solver(int grid_size, int iterations, int substeps, int frames, int settle_frames,
                                      const String &weights_path);
 
   // Compiles GLSL compute source on a local device. {ok: bool, error: String}

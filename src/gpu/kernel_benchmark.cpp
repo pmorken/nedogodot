@@ -159,8 +159,8 @@ BenchmarkResult benchmark(Device &device, const NetworkWeights &weights, int gri
 }
 
 SolverBenchmarkResult benchmark_solver(const std::shared_ptr<Device> &device, const NetworkWeights &weights,
-                                       int grid_size, int iterations, int substeps, int frames) {
-  constexpr int kWarmupFrames = 6;
+                                       int grid_size, int iterations, int substeps, int frames, int settle_frames) {
+  const int kWarmupFrames = std::max(settle_frames, 1);
   SolverBenchmarkResult result;
   const int side = std::max(3, static_cast<int>(std::lround(static_cast<double>(grid_size) / std::sqrt(2.0))));
   const float size = 0.016F * static_cast<float>(side - 1);
@@ -184,7 +184,14 @@ SolverBenchmarkResult benchmark_solver(const std::shared_ptr<Device> &device, co
   sphere.radius = 0.3F * size;
   sphere.previous.origin = Vec3{0.0F, -sphere.radius - 0.004F, 0.0F};
   sphere.current = sphere.previous;
-  const std::vector<Collider> colliders = {sphere};
+  // A floor under the sphere, so the cloth comes to rest instead of sliding off and falling forever.
+  Collider floor;
+  floor.shape = ColliderShape::Plane;
+  floor.plane_normal = Vec3{0.0F, 1.0F, 0.0F};
+  floor.plane_d = 0.0F;
+  floor.previous.origin = Vec3{0.0F, -2.0F * sphere.radius - 0.004F, 0.0F};
+  floor.current = floor.previous;
+  const std::vector<Collider> colliders = {sphere, floor};
   StepControl control;
   control.colliders = &colliders;
 
@@ -224,6 +231,16 @@ SolverBenchmarkResult benchmark_solver(const std::shared_ptr<Device> &device, co
       result.contact_pairs = stats.vt_pairs + static_cast<size_t>(stats.ee_pairs);
     }
   }
+  solver->set_profiling(true);
+  for (int s = 0; s < substeps; ++s) {
+    if (!solver->step(control, error)) {
+      result.error = error.utf8().get_data();
+      return result;
+    }
+  }
+  device->wait(); // a local device resolves the timestamps of the work it just waited for
+  result.stage_ms = solver->read_stage_times();
+  solver->set_profiling(false);
   result.frame_ms = 1000.0 * frame_seconds / frames;
   result.record_ms = 1000.0 * record_seconds / frames;
   result.dispatches = static_cast<double>(dispatches) / frames;

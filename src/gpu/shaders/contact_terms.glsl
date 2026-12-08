@@ -1,6 +1,6 @@
 #version 450
-// Cloth self-contact forces (the cloth_pairs part of nedo::cloth_gradient), one thread per pair row
-// owner. For pair P (VT: its row index; EE: vt_capacity + its row index) the gradient contribution
+// Cloth self-contact forces (the cloth_pairs part of nedo::cloth_gradient), one thread per pair (row
+// entry p below the row total and the capacity; the rest exit). For pair P (VT: its row index; EE: vt_capacity + its row index) the gradient contribution
 // to its corner c is written to contact_slots[4P + c]; inactive pairs write zeros. The per-vertex
 // sum happens in cloth_gradient.glsl through the incidence index.
 
@@ -18,9 +18,10 @@ layout(set = 0, binding = 3, std430) restrict readonly buffer Edges { int edges[
 layout(set = 0, binding = 4, std430) restrict readonly buffer RowOffsets { uint row_offsets[]; };
 layout(set = 0, binding = 5, std430) restrict readonly buffer RowItems { int row_items[]; };
 layout(set = 0, binding = 6, std430) restrict writeonly buffer ContactSlots { float contact_slots[]; };
+layout(set = 0, binding = 7, std430) restrict readonly buffer RowOwner { int row_owner[]; };
 
 layout(push_constant, std430) uniform Params {
-	uint count; // row owners: vertices (VT) or edges (EE)
+	uint count; // row owners: vertices (VT) or edges (EE); row_offsets[count] is the pair total
 	uint kind;  // 0 VT, 1 EE
 	uint pair_base; // 0 for VT, vt_capacity for EE
 	uint capacity;  // row capacity of this kind
@@ -63,23 +64,21 @@ void write_pair(uint pair, PairGeometry g) {
 }
 
 void main() {
-	uint owner = NEDO_GLOBAL_INDEX;
-	if (owner >= params.count) {
+	uint p = NEDO_GLOBAL_INDEX;
+	if (p >= min(row_offsets[params.count], params.capacity)) {
 		return;
 	}
-	uint end = min(row_offsets[owner + 1u], params.capacity);
-	for (uint p = row_offsets[owner]; p < end; ++p) {
-		int item = row_items[p];
-		PairGeometry g;
-		if (params.kind == 0u) {
-			ivec4 ids = ivec4(int(owner), faces[3 * item], faces[3 * item + 1], faces[3 * item + 2]);
-			g = resolve_vt(LOAD3(x, owner), LOAD3(x, uint(ids.y)), LOAD3(x, uint(ids.z)), LOAD3(x, uint(ids.w)), ids,
-					params.radius);
-		} else {
-			ivec4 ids = ivec4(edges[2u * owner], edges[2u * owner + 1u], edges[2 * item], edges[2 * item + 1]);
-			g = resolve_ee(LOAD3(x, uint(ids.x)), LOAD3(x, uint(ids.y)), LOAD3(x, uint(ids.z)), LOAD3(x, uint(ids.w)),
-					ids, params.radius, params.edge_epsilon);
-		}
-		write_pair(params.pair_base + p, g);
+	uint owner = uint(row_owner[p]);
+	int item = row_items[p];
+	PairGeometry g;
+	if (params.kind == 0u) {
+		ivec4 ids = ivec4(int(owner), faces[3 * item], faces[3 * item + 1], faces[3 * item + 2]);
+		g = resolve_vt(LOAD3(x, owner), LOAD3(x, uint(ids.y)), LOAD3(x, uint(ids.z)), LOAD3(x, uint(ids.w)), ids,
+				params.radius);
+	} else {
+		ivec4 ids = ivec4(edges[2u * owner], edges[2u * owner + 1u], edges[2 * item], edges[2 * item + 1]);
+		g = resolve_ee(LOAD3(x, uint(ids.x)), LOAD3(x, uint(ids.y)), LOAD3(x, uint(ids.z)), LOAD3(x, uint(ids.w)), ids,
+				params.radius, params.edge_epsilon);
 	}
+	write_pair(params.pair_base + p, g);
 }

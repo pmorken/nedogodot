@@ -1,5 +1,5 @@
 #version 450
-// DAT step 2, one thread per pair row owner (VT: vertex; EE: edge): for each snapshot pair whose
+// DAT step 2, one thread per snapshot pair (VT or EE row entry): for each pair whose
 // swept bounds overlap and that moves, a certified division plane between the two primitives clips
 // the step of all four vertices. A vertex keeps the smallest fraction over its pairs: atomicMin on
 // the float bits (fractions are in [0, 1], where uint order equals float order), so the result does
@@ -20,9 +20,10 @@ layout(set = 0, binding = 5, std430) restrict readonly buffer ItemBounds { float
 layout(set = 0, binding = 6, std430) restrict readonly buffer RowOffsets { uint row_offsets[]; };
 layout(set = 0, binding = 7, std430) restrict readonly buffer RowItems { int row_items[]; };
 layout(set = 0, binding = 8, std430) restrict buffer Fractions { uint fractions[]; };
+layout(set = 0, binding = 9, std430) restrict readonly buffer RowOwner { int row_owner[]; };
 
 layout(push_constant, std430) uniform Params {
-	uint count; // row owners
+	uint count; // row owners; row_offsets[count] is the pair total
 	uint kind;  // 0 VT, 1 EE
 	uint capacity;
 	float gamma;
@@ -42,17 +43,19 @@ void clip(uint v, vec3 normal, DivisionPlane plane) {
 }
 
 void main() {
-	uint owner = NEDO_GLOBAL_INDEX;
-	if (owner >= params.count) {
+	// One thread per pair (row entry p); the per-vertex fractions combine by atomicMin, so the result
+	// does not depend on the order.
+	uint p = NEDO_GLOBAL_INDEX;
+	if (p >= min(row_offsets[params.count], params.capacity)) {
 		return;
 	}
+	uint owner = uint(row_owner[p]);
 	vec3 owner_lo = LOAD3(owner_bounds, 2u * owner);
 	vec3 owner_hi = LOAD3(owner_bounds, 2u * owner + 1u);
-	uint end = min(row_offsets[owner + 1u], params.capacity);
-	for (uint p = row_offsets[owner]; p < end; ++p) {
+	{
 		uint item = uint(row_items[p]);
 		if (separated(owner_lo, owner_hi, LOAD3(item_bounds, 2u * item), LOAD3(item_bounds, 2u * item + 1u))) {
-			continue;
+			return;
 		}
 		uvec4 ids = params.kind == 0u
 				? uvec4(owner, uint(faces[3u * item]), uint(faces[3u * item + 1u]), uint(faces[3u * item + 2u]))
@@ -63,7 +66,7 @@ void main() {
 		vec3 d2 = LOAD3(displacement, ids.z);
 		vec3 d3 = LOAD3(displacement, ids.w);
 		if (dot(d0, d0) == 0.0 && dot(d1, d1) == 0.0 && dot(d2, d2) == 0.0 && dot(d3, d3) == 0.0) {
-			continue; // all static
+			return; // all static
 		}
 		vec3 p0 = LOAD3(current, ids.x);
 		vec3 p1 = LOAD3(current, ids.y);

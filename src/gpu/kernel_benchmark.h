@@ -33,8 +33,10 @@ struct BenchmarkResult {
 BenchmarkResult benchmark(Device &device, const NetworkWeights &weights, int grid_size, int iterations);
 
 // Whole frames of the GPU solver (GpuClothSolver): two stacked layers with about grid_size^2
-// vertices in total fall onto a sphere; after a warm-up, `frames` frames of `substeps` steps with
-// `iterations` iterations each are recorded, submitted and waited for one frame at a time.
+// vertices in total fall onto a sphere resting on a floor; after `settle_frames` untimed frames, `frames` frames of
+// `substeps` steps with `iterations` iterations each are recorded, submitted and waited for one
+// frame at a time. A few settle frames time the cloth while it falls (it re-detects often); about
+// 120 (2 s) time it draped over the sphere, the usual steady state.
 struct SolverBenchmarkResult {
   uint32_t vertices = 0;
   double frame_ms = 0.0;        // wall time per frame: recording + GPU + wait
@@ -43,10 +45,13 @@ struct SolverBenchmarkResult {
   double detections = 0.0;      // per frame
   size_t contact_pairs = 0;     // at the end
   uint32_t pairs_per_owner = 0; // contact capacity at the end (grows on overflow)
+  // GPU ms per solver stage over one extra profiled frame (timestamps between stages; empty when
+  // the driver reports none). The profiled frame is slower than the timed ones.
+  std::vector<std::pair<std::string, double>> stage_ms;
   std::string error;
 };
 
 SolverBenchmarkResult benchmark_solver(const std::shared_ptr<Device> &device, const NetworkWeights &weights,
-                                       int grid_size, int iterations, int substeps, int frames);
+                                       int grid_size, int iterations, int substeps, int frames, int settle_frames = 6);
 
 } // namespace nedo::gpu

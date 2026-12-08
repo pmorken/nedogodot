@@ -18,6 +18,10 @@
 namespace nedo::gpu {
 
 struct ContactBuffers {
+  // Rows of up to this many pairs are kept, sorted, by the counting pass for the filling pass
+  // (SCRATCH_WIDTH in contact_pairs.glsl); longer rows are found again.
+  static constexpr uint32_t kScratchWidth = 128;
+
   uint32_t vertex_count = 0;
   uint32_t face_count = 0;
   uint32_t edge_count = 0;
@@ -43,10 +47,12 @@ struct ContactBuffers {
   Buffer face_bucket_offsets;
   Buffer face_bucket_cursor;
   Buffer face_items;
+  Buffer face_slot_bounds; // vec3[2F]: face bounds in bucket order
   Buffer edge_bucket_count;
   Buffer edge_bucket_offsets;
   Buffer edge_bucket_cursor;
   Buffer edge_items;
+  Buffer edge_slot_bounds; // vec3[2E]
 
   Buffer reference; // vec3[N]: positions the pairs were detected at (DAT's motion budget centre)
 
@@ -59,6 +65,8 @@ struct ContactBuffers {
   Buffer ee_offsets; // uint[E + 1]
   Buffer ee_others;  // int[ee_capacity]: second edge of each pair
   Buffer ee_owner;   // int[ee_capacity]: first edge of each pair
+  Buffer vt_scratch; // int[N * kScratchWidth]
+  Buffer ee_scratch; // int[E * kScratchWidth]
   Buffer status;     // uint[4]: [VT overflow, EE overflow, unused, unused]
 
   // Contact forces: pair P (VT row index, or vt_capacity + EE row index) writes its corner c to
@@ -68,6 +76,7 @@ struct ContactBuffers {
   Buffer inc_cursor;    // uint[N]
   Buffer inc_slots;     // uint[4 * (vt_capacity + ee_capacity)]
   Buffer contact_slots; // vec3[4 * (vt_capacity + ee_capacity)]
+  Buffer contact_sum;   // vec3[N]: each vertex's contact slots summed (contact_gather)
 
   // `filter` may be null (no topological exclusion). Capacities are pairs per vertex / per edge on
   // average (total capacity = per_owner * owners). Snapshots at the default 2 cm query radius hold
