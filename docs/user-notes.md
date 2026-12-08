@@ -26,7 +26,7 @@ sphere resting on a floor (Phase 2 chunk 6, before its optimisations):
 |----------|-------|----------------------|---------------------------------|
 | 242 | settled (2-4 s after the drop) | 0 | 9 |
 | 3,042 | falling | 8 | 21-25 |
-| 3,042 | 2-4 s after the drop, still settling at the edges | 5-11 | 22-30 |
+| 3,042 | 2-4 s after the drop | 5-11 | 22-30 |
 
 What you can adjust:
 
