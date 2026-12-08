@@ -2,10 +2,23 @@ class_name NedoOrbitCamera
 extends Camera3D
 ## Orbit camera for rigs: right mouse drag orbits, wheel zooms, middle drag pans.
 
-@export var target := Vector3(0, 0.3, 0)
-@export var distance := 2.0
-@export var yaw := 0.6
-@export var pitch := -0.45
+## Setting any of these moves the camera at once (also after it has entered the tree).
+@export var target := Vector3(0, 0.3, 0):
+	set(value):
+		target = value
+		_reapply()
+@export var distance := 2.0:
+	set(value):
+		distance = value
+		_reapply()
+@export var yaw := 0.6:
+	set(value):
+		yaw = value
+		_reapply()
+@export var pitch := -0.45:
+	set(value):
+		pitch = value
+		_reapply()
 
 
 func _ready() -> void:
@@ -32,6 +45,11 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif button.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			distance = minf(20.0, distance * 1.1)
 			_apply()
+
+
+func _reapply() -> void:
+	if is_inside_tree():
+		_apply()
 
 
 func _apply() -> void:

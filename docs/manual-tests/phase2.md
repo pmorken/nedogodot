@@ -81,6 +81,29 @@ between GPU and CPU, carrying the simulation over.
 | 25 | Run `godot --path project --rendering-method gl_compatibility` from the repo root and open Cloth Hanging. | The Output (or terminal) shows one warning: "NedoCloth3D: GPU backend unavailable, using the CPU: ...". The HUD shows [CPU] and the rig works as in Phase 1. | ✅ |
 | 26 | In the editor, open `rigs/cloth_drop_sphere.tscn` (the only rig whose cloth is saved in the scene; the others build theirs in script) and select the Cloth node. | The inspector shows **Backend** (GPU) under Simulating. Set it to CPU and run the scene (F6): the HUD shows "Cloth [CPU]". Set it back to GPU, or close the scene without saving. | ✅ |
 
+## Chunk 6: performance, stress rig, CPU / GPU side by side, benchmark log
+
+Detection, contact forces and DAT were sped up 3-6x (see docs/PLAN.md). New rigs: **Stress** (a 1 m
+sheet dropped on a sphere at a chosen resolution, with a frame-time graph and a CSV log) and **Cpu Gpu
+Side By Side**. Gpu Diagnostics' benchmark now times falling and settled cloth and appends every run
+to a CSV file. Rig cameras now honour their configured angles (they used to keep the default view),
+so Gpu Dat Shaker opens with the low view it was meant to have.
+
+| # | Step | Expected | Pass? |
+|---|------|----------|-------|
+| 27 | Open Gpu Diagnostics and press **Run solver checks**, then **Run kernel checks**. | Everything **pass**, as in steps 13 and 19 (the faster kernels give the same pairs, and positions within the tolerances). | |
+| 28 | Press **Run GPU benchmark** and wait for "Frame budget" at the end (about 30 s). | The "Whole frames" table has a falling and a settled row per grid. At 16x16 both are about 6 ms; at 55x55 about 16-18 ms (this two-layer scene keeps re-detecting about 8 times per frame); at 100x100 settled about 26 ms. The header names the CSV file the rows were appended to. | |
+| 29 | Open that CSV file in a text editor or spreadsheet. Press **Run GPU benchmark** again and reopen it. | A header line, then one row per grid and state with date, device, frame ms, detections and pairs. The second run adds 8 more rows below the first. | |
+| 30 | Open **Stress**. | A yellow 32 x 32 sheet (1024 vertices) drops onto an orange sphere. The HUD says [GPU]; a graph at the bottom shows the cloth's ms per tick (blue, about 3.6 ms), the frame time (white) and the 16.7 ms budget (red line). | |
+| 31 | Press Up twice (55 x 55, 3025 vertices) and watch for 8 s. | The sheet drops again at the new resolution. The blue line peaks during the drop (about 15 ms), then stays around 6-8 ms from about 4 s on, well under the red line; intersections 0. | |
+| 32 | Press Up until 100 x 100 (10,000 vertices), watch, then press Down back to 32 x 32. | At 10,000 vertices the blue line settles around 20 ms, above the red line (slower than real time on this GPU; expected), with 0 intersections. Back at 32 x 32 it is low again. | |
+| 33 | Press B (CPU), watch for 5 s, press B again. | On the CPU the blue line (now CPU ms per tick) is several times higher, often off the top of the graph, and the frame rate drops. Back on the GPU it is low again. The cloth continues without a jump both times. | |
+| 34 | Press L, wait about 5 s, press L again. | While logging the HUD shows the CSV path. After the second L the Output prints "stress log written: ..."; the file has a header and one row per frame (time, backend, vertices, cloth ms, detections, pairs, ...). | |
+| 35 | Open **Cpu Gpu Side By Side** and watch for 10 s; then press Space. | Two sheets (red CPU on the left, blue GPU on the right) drape over identical spheres. The shapes are similar but not identical (rounding differences grow in the folds). The HUD lists both cloths with 0 intersections. Space drops both again. | |
+| 36 | Press B. | The labels swap (left GPU, right CPU) and both cloths continue. | |
+| 37 | Open **Gpu Dat Shaker**. | The camera is low, looking at the stacked layers from the side (blue on top, yellow, red at the bottom); everything else as in steps 15-18. | |
+| 38 | Run `python tools/check.py`. | Every step ok, including `gpu` (which now also runs the Stress and side-by-side rigs on the GPU). | |
+
 ## Reference numbers (dev machine: RTX 5070 Ti, debug build)
 
 | Kernel | 1K elements (ms) | 100K (ms) | 1M (ms) |

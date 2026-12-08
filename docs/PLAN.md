@@ -197,10 +197,21 @@ GPU matches CPU within tolerance.
    overflow. `NedoGpuDiagnostics.check_solver` / `benchmark_solver`; the GPU test folder reruns the
    cloth and rig tests on the GPU. *Done.* Matches the CPU step within its own rounding
    sensitivity, but a frame costs 14-21 ms from 242 to 3K vertices (latency-bound, see findings).
-6. Performance to reach the exit criterion (fewer dispatches and barrier stages, faster detection),
-   `rigs/stress.tscn`, CPU/GPU side by side, CSV benchmark log.
+6. Performance, measured with per-stage GPU timestamps (`GpuClothSolver::set_profiling`): pair
+   detection with one workgroup per row (shared-memory sort; the counting pass keeps short rows for
+   the filling pass; bucket slots carry their bounds), contact forces and DAT clipping with one
+   thread per pair, the per-vertex contact sum by a workgroup with a fixed-order reduction.
+   `rigs/stress.tscn` (256 to 10,000 vertices, frame-time graph, per-tick CSV log),
+   `rigs/cpu_gpu_side_by_side.tscn`, and the Gpu Diagnostics whole-frame benchmark (falling and
+   settled) appended to `user://nedo_benchmarks.csv`. *Done.* A 3,025-vertex sheet draped on a
+   sphere takes 6.3-7.7 ms of GPU time per tick at 5 iterations x 5 substeps (exit criterion met);
+   two stacked 3K layers that keep re-detecting take about 16-17.5 ms per frame.
 
-**Findings so far**
+**Status**: complete pending the chunk 6 manual tests. Exit criterion: a 3,025-vertex sheet draped on a
+sphere runs at 6.3-7.7 ms of GPU time per tick (5 iterations x 5 substeps); the solver checks match
+the CPU within its rounding sensitivity.
+
+**Findings**
 - *GPU tolerances:* gradients and collider planes are compared against a double-precision CPU
   reference, with the tolerance set to 4x the CPU float error on the same inputs. A fixed tolerance
   is either too loose or fails on ill-conditioned inputs (normals near box edges, sphere centres).
@@ -242,6 +253,18 @@ GPU matches CPU within tolerance.
   meshes: each pair row is filled by one thread and insertion-sorted in global memory. Chunk 6 needs
   one workgroup per row with a shared-memory sort, fused kernels (fewer barrier stages per
   iteration) and cheaper gated-off regions.
+- *Profile before optimising (chunk 6):* timestamps between solver stages showed the start-of-step
+  projection, which holds almost every detection, at 11.7 of 20.7 ms per frame. Gated-off regions
+  cost only about 0.5 us per dispatch, so the many dispatches were not the problem; the work done
+  one thread per contact row was. Detection, contact forces and DAT clipping went 3-6x faster by
+  giving each row a workgroup or each pair a thread. The pair rows still match the CPU exactly.
+- *Detection frequency dominates large, moving cloth:* any vertex reaching DAT's motion budget
+  triggers a whole-cloth detection, so two stacked layers sliding over each other re-detect about 8
+  times per frame even 2 s after landing, while a single draped sheet settles to about none. See
+  `docs/user-notes.md`.
+- *The edge-edge query is the bulk of a detection* at 3K vertices: about 400 candidate edges per
+  edge in the 27 cells. The network (about 0.13 ms per iteration at 3K vertices) is the next largest
+  cost per iteration; GEMM-style tiling of the graph blocks would reduce it.
 - *Driver timestamps are in nanoseconds:* `get_captured_timestamp_gpu_time` differences divided by
   1e6 give milliseconds (the HUD's "GPU ms per tick").
 - *The HUD's intersection count reads positions back* every 15 frames, which stalls the GPU pipeline

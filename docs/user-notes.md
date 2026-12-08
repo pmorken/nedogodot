@@ -17,16 +17,20 @@ solver has to re-detect contacts.
   budget, so a large cloth with a flapping edge or a sliding fold keeps re-detecting even when most
   of it is at rest.
 - **Cost:** one detection costs about as much as a few solver iterations, more where cloth lies
-  densely on itself (measured on an RTX 5070 Ti: about 1 ms at 3,000 vertices on two stacked layers).
+  densely on itself (measured on an RTX 5070 Ti: about 0.8 ms at 3,000 vertices on two stacked
+  layers).
 
-Measured on an RTX 5070 Ti, 5 iterations x 5 substeps per frame, two stacked layers dropped onto a
-sphere resting on a floor (Phase 2 chunk 6, before its optimisations):
+Measured on an RTX 5070 Ti, 5 iterations x 5 substeps per frame (Phase 2 chunk 6):
 
-| Vertices | State | Detections per frame | Frame (ms, record + GPU + wait) |
-|----------|-------|----------------------|---------------------------------|
-| 242 | settled (2-4 s after the drop) | 0 | 9 |
-| 3,042 | falling | 8 | 21-25 |
-| 3,042 | 2-4 s after the drop | 5-11 | 22-30 |
+| Scene | Vertices | Detections per frame | Time per frame (ms) |
+|-------|----------|----------------------|---------------------|
+| One sheet draped over a sphere, 2-8 s after the drop | 3,025 | about 0 | 6.3-7.7 (GPU time) |
+| Two stacked layers on a sphere and floor, falling | 3,042 | 7.6 | 16 (record + GPU + wait) |
+| The same, 2 s after the drop (the layers keep sliding) | 3,042 | 7.9 | 17.5 |
+| The same, settled | 242 / 1,058 / 10,082 | 0 / 0.1 / 0.15 | 6.1 / 7.0 / 25.7 |
+
+Reproduce the two-layer rows with Gpu Diagnostics (Run GPU benchmark), and a single sheet with the
+Stress rig.
 
 What you can adjust:
 

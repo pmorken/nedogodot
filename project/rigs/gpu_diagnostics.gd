@@ -14,6 +14,15 @@ const FRAME_MS := 1000.0 / 60.0
 ## Whole-frame solver benchmark: grids up to this size (two stacked layers of about grid^2 vertices).
 const SOLVER_BENCH_MAX_GRID := 100
 const SOLVER_BENCH_FRAMES := 20
+## Untimed frames before timing: just after the drop (falling), and 2 s later (settled).
+const FALLING_FRAMES := 6
+const SETTLED_FRAMES := 120
+## Whole-frame benchmark results accumulate here, one row per run, to compare builds over time.
+const BENCH_LOG := "user://nedo_benchmarks.csv"
+const BENCH_LOG_HEADER := (
+	"date,device,grid,vertices,state,iterations,substeps,frame_ms,record_ms,dispatches,"
+	+ "detections_per_frame,contact_pairs"
+)
 
 
 func _ready() -> void:
@@ -167,31 +176,84 @@ func _run_benchmark() -> void:
 	_line(
 		(
 			(
-				"\n[b]Whole frames on the GPU solver[/b] (%d iterations x %d substeps, cloth falling onto a"
-				+ " sphere, so it re-detects often; recorded, submitted and waited for each frame)"
+				"\n[b]Whole frames on the GPU solver[/b] (%d iterations x %d substeps; two stacked layers"
+				+ " dropped onto a sphere over a floor; recorded, submitted and waited for each frame)."
+				+ " Falling: timed right after the drop. Settled: after %d frames."
+				+ " Rows are appended to %s"
 			)
-			% [ITERATIONS_PER_FRAME / SUBSTEPS_PER_FRAME, SUBSTEPS_PER_FRAME]
+			% [
+				ITERATIONS_PER_FRAME / SUBSTEPS_PER_FRAME,
+				SUBSTEPS_PER_FRAME,
+				SETTLED_FRAMES,
+				ProjectSettings.globalize_path(BENCH_LOG),
+			]
 		)
 	)
-	_line("[code]grid      verts   frame ms   record ms   dispatches   detections   pairs[/code]")
+	_line(
+		"[code]grid      verts   state     frame ms   record ms   dispatches   detections   pairs[/code]"
+	)
+	var device: String = NedoGpuDiagnostics.get_device_info()["device_name"]
 	for size in BENCH_GRIDS:
 		if size > SOLVER_BENCH_MAX_GRID:
 			continue
-		await get_tree().process_frame
-		var r := NedoGpuDiagnostics.benchmark_solver(
-			size, ITERATIONS_PER_FRAME / SUBSTEPS_PER_FRAME, SUBSTEPS_PER_FRAME, SOLVER_BENCH_FRAMES
-		)
-		if not r["ok"]:
-			_line("[color=red]solver benchmark failed[/color]: %s" % r["error"])
-			break
-		_line(
+		for state in ["falling", "settled"]:
+			await get_tree().process_frame
+			var settle := FALLING_FRAMES if state == "falling" else SETTLED_FRAMES
+			var r := NedoGpuDiagnostics.benchmark_solver(
+				size,
+				ITERATIONS_PER_FRAME / SUBSTEPS_PER_FRAME,
+				SUBSTEPS_PER_FRAME,
+				SOLVER_BENCH_FRAMES,
+				settle
+			)
+			if not r["ok"]:
+				_line("[color=red]solver benchmark failed[/color]: %s" % r["error"])
+				break
+			_line(
+				(
+					"[code]%3dx%-3d  %6d   %-7s   %s   %9.2f   %10d   %10.1f   %d[/code]"
+					% [
+						size,
+						size,
+						r["vertices"],
+						state,
+						_budget(r["frame_ms"]),
+						r["record_ms"],
+						int(r["dispatches"]),
+						r["detections"],
+						r["contact_pairs"],
+					]
+				)
+			)
+			_log_benchmark(device, size, state, r)
+	_line("Frame budget at 60 fps: %.1f ms" % FRAME_MS)
+	%BenchButton.disabled = false
+
+
+func _log_benchmark(device: String, size: int, state: String, r: Dictionary) -> void:
+	var exists := FileAccess.file_exists(BENCH_LOG)
+	var file := FileAccess.open(BENCH_LOG, FileAccess.READ_WRITE if exists else FileAccess.WRITE)
+	if file == null:
+		_line("[color=orange]cannot write %s[/color]" % BENCH_LOG)
+		return
+	if exists:
+		file.seek_end()
+	else:
+		file.store_line(BENCH_LOG_HEADER)
+	(
+		file
+		. store_line(
 			(
-				"[code]%3dx%-3d  %6d   %s   %9.2f   %10d   %10.1f   %d[/code]"
+				"%s,%s,%d,%d,%s,%d,%d,%.3f,%.3f,%d,%.2f,%d"
 				% [
-					size,
+					Time.get_datetime_string_from_system(),
+					device.replace(",", " "),
 					size,
 					r["vertices"],
-					_budget(r["frame_ms"]),
+					state,
+					ITERATIONS_PER_FRAME / SUBSTEPS_PER_FRAME,
+					SUBSTEPS_PER_FRAME,
+					r["frame_ms"],
 					r["record_ms"],
 					int(r["dispatches"]),
 					r["detections"],
@@ -199,8 +261,8 @@ func _run_benchmark() -> void:
 				]
 			)
 		)
-	_line("Frame budget at 60 fps: %.1f ms" % FRAME_MS)
-	%BenchButton.disabled = false
+	)
+	file.close()
 
 
 func _budget(ms: float) -> String:
