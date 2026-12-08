@@ -17,14 +17,30 @@ locks the extension DLL. Use the Forward+ renderer (the project default).
 | 5 | From a terminal in the repo root, run `python tools/check.py --skip tidy`. | A small Godot window opens briefly for the `gpu` step. The summary shows every step `ok`, including `gpu`. | ✅ |
 | 6 | From the repo root, run `godot --path project --rendering-method gl_compatibility` (the OpenGL renderer, which has no RenderingDevice) and open Gpu Diagnostics. | A red "No GPU device" line explains that a RenderingDevice renderer is needed. There's no crash, and Run kernel checks is disabled. | ✅ |
 
+## Chunk 2: per-vertex physics on the GPU
+
+New kernels: `body_planes` (collider contact planes), `stretching`, `bending` and `cloth_gradient`
+(inertia, gravity, wind, collider contact and friction, plus the summed element terms). Cloth
+self-contact comes in chunk 4.
+
+| # | Step | Expected | Pass? |
+|---|------|----------|-------|
+| 7 | Open Gpu Diagnostics and press **Run kernel checks**. | Besides the three `predict` rows, each size now has `body_planes` (4 shapes) and `cloth_gradient` (elastic, body contact, body+friction, collapsed) rows, all **pass**. The 1M size takes about 10 s and the window stops responding meanwhile, because the CPU reference runs in double precision on the main thread. | |
+| 8 | Read the `cloth_gradient` rows. | Max errors are around 1e-6 to 1e-5 on gradients of about 1 to 20. The tolerance is 4x the error of the CPU float code on the same input, so it varies per row. The `collapsed` row shows 0 errors: degenerate triangles produce finite values with no NaNs. | |
+| 9 | Open Cloth Drop Sphere and watch for 10 s. | It drapes as before with 0 intersections. (The CPU solver and colliders were refactored to share code with the GPU, so this is a regression check.) | |
+
 ## Reference numbers (dev machine: RTX 5070 Ti, debug build)
 
 | Kernel | 1K elements (ms) | 100K (ms) | 1M (ms) |
 |--------|------------------|-----------|---------|
 | predict (adaptive) | 0.14 | 0.27 | 0.66 |
+| body_planes (4 shapes) | 2.3 | 2.6 | 4.6 |
+| cloth_gradient (body+friction) | 0.25 | 0.5 | 83 |
 
-Times are wall clock for submit + wait on a local device (inputs already uploaded), so they include
-fixed submission overhead. Kernel-only GPU timings come with the benchmark in chunk 6.
+Times are wall clock for one submit + wait on a local device. They include fixed submission
+overhead and the upload of freshly created input buffers (which happens on the first submit), so at
+1M elements they mostly measure the upload of about 100 MB. Kernel-only GPU timings come with the
+benchmark in chunk 6.
 
 ## Sign-off
 

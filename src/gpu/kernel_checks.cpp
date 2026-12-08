@@ -3,9 +3,13 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <random>
 
+#include "cloth_energy.h"
+#include "colliders.h"
 #include "kernels.h"
+#include "mesh_builders.h"
 #include "predict.h"
 
 namespace nedo::gpu {
@@ -15,6 +19,41 @@ namespace {
 // Float kernels doing a handful of operations per element differ from the CPU only by rounding
 // (fused multiply-add, operation order): a few ulps of the output scale.
 constexpr double kRoundingTolerance = 1e-6;
+// Longer float computations (gradients) are compared against a double-precision CPU reference: the
+// GPU may be off by at most this many times the error of the CPU float implementation on the same
+// inputs, which scales the tolerance with the conditioning of each input.
+constexpr double kFloatErrorFactor = 4.0;
+
+double max_abs_component(const std::vector<Vec3> &a) {
+  double worst = 0.0;
+  for (const Vec3 &v : a) {
+    worst = std::max({worst, static_cast<double>(std::fabs(v.x)), static_cast<double>(std::fabs(v.y)),
+                      static_cast<double>(std::fabs(v.z))});
+  }
+  return worst;
+}
+
+double max_abs_difference(const std::vector<Vec3> &a, const std::vector<Vec3d> &b) {
+  double worst = 0.0;
+  for (size_t i = 0; i < a.size(); ++i) {
+    const Vec3d d = Vec3d(a[i]) - b[i];
+    worst = std::max({worst, std::fabs(d.x), std::fabs(d.y), std::fabs(d.z)});
+  }
+  return worst;
+}
+
+template <typename Fn> double timed(Device &device, CheckResult &result, Fn &&record) {
+  godot::String error;
+  const auto start = std::chrono::steady_clock::now();
+  {
+    Commands commands(device);
+    if (!record(commands, error)) {
+      result.error = error.utf8().get_data();
+    }
+  }
+  device.wait();
+  return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+}
 
 double max_abs_difference(const std::vector<Vec3> &a, const std::vector<Vec3> &b) {
   double worst = 0.0;
@@ -102,6 +141,211 @@ CheckResult check_predict(Device &device, uint32_t n, Initialization init, std::
   return result;
 }
 
+// Colliders of every shape with rotated, uniformly scaled poses that move over the step.
+std::vector<Collider> test_colliders() {
+  auto pose = [](float angle, float scale, const Vec3 &origin) {
+    RigidTransform t;
+    const float c = std::cos(angle) * scale;
+    const float s = std::sin(angle) * scale;
+    t.basis = {Vec3{c, s, 0}, Vec3{-s, c, 0}, Vec3{0, 0, scale}}; // rotation about z, uniform scale
+    t.origin = origin;
+    return t;
+  };
+  std::vector<Collider> out(4);
+  out[0].shape = ColliderShape::Plane;
+  out[0].plane_normal = {0.2F, 1.0F, -0.1F};
+  out[0].plane_d = -0.4F;
+  out[1].shape = ColliderShape::Sphere;
+  out[1].radius = 0.3F;
+  out[1].margin = 0.01F;
+  out[2].shape = ColliderShape::Capsule;
+  out[2].radius = 0.15F;
+  out[2].half_height = 0.25F;
+  out[3].shape = ColliderShape::Box;
+  out[3].half_extents = {0.3F, 0.2F, 0.4F};
+  out[3].margin = 0.005F;
+  for (size_t i = 0; i < out.size(); ++i) {
+    const auto k = static_cast<float>(i);
+    out[i].previous = pose(0.3F * k, 1.0F + 0.1F * k, Vec3{0.1F * k, -0.05F * k, 0.2F});
+    out[i].current = pose(0.3F * k + 0.02F, 1.0F + 0.1F * k, Vec3{0.1F * k + 0.01F, -0.05F * k, 0.21F});
+  }
+  return out;
+}
+
+CheckResult check_body_planes(Device &device, uint32_t n, std::mt19937 &rng) {
+  CheckResult result;
+  result.kernel = "body_planes";
+  result.variant = "4 shapes";
+  const std::vector<Collider> colliders = test_colliders();
+  const auto shapes = static_cast<uint32_t>(colliders.size());
+  const std::vector<Vec3> positions = random_vec3(rng, n, 1.0F);
+  BodyPlanes cpu;
+  build_body_planes(colliders, positions, cpu);
+
+  const Buffer b_positions = Buffer::from_vec3(device, positions);
+  const Buffer b_colliders = Buffer::from_floats(device, pack_colliders(colliders));
+  const auto bytes = static_cast<uint32_t>(n * shapes * sizeof(Vec3));
+  const Buffer b_points(device, bytes);
+  const Buffer b_displacement(device, bytes);
+  const Buffer b_normals(device, bytes);
+  result.gpu_ms = timed(device, result, [&](Commands &commands, godot::String &error) {
+    return body_planes(device, commands, n, b_positions, b_colliders, {shapes, &b_points, &b_displacement, &b_normals},
+                       error);
+  });
+  BodyPlanesReference reference;
+  build_body_planes_reference(colliders, positions, reference);
+  if (result.error.empty()) {
+    const size_t count = static_cast<size_t>(n) * shapes;
+    result.max_error = std::max({max_abs_difference(b_points.download_vec3(count), reference.points),
+                                 max_abs_difference(b_normals.download_vec3(count), reference.normals),
+                                 max_abs_difference(b_displacement.download_vec3(count), reference.displacement)});
+    result.max_reference = max_abs_component(cpu.points);
+  }
+  // Normals near box edges and sphere centres or capsule axes are ill-conditioned (normalising a
+  // short vector), so the tolerance scales with the CPU float error on the same points.
+  const double cpu_error =
+      std::max({max_abs_difference(cpu.points, reference.points), max_abs_difference(cpu.normals, reference.normals),
+                max_abs_difference(cpu.displacement, reference.displacement)});
+  result.tolerance = std::max(kFloatErrorFactor * cpu_error, kRoundingTolerance * std::max(1.0, result.max_reference));
+  result.passed = result.error.empty() && result.max_error <= result.tolerance;
+  return result;
+}
+
+// Random per-vertex contact planes with gaps across the barrier radius, so most vertices are in
+// contact, and slips on both sides of the friction smoothing threshold.
+BodyPlanes random_contacts(const std::vector<Vec3> &x, size_t shapes, const PhysicsParams &params, std::mt19937 &rng) {
+  std::uniform_real_distribution<float> unit(-1.0F, 1.0F);
+  std::uniform_real_distribution<float> gap(-params.body_contact_radius, 2.0F * params.body_contact_radius);
+  BodyPlanes planes;
+  planes.shapes = shapes;
+  const size_t count = x.size() * shapes;
+  planes.points.resize(count);
+  planes.normals.resize(count);
+  planes.displacement.resize(count);
+  const float slip_scale = params.friction_eps * params.dt;
+  for (size_t idx = 0; idx < count; ++idx) {
+    const Vec3 normal = normalized(Vec3{unit(rng), unit(rng), unit(rng)} + Vec3{0, 2, 0});
+    planes.normals[idx] = normal;
+    planes.points[idx] = x[idx / shapes] - gap(rng) * normal;
+    const float slip = (idx % 2 == 0) ? 0.3F * slip_scale : 30.0F * slip_scale;
+    planes.displacement[idx] = slip * Vec3{unit(rng), unit(rng), unit(rng)};
+  }
+  return planes;
+}
+
+std::vector<Vec3d> widen(const std::vector<Vec3> &v) {
+  std::vector<Vec3d> out(v.size());
+  std::transform(v.begin(), v.end(), out.begin(), [](const Vec3 &p) { return Vec3d(p); });
+  return out;
+}
+
+CheckResult check_cloth_gradient(Device &device, uint32_t vertex_count, bool with_body, float friction,
+                                 std::mt19937 &rng) {
+  CheckResult result;
+  result.kernel = "cloth_gradient";
+  result.variant = !with_body ? "elastic" : (friction > 0.0F ? "body+friction" : "body contact");
+  const int side = std::max(2, static_cast<int>(std::ceil(std::sqrt(static_cast<double>(vertex_count)))));
+  ClothModel model;
+  ClothMaterial material;
+  material.friction = friction;
+  const Status status = make_grid_cloth(side, 0.5F, material, model);
+  if (!status.ok()) {
+    result.error = status.message();
+    return result;
+  }
+  const size_t n = model.vertex_count();
+  // A crumpled state: stretched, compressed and bent elements.
+  const float spacing = 0.5F / static_cast<float>(side - 1);
+  std::uniform_real_distribution<float> jitter(-0.4F * spacing, 0.4F * spacing);
+  std::uniform_real_distribution<float> drift(-1e-3F, 1e-3F);
+  std::vector<Vec3> x = model.rest;
+  for (Vec3 &p : x) {
+    p += Vec3{jitter(rng), 3.0F * jitter(rng), jitter(rng)};
+  }
+  std::vector<Vec3> inertial = x;
+  std::vector<Vec3> current = x;
+  for (size_t v = 0; v < n; ++v) {
+    inertial[v] += Vec3{drift(rng), drift(rng), drift(rng)};
+    current[v] += Vec3{drift(rng), drift(rng), drift(rng)};
+  }
+  PhysicsParams params;
+  params.external_acceleration = {0.5F, 0.0F, 2.0F};
+  const BodyPlanes planes = with_body ? random_contacts(x, 2, params, rng) : BodyPlanes{};
+  const BodyPlanes *body = with_body ? &planes : nullptr;
+
+  std::vector<Vec3> cpu;
+  cloth_gradient(model, params, x, inertial, current, body, cpu);
+  std::vector<Vec3d> reference;
+  cloth_gradient(model, params, widen(x), widen(inertial), widen(current), body, reference);
+
+  const ClothBuffers cloth = ClothBuffers::upload(device, model);
+  const Buffer b_x = Buffer::from_vec3(device, x);
+  const Buffer b_inertial = Buffer::from_vec3(device, inertial);
+  const Buffer b_current = Buffer::from_vec3(device, current);
+  const Buffer b_points = Buffer::from_vec3(device, planes.points);
+  const Buffer b_displacement = Buffer::from_vec3(device, planes.displacement);
+  const Buffer b_normals = Buffer::from_vec3(device, planes.normals);
+  const Buffer b_gradient(device, static_cast<uint32_t>(n * sizeof(Vec3)));
+  GradientInputs inputs{&b_x, &b_inertial, &b_current, {}};
+  if (with_body) {
+    inputs.body = {static_cast<uint32_t>(planes.shapes), &b_points, &b_displacement, &b_normals};
+  }
+  result.gpu_ms = timed(device, result, [&](Commands &commands, godot::String &error) {
+    return cloth_gradient(device, commands, cloth, params, inputs, b_gradient, error);
+  });
+  if (result.error.empty()) {
+    result.max_error = max_abs_difference(b_gradient.download_vec3(n), reference);
+    for (const Vec3d &g : reference) {
+      result.max_reference = std::max({result.max_reference, std::fabs(g.x), std::fabs(g.y), std::fabs(g.z)});
+    }
+  }
+  const double cpu_error = max_abs_difference(cpu, reference);
+  result.tolerance = std::max(kFloatErrorFactor * cpu_error, kRoundingTolerance * std::max(1.0, result.max_reference));
+  result.passed = result.error.empty() && result.max_error <= result.tolerance;
+  return result;
+}
+
+// Exactly collapsed triangles and zero-length hinges (a vertex moved onto its neighbour) take the
+// C^1 extension and the degenerate-hinge branches. Their values are rounding-dominated (the
+// extension slope is ~1e11), so only finiteness is required here; the CPU unit tests check the
+// branches analytically.
+CheckResult check_degenerate_gradient(Device &device, std::mt19937 &rng) {
+  CheckResult result;
+  result.kernel = "cloth_gradient";
+  result.variant = "collapsed";
+  ClothModel model;
+  const Status status = make_grid_cloth(12, 0.3F, ClothMaterial{}, model);
+  if (!status.ok()) {
+    result.error = status.message();
+    return result;
+  }
+  std::uniform_real_distribution<float> jitter(-0.005F, 0.005F);
+  std::vector<Vec3> x = model.rest;
+  for (Vec3 &p : x) {
+    p.y += jitter(rng);
+  }
+  for (size_t v = 1; v < x.size(); v += 5) {
+    x[v] = x[v - 1];
+  }
+  PhysicsParams params;
+  const ClothBuffers cloth = ClothBuffers::upload(device, model);
+  const Buffer b_x = Buffer::from_vec3(device, x);
+  const Buffer b_gradient(device, static_cast<uint32_t>(x.size() * sizeof(Vec3)));
+  const GradientInputs inputs{&b_x, &b_x, &b_x, {}};
+  result.gpu_ms = timed(device, result, [&](Commands &commands, godot::String &error) {
+    return cloth_gradient(device, commands, cloth, params, inputs, b_gradient, error);
+  });
+  if (result.error.empty()) {
+    for (const Vec3 &g : b_gradient.download_vec3(x.size())) {
+      if (!std::isfinite(g.x) || !std::isfinite(g.y) || !std::isfinite(g.z)) {
+        result.max_error = std::numeric_limits<double>::infinity();
+      }
+    }
+  }
+  result.passed = result.error.empty() && result.max_error == 0.0;
+  return result;
+}
+
 } // namespace
 
 std::vector<CheckResult> run_kernel_checks(Device &device, uint32_t vertex_count, uint32_t seed) {
@@ -110,6 +354,11 @@ std::vector<CheckResult> run_kernel_checks(Device &device, uint32_t vertex_count
   for (const Initialization init : {Initialization::Inertial, Initialization::Adaptive, Initialization::Gravity}) {
     results.push_back(check_predict(device, vertex_count, init, rng));
   }
+  results.push_back(check_body_planes(device, vertex_count, rng));
+  results.push_back(check_cloth_gradient(device, vertex_count, false, 0.6F, rng));
+  results.push_back(check_cloth_gradient(device, vertex_count, true, 0.0F, rng));
+  results.push_back(check_cloth_gradient(device, vertex_count, true, 0.6F, rng));
+  results.push_back(check_degenerate_gradient(device, rng));
   return results;
 }
 

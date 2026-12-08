@@ -68,6 +68,9 @@ public:
 
   godot::RID uniform_set(const Kernel &kernel, const std::vector<const Buffer *> &buffers);
 
+  // A small zeroed buffer to bind where a kernel's optional input is absent (e.g. no colliders).
+  const Buffer &placeholder();
+
 private:
   Device(godot::RenderingDevice *rd, bool owned) : rd_(rd), owned_(owned) {}
 
@@ -75,6 +78,7 @@ private:
   bool owned_;
   std::map<std::string, std::unique_ptr<Kernel>> kernels_;
   std::map<std::vector<int64_t>, godot::RID> uniform_sets_;
+  std::unique_ptr<Buffer> placeholder_;
 };
 
 class Buffer {

@@ -50,4 +50,13 @@ SurfaceHit closest_surface(const Collider &collider, const RigidTransform &pose,
 // Fills one contact plane per (vertex, collider): out.shapes = colliders.size().
 void build_body_planes(const std::vector<Collider> &colliders, const std::vector<Vec3> &positions, BodyPlanes &out);
 
+// The same computation in double precision (BodyPlanes layout), the reference for GPU checks.
+struct BodyPlanesReference {
+  std::vector<Vec3d> points;
+  std::vector<Vec3d> displacement;
+  std::vector<Vec3d> normals;
+};
+void build_body_planes_reference(const std::vector<Collider> &colliders, const std::vector<Vec3> &positions,
+                                 BodyPlanesReference &out);
+
 } // namespace nedo

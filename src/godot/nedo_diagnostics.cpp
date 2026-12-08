@@ -9,6 +9,7 @@
 #include "cloth_energy.h"
 #include "cloth_model.h"
 #include "godot_parallel.h"
+#include "mesh_builders.h"
 #include "network.h"
 #include "tensor_archive.h"
 #include "version.h"
@@ -31,25 +32,7 @@ nedo::Status load_archive(const String &path, nedo::TensorArchive &archive) {
 
 // Flat grid in XZ with n x n vertices spanning 1 m.
 nedo::Status make_grid(int n, nedo::ClothModel &model) {
-  std::vector<nedo::Vec3> rest;
-  std::vector<std::array<int32_t, 3>> faces;
-  const float step = 1.0F / static_cast<float>(n - 1);
-  for (int j = 0; j < n; ++j) {
-    for (int i = 0; i < n; ++i) {
-      rest.emplace_back(static_cast<float>(i) * step, 0.0F, static_cast<float>(j) * step);
-    }
-  }
-  for (int j = 0; j + 1 < n; ++j) {
-    for (int i = 0; i + 1 < n; ++i) {
-      const int32_t a = j * n + i;
-      const int32_t b = a + 1;
-      const int32_t c = a + n;
-      const int32_t d = c + 1;
-      faces.push_back({a, c, b});
-      faces.push_back({b, c, d});
-    }
-  }
-  return nedo::build_cloth_model(rest, faces, {}, nedo::ClothMaterial{}, model);
+  return nedo::make_grid_cloth(n, 1.0F, nedo::ClothMaterial{}, model);
 }
 
 Dictionary failure(const nedo::Status &status) {

@@ -4,6 +4,8 @@
 
 #include <cstdint>
 
+#include "cloth_buffers.h"
+#include "cloth_energy.h"
 #include "gpu_device.h"
 #include "predict.h"
 
@@ -22,5 +24,30 @@ struct PredictBuffers {
 // GPU nedo::predict. Returns false with `error` set if the kernel is unavailable.
 bool predict(Device &device, Commands &commands, const PredictParams &params, uint32_t vertex_count,
              const PredictBuffers &buffers, godot::String &error);
+
+// Per-(vertex, collider) contact planes, entry vertex * shapes + collider (nedo::BodyPlanes layout).
+struct BodyPlaneBuffers {
+  uint32_t shapes = 0;                  // colliders; 0 means no body contact
+  const Buffer *points = nullptr;       // vec3[N * shapes]
+  const Buffer *displacement = nullptr; // vec3[N * shapes]
+  const Buffer *normals = nullptr;      // vec3[N * shapes]
+};
+
+// GPU nedo::build_body_planes. `colliders` holds pack_colliders() data for `planes.shapes` colliders.
+bool body_planes(Device &device, Commands &commands, uint32_t vertex_count, const Buffer &positions,
+                 const Buffer &colliders, const BodyPlaneBuffers &planes, godot::String &error);
+
+struct GradientInputs {
+  const Buffer *x = nullptr;        // vec3[N], the point to evaluate at
+  const Buffer *inertial = nullptr; // vec3[N]
+  const Buffer *current = nullptr;  // vec3[N], start-of-step positions (friction lag)
+  BodyPlaneBuffers body;            // shapes == 0: no body contact
+};
+
+// GPU nedo::cloth_gradient without cloth self-contact: dispatches stretching and bending into the
+// element slots, a barrier, then the per-vertex sum into `gradient` (vec3[N]). The caller adds a
+// barrier before reading `gradient` in a later dispatch.
+bool cloth_gradient(Device &device, Commands &commands, const ClothBuffers &cloth, const PhysicsParams &params,
+                    const GradientInputs &inputs, const Buffer &gradient, godot::String &error);
 
 } // namespace nedo::gpu

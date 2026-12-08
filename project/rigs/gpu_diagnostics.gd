@@ -26,8 +26,12 @@ func _show_device() -> void:
 
 func _run_checks() -> void:
 	%RunButton.disabled = true
-	_line("\n[b]GPU vs CPU kernel checks[/b] (random inputs; time includes submit + wait)")
-	_line("[code]kernel     variant      elements   max error   tolerance   gpu ms   result[/code]")
+	_line(
+		"\n[b]GPU vs CPU kernel checks[/b] (random inputs; time = one submit + wait, including the input upload)"
+	)
+	_line(
+		"[code]kernel           variant        elements   max error   tolerance   sub. ms  result[/code]"
+	)
 	for size in SIZES:
 		await get_tree().process_frame  # let the log redraw between runs
 		var report := NedoGpuDiagnostics.check_kernels(size, size)
@@ -40,7 +44,7 @@ func _run_checks() -> void:
 			)
 			_line(
 				(
-					"[code]%-10s %-10s %10d   %9s   %9s   %6.2f   %s[/code] %s"
+					"[code]%-16s %-14s %10d   %9s   %9s   %6.2f   %s[/code] %s"
 					% [
 						row["kernel"],
 						row["variant"],

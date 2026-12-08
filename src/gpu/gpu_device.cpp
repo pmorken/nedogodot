@@ -64,6 +64,7 @@ std::unique_ptr<Device> Device::main_device(String &error) {
 }
 
 Device::~Device() {
+  placeholder_.reset();
   for (auto &[key, set] : uniform_sets_) {
     if (rd_->uniform_set_is_valid(set)) {
       rd_->free_rid(set);
@@ -135,6 +136,13 @@ const Kernel *Device::compile(const std::string &name, const String &source, Str
   }
   slot = std::move(kernel);
   return slot.get();
+}
+
+const Buffer &Device::placeholder() {
+  if (!placeholder_) {
+    placeholder_ = std::make_unique<Buffer>(*this, kMinBufferBytes);
+  }
+  return *placeholder_;
 }
 
 void Device::wait() {

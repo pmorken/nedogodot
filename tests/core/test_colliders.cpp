@@ -204,3 +204,32 @@ TEST_CASE("filter_rings = 1 keeps a coarse sheet draped over a sphere intersecti
     REQUIRE(count_intersections(solver.positions(), model.faces, model.edges) == 0);
   }
 }
+
+TEST_CASE("double-precision body planes agree with the float path") {
+  std::vector<Collider> colliders = all_shapes();
+  for (Collider &c : colliders) {
+    c.margin = 0.01F;
+    c.current = rotated_pose(0.4F, 1.2F, {0.1F, 0.2F, -0.1F});
+    c.previous = rotated_pose(0.35F, 1.2F, {0.08F, 0.2F, -0.1F});
+  }
+  std::mt19937 rng(3);
+  std::uniform_real_distribution<float> dist(-1.0F, 1.0F);
+  std::vector<Vec3> positions(500);
+  for (Vec3 &p : positions) {
+    p = Vec3{dist(rng), dist(rng), dist(rng)};
+  }
+  BodyPlanes single;
+  build_body_planes(colliders, positions, single);
+  BodyPlanesReference reference;
+  build_body_planes_reference(colliders, positions, reference);
+  REQUIRE(reference.points.size() == single.points.size());
+  double worst = 0.0;
+  for (size_t i = 0; i < single.points.size(); ++i) {
+    for (const Vec3d &d :
+         {Vec3d(single.points[i]) - reference.points[i], Vec3d(single.normals[i]) - reference.normals[i],
+          Vec3d(single.displacement[i]) - reference.displacement[i]}) {
+      worst = std::max({worst, std::fabs(d.x), std::fabs(d.y), std::fabs(d.z)});
+    }
+  }
+  CHECK(worst < 1e-4); // float rounding, amplified only near edges / centres
+}

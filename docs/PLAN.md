@@ -168,12 +168,27 @@ GPU matches CPU within tolerance.
    `src/gpu` RAII layer over `RenderingDevice` (device, kernel cache, buffers, compute lists), first
    kernel (`predict`) with the CPU step refactored into `src/core/predict`, `NedoGpuDiagnostics`,
    windowed GPU test runner and a `gpu` gate step, `rigs/gpu_diagnostics.tscn`. *Done.*
-2. Per-vertex physics: inertia, stretching, bending, gravity and collider contact gradients.
+2. Per-vertex physics: `body_planes`, `stretching`, `bending`, `cloth_gradient` (inertia, gravity,
+   external acceleration, collider contact and friction). Element terms go into per-corner slots
+   and each vertex sums its slots through a CSR index (`src/core/gradient_gather`), so there are no
+   float atomics, results are deterministic, and the CPU mirror reproduces `cloth_gradient` bit for
+   bit. *Done.*
 3. The network (encoder, graph mean, block, heads, global pooling).
 4. Contact detection (hash grid), cloth self-contact gradient and DAT.
 5. Full step on the GPU without readback; `Texture2DRD` vertex displacement and GPU normals;
    `NedoCloth3D.backend`.
 6. `rigs/stress.tscn`, CPU/GPU side by side, CSV benchmark log.
+
+**Findings so far**
+- *GPU tolerances:* gradients and collider planes are compared against a double-precision CPU
+  reference, with the tolerance set to 4x the CPU float error on the same inputs. A fixed tolerance
+  is either too loose or fails on ill-conditioned inputs (normals near box edges, sphere centres).
+- *Drivers reassociate float arithmetic unless told not to:* friction slip `(x - current) -
+  displacement` lost about 3 digits on the GPU (2e-3 error) until the result was marked `precise`.
+  Any GPU expression that relies on cancellation needs `precise`; this applies to cloth friction
+  in chunk 4 too.
+- *Collapsed triangles are rounding-dominated by design* (upstream's C^1 extension has a slope of
+  about 1e11), so the GPU check requires only finite output there; the CPU tests cover the branch.
 
 ## Phase 3: Volumetric soft bodies
 
