@@ -79,7 +79,7 @@ between GPU and CPU, carrying the simulation over.
 | 23 | Open **Cloth Self Fold**, **Cloth Layers** and **Cloth Drop Sphere** in turn, about 20 s each. | All show [GPU] and 0 intersections ("max self-intersections seen: 0"). Cloth Layers keeps its three layer colours; in Cloth Drop Sphere, I still cycles the iterations and restarts the drop. | |
 | 24 | In any cloth rig, drag with the right mouse button (orbit) and the middle button (pan) until the cloth is partly off screen, at each edge in turn. | The cloth never disappears or flickers while any part of it is on screen (the culling box follows the GPU positions). | |
 | 25 | Run `godot --path project --rendering-method gl_compatibility` from the repo root and open Cloth Hanging. | The Output (or terminal) shows one warning: "NedoCloth3D: GPU backend unavailable, using the CPU: ...". The HUD shows [CPU] and the rig works as in Phase 1. | |
-| 26 | In the editor, open `rigs/cloth_hanging.tscn` and select the Curtain node. | The inspector shows **Backend** (GPU) under Simulating. Set it to CPU and run the scene (F6): the HUD shows [CPU]. Close the scene without saving. | |
+| 26 | In the editor, open `rigs/cloth_drop_sphere.tscn` (the only rig whose cloth is saved in the scene; the others build theirs in script) and select the Cloth node. | The inspector shows **Backend** (GPU) under Simulating. Set it to CPU and run the scene (F6): the HUD shows "Cloth [CPU]". Set it back to GPU, or close the scene without saving. | |
 
 ## Reference numbers (dev machine: RTX 5070 Ti, debug build)
 
