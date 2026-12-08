@@ -1,7 +1,13 @@
-// NedoCloth3D: cloth simulated by the NeDO learned optimizer (CPU backend, Phase 1).
+// NedoCloth3D: cloth simulated by the NeDO learned optimizer.
 //
 // The node simulates `cloth_mesh` in world space and renders the result through its own
 // MeshInstance3D mesh. Vertices sharing a position are welded into one simulated vertex.
+//
+// Backends: GPU (default) runs the whole step in compute shaders on the main RenderingDevice and
+// draws the cloth from textures in a vertex shader, with no readback; CPU runs src/core with
+// WorkerThreadPool and rebuilds the mesh each tick. The GPU backend falls back to the CPU (with a
+// warning) when the renderer has no RenderingDevice (Compatibility, --headless). Switching backend
+// at runtime carries the simulation state over.
 // Pinned vertices follow the node's transform. Colliders are the CollisionShape3D children of
 // CollisionObject3D nodes whose collision layer intersects `collision_mask` (sphere, capsule,
 // box and world-boundary shapes).
@@ -22,10 +28,17 @@
 
 namespace godot {
 
+class GpuClothBackend;
+
 class NedoCloth3D : public MeshInstance3D {
   GDCLASS(NedoCloth3D, MeshInstance3D)
 
 public:
+  enum Backend {
+    BACKEND_CPU = 0,
+    BACKEND_GPU = 1,
+  };
+
   NedoCloth3D();
   ~NedoCloth3D() override;
 
@@ -40,6 +53,10 @@ public:
   [[nodiscard]] String get_weights_path() const { return weights_path_; }
   void set_simulating(bool enabled) { simulating_ = enabled; }
   [[nodiscard]] bool is_simulating() const { return simulating_; }
+  void set_backend(Backend backend);
+  [[nodiscard]] Backend get_backend() const { return backend_; }
+  // The backend actually running (GPU may fall back to CPU); CPU before the first step.
+  [[nodiscard]] Backend get_active_backend() const;
 
   void set_pinned_vertices(const PackedInt32Array &indices);
   [[nodiscard]] PackedInt32Array get_pinned_vertices() const { return pinned_vertices_; }
@@ -89,7 +106,7 @@ public:
   int pin_vertices_in_box(const AABB &local_box);
   [[nodiscard]] int get_simulated_vertex_count() const;
   [[nodiscard]] int get_simulated_face_count() const;
-  [[nodiscard]] PackedVector3Array get_simulated_positions() const; // world space
+  [[nodiscard]] PackedVector3Array get_simulated_positions() const; // world space (GPU: reads back, stalls)
   [[nodiscard]] Dictionary get_last_step_stats() const;
   [[nodiscard]] int count_self_intersections() const;
   [[nodiscard]] String get_last_error() const { return last_error_; }
@@ -113,13 +130,20 @@ private:
   void gather_colliders(double tick_fraction_start, double tick_fraction_end);
   void update_pin_targets(double fraction);
   void step_once();
+  void finish_tick(double ms, int substeps);
   void update_render_mesh();
+  void update_gpu_render();
+  void release_gpu();
+  [[nodiscard]] std::vector<nedo::Vec3> simulated_positions() const;
+  nedo::SolverConfig *live_config();
+  nedo::PhysicsParams *live_physics();
   void mark_dirty() { dirty_ = true; }
 
   // Settings.
   Ref<Mesh> cloth_mesh_;
   String weights_path_ = "res://addons/nedogodot/weights/nedo_2026-12-05.nedow";
   bool simulating_ = true;
+  Backend backend_ = BACKEND_GPU;
   PackedInt32Array pinned_vertices_;
   bool pin_from_vertex_color_ = false;
   nedo::ClothMaterial material_;
@@ -135,6 +159,11 @@ private:
   String last_error_;
   std::shared_ptr<const nedo::NetworkWeights> weights_;
   std::unique_ptr<nedo::ClothSolver> solver_;
+  std::unique_ptr<GpuClothBackend> gpu_;
+  std::unique_ptr<nedo::SolverState> handover_; // state carried over when the backend changes
+  std::vector<int32_t> pin_indices_;
+  Ref<Material> user_material_override_; // replaced at runtime by its GPU version
+  bool gpu_render_mesh_ = false;         // render_mesh_ holds the static GPU-drawn surface
   nedo::ClothModel model_;
   std::vector<int32_t> render_to_sim_; // render vertex -> simulated vertex
   std::vector<nedo::Vec3> rest_local_; // simulated vertices in node-local space
@@ -150,3 +179,5 @@ private:
 };
 
 } // namespace godot
+
+VARIANT_ENUM_CAST(NedoCloth3D::Backend);

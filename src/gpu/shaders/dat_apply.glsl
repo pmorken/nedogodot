@@ -2,6 +2,9 @@
 // DAT step 3 (end of Dat::project), one thread per vertex: scale the step by its fraction, then
 // limit it to the motion budget, a ball of `budget_radius` around the snapshot reference.
 // result[0] |= 1 when the snapshot needs refreshing; result[1] counts truncated vertices.
+// If the last detection overflowed its pair capacity (status[0] or status[1]), the pair rows are
+// incomplete and no step is certified: every vertex stays where it is until the caller enlarges
+// the capacity and detects again.
 
 #include "common.glsl"
 
@@ -13,6 +16,7 @@ layout(set = 0, binding = 2, std430) restrict readonly buffer Fractions { uint f
 layout(set = 0, binding = 3, std430) restrict readonly buffer Reference { float reference[]; };
 layout(set = 0, binding = 4, std430) restrict writeonly buffer Out { float out_positions[]; };
 layout(set = 0, binding = 5, std430) restrict buffer Result { uint result[]; };
+layout(set = 0, binding = 6, std430) restrict readonly buffer Status { uint status[]; };
 
 layout(push_constant, std430) uniform Params {
 	uint vertex_count;
@@ -27,8 +31,13 @@ void main() {
 	if (i >= params.vertex_count) {
 		return;
 	}
-	float fraction = uintBitsToFloat(fractions[i]);
 	vec3 point = LOAD3(current, i);
+	if ((status[0] | status[1]) != 0u) {
+		STORE3(out_positions, i, point);
+		atomicAdd(result[1], 1u);
+		return;
+	}
+	float fraction = uintBitsToFloat(fractions[i]);
 	vec3 ref = LOAD3(reference, i);
 	vec3 direction = LOAD3(displacement, i) * fraction;
 	vec3 offset = point - ref;

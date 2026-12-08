@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -30,5 +31,22 @@ struct BenchmarkResult {
 };
 
 BenchmarkResult benchmark(Device &device, const NetworkWeights &weights, int grid_size, int iterations);
+
+// Whole frames of the GPU solver (GpuClothSolver): two stacked layers with about grid_size^2
+// vertices in total fall onto a sphere; after a warm-up, `frames` frames of `substeps` steps with
+// `iterations` iterations each are recorded, submitted and waited for one frame at a time.
+struct SolverBenchmarkResult {
+  uint32_t vertices = 0;
+  double frame_ms = 0.0;        // wall time per frame: recording + GPU + wait
+  double record_ms = 0.0;       // CPU time per frame spent recording commands
+  double dispatches = 0.0;      // per frame, incl. dispatches switched off by a gate
+  double detections = 0.0;      // per frame
+  size_t contact_pairs = 0;     // at the end
+  uint32_t pairs_per_owner = 0; // contact capacity at the end (grows on overflow)
+  std::string error;
+};
+
+SolverBenchmarkResult benchmark_solver(const std::shared_ptr<Device> &device, const NetworkWeights &weights,
+                                       int grid_size, int iterations, int substeps, int frames);
 
 } // namespace nedo::gpu

@@ -21,6 +21,7 @@
 #include "contact_detection.h"
 #include "godot_convert.h"
 #include "godot_parallel.h"
+#include "gpu_cloth_backend.h"
 #include "weights_cache.h"
 
 namespace godot {
@@ -30,6 +31,10 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 bool is_editor() { return Engine::get_singleton()->is_editor_hint(); }
+
+// Margin around the last read-back world bounds for the culling box: the bounds arrive a frame or
+// two late, and cloth can move about 0.2 m per frame in free fall.
+constexpr real_t kCullMargin = 0.5;
 
 // Converts a supported Shape3D into a core collider (pose filled in by the caller).
 bool shape_to_collider(const Ref<Shape3D> &shape, nedo::Collider &out) {
@@ -99,7 +104,7 @@ void NedoCloth3D::_ready() {
 }
 
 bool NedoCloth3D::ensure_ready() {
-  if (!dirty_ && solver_) {
+  if (!dirty_ && (solver_ || gpu_)) {
     return true;
   }
   last_error_ = String();
@@ -201,11 +206,84 @@ bool NedoCloth3D::build_model() {
 void NedoCloth3D::rebuild_solver() {
   nedo::PhysicsParams physics = physics_;
   physics.gravity *= gravity_scale_;
-  solver_ = std::make_unique<nedo::ClothSolver>(model_, *weights_, physics, config_);
-  solver_->set_parallel(make_worker_pool_parallel(32));
-  solver_->reset(model_.rest, std::vector<nedo::Vec3>(model_.vertex_count()));
+  pin_indices_.clear();
+  for (size_t v = 0; v < model_.pinned.size(); ++v) {
+    if (model_.pinned[v] != 0) {
+      pin_indices_.push_back(static_cast<int32_t>(v));
+    }
+  }
+  solver_.reset();
+  release_gpu();
+  if (backend_ == BACKEND_GPU) {
+    String error;
+    gpu_ = GpuClothBackend::create(model_, *weights_, physics, config_, render_to_sim_, error);
+    if (!gpu_) {
+      static bool warned = false; // once per run: every cloth falls back for the same reason
+      if (!warned) {
+        UtilityFunctions::push_warning("NedoCloth3D: GPU backend unavailable, using the CPU: " + error);
+        warned = true;
+      }
+    }
+  }
+  if (!gpu_) {
+    solver_ = std::make_unique<nedo::ClothSolver>(model_, *weights_, physics, config_);
+    solver_->set_parallel(make_worker_pool_parallel(32));
+    solver_->reset(model_.rest, std::vector<nedo::Vec3>(model_.vertex_count()));
+  }
+  if (handover_ && handover_->positions.size() == model_.vertex_count()) {
+    if (gpu_) {
+      gpu_->solver().set_state(*handover_);
+    } else {
+      solver_->set_state(*handover_);
+    }
+  }
+  handover_.reset();
   collider_previous_.clear();
   last_stats_ = Dictionary();
+}
+
+void NedoCloth3D::release_gpu() {
+  if (!gpu_) {
+    return;
+  }
+  if (user_material_override_.is_valid() || gpu_->is_gpu_material(get_material_override())) {
+    set_material_override(user_material_override_);
+  }
+  user_material_override_.unref();
+  if (gpu_render_mesh_ && render_mesh_.is_valid()) {
+    render_mesh_->clear_surfaces();
+    render_mesh_->set_custom_aabb(AABB());
+  }
+  gpu_render_mesh_ = false;
+  gpu_.reset();
+}
+
+NedoCloth3D::Backend NedoCloth3D::get_active_backend() const { return gpu_ ? BACKEND_GPU : BACKEND_CPU; }
+
+void NedoCloth3D::set_backend(Backend backend) {
+  if (backend == backend_) {
+    return;
+  }
+  backend_ = backend;
+  if (!dirty_ && (solver_ || gpu_)) {
+    // Carry the simulation over to the new backend.
+    handover_ = std::make_unique<nedo::SolverState>(gpu_ ? gpu_->solver().state() : solver_->state());
+  }
+  mark_dirty();
+}
+
+nedo::SolverConfig *NedoCloth3D::live_config() {
+  if (gpu_) {
+    return &gpu_->solver().config();
+  }
+  return solver_ ? &solver_->config() : nullptr;
+}
+
+nedo::PhysicsParams *NedoCloth3D::live_physics() {
+  if (gpu_) {
+    return &gpu_->solver().physics();
+  }
+  return solver_ ? &solver_->physics() : nullptr;
 }
 
 void NedoCloth3D::reset_simulation() {
@@ -214,13 +292,18 @@ void NedoCloth3D::reset_simulation() {
 }
 
 void NedoCloth3D::apply_material_to_model() {
-  if (!solver_) {
+  if (!solver_ && !gpu_) {
     return;
   }
   nedo::ClothModel updated;
   if (nedo::build_cloth_model(model_.rest, model_.faces, model_.pinned, material_, updated).ok()) {
     model_ = updated;
-    solver_->mutable_model() = updated; // same topology: state is kept
+    // Same topology: the state is kept.
+    if (gpu_) {
+      gpu_->solver().set_model(updated);
+    } else {
+      solver_->mutable_model() = updated;
+    }
   }
 }
 
@@ -244,10 +327,28 @@ void NedoCloth3D::_physics_process(double delta) {
     update_pin_targets(static_cast<double>(s + 1) / substeps);
     step_once();
   }
-  const double ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+  finish_tick(std::chrono::duration<double, std::milli>(Clock::now() - start).count(), substeps);
+}
+
+void NedoCloth3D::finish_tick(double ms, int substeps) {
+  if (gpu_) {
+    String error;
+    if (!gpu_->finish_tick(error)) {
+      last_error_ = "NedoCloth3D: " + error;
+    }
+    String warning;
+    if (!gpu_->poll(last_stats_, warning)) {
+      static bool warned = false;
+      if (!warned) {
+        UtilityFunctions::push_warning(warning);
+        warned = true;
+      }
+    }
+  }
+  last_stats_["backend"] = gpu_ ? "GPU" : "CPU";
   last_stats_["substeps"] = substeps;
-  last_stats_["frame_ms"] = ms;
-  last_stats_["step_ms"] = ms / substeps;
+  last_stats_["frame_ms"] = ms; // GPU: CPU time spent recording (the GPU work runs later)
+  last_stats_["step_ms"] = substeps > 0 ? ms / substeps : 0.0;
   update_render_mesh();
 }
 
@@ -268,11 +369,7 @@ bool NedoCloth3D::simulate_steps(int count) {
     update_pin_targets(f1);
     step_once();
   }
-  const double ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
-  last_stats_["substeps"] = count;
-  last_stats_["frame_ms"] = ms;
-  last_stats_["step_ms"] = count > 0 ? ms / count : 0.0;
-  update_render_mesh();
+  finish_tick(std::chrono::duration<double, std::milli>(Clock::now() - start).count(), count);
   return true;
 }
 
@@ -306,7 +403,7 @@ void NedoCloth3D::gather_colliders(double f0, double f1) {
 }
 
 void NedoCloth3D::update_pin_targets(double fraction) {
-  const auto &pins = solver_->pin_indices();
+  const auto &pins = pin_indices_;
   pin_targets_.resize(pins.size());
   const Transform3D xform = node_previous_.interpolate_with(node_current_, static_cast<real_t>(fraction));
   for (size_t p = 0; p < pins.size(); ++p) {
@@ -315,11 +412,21 @@ void NedoCloth3D::update_pin_targets(double fraction) {
 }
 
 void NedoCloth3D::step_once() {
-  solver_->physics().gravity = 9.81F * gravity_scale_;
-  solver_->physics().external_acceleration = to_nedo(external_acceleration_);
+  nedo::PhysicsParams *physics = live_physics();
+  physics->gravity = 9.81F * gravity_scale_;
+  physics->external_acceleration = to_nedo(external_acceleration_);
   nedo::StepControl control;
   control.pin_targets = &pin_targets_;
   control.colliders = &colliders_;
+  if (gpu_) {
+    String error;
+    if (!gpu_->step(control, error)) {
+      last_error_ = "NedoCloth3D: " + error;
+    }
+    last_stats_["iterations"] = config_.iterations;
+    last_stats_["colliders"] = static_cast<int64_t>(colliders_.size());
+    return;
+  }
   const nedo::StepStats stats = solver_->step(control);
   last_stats_["vt_pairs"] = static_cast<int64_t>(stats.vt_pairs);
   last_stats_["ee_pairs"] = static_cast<int64_t>(stats.ee_pairs);
@@ -334,6 +441,10 @@ void NedoCloth3D::step_once() {
 // ------------------------------------------------------------------------------------------------
 
 void NedoCloth3D::update_render_mesh() {
+  if (gpu_) {
+    update_gpu_render();
+    return;
+  }
   if (!solver_ || render_arrays_.is_empty()) {
     return;
   }
@@ -380,9 +491,70 @@ void NedoCloth3D::update_render_mesh() {
   }
 }
 
+// GPU: the mesh keeps its rest-pose arrays; the material's vertex shader places every vertex from
+// the textures render_output writes. Only the material and the culling box change here.
+void NedoCloth3D::update_gpu_render() {
+  if (render_arrays_.is_empty()) {
+    return;
+  }
+  if (render_mesh_.is_null()) {
+    render_mesh_.instantiate();
+  }
+  if (!gpu_render_mesh_) {
+    Array arrays = render_arrays_.duplicate();
+    arrays[Mesh::ARRAY_TANGENT] = Variant(); // stale after deformation
+    render_mesh_->clear_surfaces();
+    render_mesh_->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
+    gpu_render_mesh_ = true;
+  }
+  // material_override wins over the surface material, so it is swapped for its GPU version while
+  // the GPU backend runs (and restored by release_gpu).
+  const Ref<Material> override_material = get_material_override();
+  if (override_material.is_valid() && !gpu_->is_gpu_material(override_material)) {
+    user_material_override_ = override_material;
+  } else if (override_material.is_null()) {
+    user_material_override_.unref();
+  }
+  if (user_material_override_.is_valid()) {
+    const Ref<Material> material = gpu_->material_for(user_material_override_);
+    if (get_material_override() != material) {
+      set_material_override(material);
+    }
+  } else {
+    const Ref<Material> source = cloth_mesh_.is_valid() && cloth_mesh_->get_surface_count() > 0
+                                     ? cloth_mesh_->surface_get_material(0)
+                                     : Ref<Material>();
+    const Ref<Material> material = gpu_->material_for(source);
+    if (render_mesh_->surface_get_material(0) != material) {
+      render_mesh_->surface_set_material(0, material);
+    }
+  }
+  if (get_mesh() != render_mesh_) {
+    set_mesh(render_mesh_);
+  }
+  // Culling box in local space around the (late) world bounds; the rest shape until they arrive.
+  const Transform3D to_local = is_inside_tree() ? get_global_transform().affine_inverse() : Transform3D();
+  AABB world;
+  if (!gpu_->world_bounds(world)) {
+    world = AABB(to_godot(model_.rest[0]), Vector3());
+    for (const nedo::Vec3 &p : model_.rest) {
+      world.expand_to(to_godot(p));
+    }
+  }
+  const real_t margin = std::max(kCullMargin, world.get_longest_axis_size() * static_cast<real_t>(0.5));
+  render_mesh_->set_custom_aabb(to_local.xform(world.grow(margin)));
+}
+
 // ------------------------------------------------------------------------------------------------
 // Introspection
 // ------------------------------------------------------------------------------------------------
+
+std::vector<nedo::Vec3> NedoCloth3D::simulated_positions() const {
+  if (gpu_) {
+    return gpu_->solver().positions();
+  }
+  return solver_ ? solver_->positions() : std::vector<nedo::Vec3>();
+}
 
 int NedoCloth3D::pin_vertices_in_box(const AABB &local_box) {
   if (cloth_mesh_.is_null() || cloth_mesh_->get_surface_count() < 1) {
@@ -406,10 +578,7 @@ int NedoCloth3D::get_simulated_face_count() const { return static_cast<int>(mode
 
 PackedVector3Array NedoCloth3D::get_simulated_positions() const {
   PackedVector3Array out;
-  if (!solver_) {
-    return out;
-  }
-  for (const nedo::Vec3 &p : solver_->positions()) {
+  for (const nedo::Vec3 &p : simulated_positions()) {
     out.push_back(to_godot(p));
   }
   return out;
@@ -418,10 +587,10 @@ PackedVector3Array NedoCloth3D::get_simulated_positions() const {
 Dictionary NedoCloth3D::get_last_step_stats() const { return last_stats_; }
 
 int NedoCloth3D::count_self_intersections() const {
-  if (!solver_) {
+  if (!solver_ && !gpu_) {
     return 0;
   }
-  return static_cast<int>(nedo::count_intersections(solver_->positions(), model_.faces, model_.edges));
+  return static_cast<int>(nedo::count_intersections(simulated_positions(), model_.faces, model_.edges));
 }
 
 PackedStringArray NedoCloth3D::_get_configuration_warnings() const {
@@ -494,36 +663,36 @@ void NedoCloth3D::set_self_friction(float v) {
 
 void NedoCloth3D::set_iterations(int v) {
   config_.iterations = std::clamp(v, 1, 100);
-  if (solver_) {
-    solver_->config().iterations = config_.iterations;
+  if (nedo::SolverConfig *live = live_config()) {
+    live->iterations = config_.iterations;
   }
 }
 
 void NedoCloth3D::set_self_collision(bool v) {
   config_.self_collision = v;
-  if (solver_) {
-    solver_->config().self_collision = v;
+  if (nedo::SolverConfig *live = live_config()) {
+    live->self_collision = v;
   }
 }
 
 void NedoCloth3D::set_contact_radius(float v) {
   physics_.cloth_contact_radius = std::max(v, 1e-5F);
-  if (solver_) {
-    solver_->physics().cloth_contact_radius = physics_.cloth_contact_radius;
+  if (nedo::PhysicsParams *live = live_physics()) {
+    live->cloth_contact_radius = physics_.cloth_contact_radius;
   }
 }
 
 void NedoCloth3D::set_collider_radius(float v) {
   physics_.body_contact_radius = std::max(v, 1e-5F);
-  if (solver_) {
-    solver_->physics().body_contact_radius = physics_.body_contact_radius;
+  if (nedo::PhysicsParams *live = live_physics()) {
+    live->body_contact_radius = physics_.body_contact_radius;
   }
 }
 
 void NedoCloth3D::set_query_radius(float v) {
   config_.dat.query_radius = std::max(v, 1e-4F);
-  if (solver_) {
-    solver_->config().dat.query_radius = config_.dat.query_radius;
+  if (nedo::SolverConfig *live = live_config()) {
+    live->dat.query_radius = config_.dat.query_radius;
   }
 }
 
@@ -534,8 +703,8 @@ void NedoCloth3D::set_self_contact_filter_rings(int v) {
 
 void NedoCloth3D::set_damping(float v) {
   config_.damping_rate = std::max(v, 0.0F);
-  if (solver_) {
-    solver_->config().damping_rate = config_.damping_rate;
+  if (nedo::SolverConfig *live = live_config()) {
+    live->damping_rate = config_.damping_rate;
   }
 }
 
@@ -550,6 +719,9 @@ void NedoCloth3D::_bind_methods() {
   ClassDB::bind_method(D_METHOD("get_weights_path"), &NedoCloth3D::get_weights_path);
   ClassDB::bind_method(D_METHOD("set_simulating", "enabled"), &NedoCloth3D::set_simulating);
   ClassDB::bind_method(D_METHOD("is_simulating"), &NedoCloth3D::is_simulating);
+  ClassDB::bind_method(D_METHOD("set_backend", "backend"), &NedoCloth3D::set_backend);
+  ClassDB::bind_method(D_METHOD("get_backend"), &NedoCloth3D::get_backend);
+  ClassDB::bind_method(D_METHOD("get_active_backend"), &NedoCloth3D::get_active_backend);
   ClassDB::bind_method(D_METHOD("set_pinned_vertices", "indices"), &NedoCloth3D::set_pinned_vertices);
   ClassDB::bind_method(D_METHOD("get_pinned_vertices"), &NedoCloth3D::get_pinned_vertices);
   ClassDB::bind_method(D_METHOD("set_pin_from_vertex_color", "enabled"), &NedoCloth3D::set_pin_from_vertex_color);
@@ -604,8 +776,12 @@ void NedoCloth3D::_bind_methods() {
   ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "cloth_mesh", PROPERTY_HINT_RESOURCE_TYPE, "Mesh"), "set_cloth_mesh",
                "get_cloth_mesh");
   ADD_PROPERTY(PropertyInfo(Variant::BOOL, "simulating"), "set_simulating", "is_simulating");
+  ADD_PROPERTY(PropertyInfo(Variant::INT, "backend", PROPERTY_HINT_ENUM, "CPU,GPU"), "set_backend", "get_backend");
   ADD_PROPERTY(PropertyInfo(Variant::STRING, "weights_path", PROPERTY_HINT_FILE, "*.nedow"), "set_weights_path",
                "get_weights_path");
+
+  BIND_ENUM_CONSTANT(BACKEND_CPU);
+  BIND_ENUM_CONSTANT(BACKEND_GPU);
 
   ADD_GROUP("Pins", "");
   ADD_PROPERTY(PropertyInfo(Variant::PACKED_INT32_ARRAY, "pinned_vertices"), "set_pinned_vertices",

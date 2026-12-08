@@ -26,11 +26,23 @@ public:
   //  results: Array of {kernel, variant, max_error, max_reference, tolerance, gpu_ms, passed, error}}
   static Dictionary check_kernels(int vertex_count, int seed, const String &weights_path);
 
+  // Compares whole solver steps on the GPU with the CPU solver (a two-layer sheet falling onto a
+  // sphere, at most 3200 vertices) and checks a free-running GPU simulation for intersections.
+  // Same dictionary as check_kernels.
+  static Dictionary check_solver(int vertex_count, int seed, const String &weights_path);
+
   // GPU time per solver iteration on a grid_size x grid_size cloth: `iterations` repetitions in one
   // submission after a warm-up. {ok, error, vertices, gradient_ms, network_ms,
   // network_stage_ms: {stage name: ms}, and on two stacked layers of about the same size:
   // contact_vertices, contact_pairs, detect_ms, contact_gradient_ms, dat_ms}
   static Dictionary benchmark(int grid_size, int iterations, const String &weights_path);
+
+  // Whole frames of the GPU solver: two stacked layers of about grid_size^2 vertices in total fall
+  // onto a sphere, `substeps` steps of `iterations` iterations per frame, one submission per frame.
+  // {ok, error, vertices, frame_ms, record_ms (CPU recording time), dispatches, detections (per
+  // frame), contact_pairs, pairs_per_owner}
+  static Dictionary benchmark_solver(int grid_size, int iterations, int substeps, int frames,
+                                     const String &weights_path);
 
   // Compiles GLSL compute source on a local device. {ok: bool, error: String}
   static Dictionary compile_glsl(const String &source);

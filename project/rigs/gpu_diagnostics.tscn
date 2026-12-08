@@ -30,6 +30,11 @@ unique_name_in_owner = true
 layout_mode = 2
 text = "Run kernel checks"
 
+[node name="SolverButton" type="Button" parent="UI/VBox/Buttons"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Run solver checks"
+
 [node name="BenchButton" type="Button" parent="UI/VBox/Buttons"]
 unique_name_in_owner = true
 layout_mode = 2

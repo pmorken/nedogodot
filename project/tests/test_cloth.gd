@@ -1,5 +1,6 @@
 extends NedoTestCase
-## Integration tests for NedoCloth3D (CPU backend), run headless with simulate_steps().
+## Integration tests for NedoCloth3D, run with simulate_steps(). Headless they run on the CPU
+## backend (the GPU backend falls back); tests/gpu/test_cloth_gpu.gd reruns them on the GPU.
 
 
 func _make_sheet(size: float, subdivisions: int) -> NedoCloth3D:
@@ -146,7 +147,19 @@ func test_properties_round_trip() -> void:
 	check_eq(cloth.self_collision, false, "self_collision")
 	check(absf(cloth.contact_radius - 0.004) < 1e-6, "contact_radius")
 	check_eq(cloth.external_acceleration, Vector3(1, 0, 0), "external_acceleration")
+	check_eq(cloth.backend, NedoCloth3D.BACKEND_GPU, "default backend")
+	cloth.backend = NedoCloth3D.BACKEND_CPU
+	check_eq(cloth.backend, NedoCloth3D.BACKEND_CPU, "backend")
 	cloth.free()
+
+
+func test_gpu_backend_falls_back_without_rendering_device() -> void:
+	var cloth := _make_sheet(0.4, 4)
+	add_to_tree(cloth)
+	check(cloth.simulate_steps(1), "simulate_steps failed: %s" % cloth.get_last_error())
+	var has_device := RenderingServer.get_rendering_device() != null
+	var expected := NedoCloth3D.BACKEND_GPU if has_device else NedoCloth3D.BACKEND_CPU
+	check_eq(cloth.get_active_backend(), expected, "active backend")
 
 
 func test_rendered_mesh_property_is_not_saved() -> void:

@@ -89,8 +89,9 @@ bool dat_project(Device &device, Commands &commands, const ClothBuffers &cloth, 
 
   const float radius = params.budget_radius();
   const ApplyPush apply_push{n, radius, radius * (1.0F - 1e-6F), 0};
-  commands.dispatch(*apply, {&current, &dat.displacement, &dat.fractions, &contacts.reference, &out, &dat.result},
-                    &apply_push, sizeof(apply_push), n);
+  commands.dispatch(
+      *apply, {&current, &dat.displacement, &dat.fractions, &contacts.reference, &out, &dat.result, &contacts.status},
+      &apply_push, sizeof(apply_push), n);
   return true;
 }
 

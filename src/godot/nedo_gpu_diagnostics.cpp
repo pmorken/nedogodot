@@ -8,12 +8,37 @@
 #include "gpu_device.h"
 #include "kernel_benchmark.h"
 #include "kernel_checks.h"
+#include "step_checks.h"
 #include "weights_cache.h"
 
 namespace godot {
 
 namespace {
+
 constexpr const char *kDefaultWeights = "res://addons/nedogodot/weights/nedo_2026-12-05.nedow";
+
+Dictionary results_to_dictionary(const std::vector<nedo::gpu::CheckResult> &results, Dictionary out) {
+  Array rows;
+  bool all_passed = !results.empty();
+  for (const nedo::gpu::CheckResult &r : results) {
+    Dictionary row;
+    row["kernel"] = String::utf8(r.kernel.c_str());
+    row["variant"] = String::utf8(r.variant.c_str());
+    row["max_error"] = r.max_error;
+    row["max_reference"] = r.max_reference;
+    row["tolerance"] = r.tolerance;
+    row["gpu_ms"] = r.gpu_ms;
+    row["passed"] = r.passed;
+    row["error"] = String::utf8(r.error.c_str());
+    rows.push_back(row);
+    all_passed = all_passed && r.passed;
+  }
+  out["results"] = rows;
+  out["ok"] = all_passed;
+  out["error"] = String();
+  return out;
+}
+
 } // namespace
 
 void NedoGpuDiagnostics::_bind_methods() {
@@ -21,10 +46,17 @@ void NedoGpuDiagnostics::_bind_methods() {
   ClassDB::bind_static_method("NedoGpuDiagnostics", D_METHOD("check_kernels", "vertex_count", "seed", "weights_path"),
                               &NedoGpuDiagnostics::check_kernels, DEFVAL(4096), DEFVAL(1),
                               DEFVAL(String(kDefaultWeights)));
+  ClassDB::bind_static_method("NedoGpuDiagnostics", D_METHOD("check_solver", "vertex_count", "seed", "weights_path"),
+                              &NedoGpuDiagnostics::check_solver, DEFVAL(2000), DEFVAL(1),
+                              DEFVAL(String(kDefaultWeights)));
   ClassDB::bind_static_method("NedoGpuDiagnostics", D_METHOD("compile_glsl", "source"),
                               &NedoGpuDiagnostics::compile_glsl);
   ClassDB::bind_static_method("NedoGpuDiagnostics", D_METHOD("benchmark", "grid_size", "iterations", "weights_path"),
                               &NedoGpuDiagnostics::benchmark, DEFVAL(25), DEFVAL(String(kDefaultWeights)));
+  ClassDB::bind_static_method(
+      "NedoGpuDiagnostics",
+      D_METHOD("benchmark_solver", "grid_size", "iterations", "substeps", "frames", "weights_path"),
+      &NedoGpuDiagnostics::benchmark_solver, DEFVAL(5), DEFVAL(5), DEFVAL(20), DEFVAL(String(kDefaultWeights)));
 }
 
 Dictionary NedoGpuDiagnostics::get_device_info() {
@@ -54,27 +86,30 @@ Dictionary NedoGpuDiagnostics::check_kernels(int vertex_count, int seed, const S
     out["error"] = error;
     return out;
   }
-  const auto results = nedo::gpu::run_kernel_checks(*device, static_cast<uint32_t>(std::max(vertex_count, 0)),
-                                                    static_cast<uint32_t>(seed), weights.get());
-  Array rows;
-  bool all_passed = !results.empty();
-  for (const nedo::gpu::CheckResult &r : results) {
-    Dictionary row;
-    row["kernel"] = String::utf8(r.kernel.c_str());
-    row["variant"] = String::utf8(r.variant.c_str());
-    row["max_error"] = r.max_error;
-    row["max_reference"] = r.max_reference;
-    row["tolerance"] = r.tolerance;
-    row["gpu_ms"] = r.gpu_ms;
-    row["passed"] = r.passed;
-    row["error"] = String::utf8(r.error.c_str());
-    rows.push_back(row);
-    all_passed = all_passed && r.passed;
+  return results_to_dictionary(nedo::gpu::run_kernel_checks(*device, static_cast<uint32_t>(std::max(vertex_count, 0)),
+                                                            static_cast<uint32_t>(seed), weights.get()),
+                               out);
+}
+
+Dictionary NedoGpuDiagnostics::check_solver(int vertex_count, int seed, const String &weights_path) {
+  Dictionary out;
+  out["ok"] = false;
+  out["results"] = Array();
+  String error;
+  const std::shared_ptr<nedo::gpu::Device> device = nedo::gpu::Device::create_local(error);
+  out["device_name"] = device ? device->device_name() : String();
+  if (!device) {
+    out["error"] = error;
+    return out;
   }
-  out["results"] = rows;
-  out["ok"] = all_passed;
-  out["error"] = String();
-  return out;
+  const auto weights = load_weights_cached(weights_path, error);
+  if (!weights) {
+    out["error"] = error;
+    return out;
+  }
+  return results_to_dictionary(nedo::gpu::run_step_checks(device, static_cast<uint32_t>(std::max(vertex_count, 0)),
+                                                          static_cast<uint32_t>(seed), *weights),
+                               out);
 }
 
 Dictionary NedoGpuDiagnostics::benchmark(int grid_size, int iterations, const String &weights_path) {
@@ -120,6 +155,36 @@ Dictionary NedoGpuDiagnostics::compile_glsl(const String &source) {
   }
   out["ok"] = error.is_empty();
   out["error"] = error;
+  return out;
+}
+
+Dictionary NedoGpuDiagnostics::benchmark_solver(int grid_size, int iterations, int substeps, int frames,
+                                                const String &weights_path) {
+  Dictionary out;
+  out["ok"] = false;
+  if (grid_size < 4 || grid_size > 512 || iterations < 1 || iterations > 100 || substeps < 1 || substeps > 20 ||
+      frames < 1 || frames > 1000) {
+    out["error"] = "grid_size must be in [4, 512], iterations in [1, 100], substeps in [1, 20], frames in [1, 1000]";
+    return out;
+  }
+  String error;
+  const std::shared_ptr<nedo::gpu::Device> device = nedo::gpu::Device::create_local(error);
+  const auto weights = device ? load_weights_cached(weights_path, error) : nullptr;
+  if (!device || !weights) {
+    out["error"] = error;
+    return out;
+  }
+  const nedo::gpu::SolverBenchmarkResult r =
+      nedo::gpu::benchmark_solver(device, *weights, grid_size, iterations, substeps, frames);
+  out["ok"] = r.error.empty();
+  out["error"] = String::utf8(r.error.c_str());
+  out["vertices"] = static_cast<int64_t>(r.vertices);
+  out["frame_ms"] = r.frame_ms;
+  out["record_ms"] = r.record_ms;
+  out["dispatches"] = r.dispatches;
+  out["detections"] = r.detections;
+  out["contact_pairs"] = static_cast<int64_t>(r.contact_pairs);
+  out["pairs_per_owner"] = static_cast<int64_t>(r.pairs_per_owner);
   return out;
 }
 

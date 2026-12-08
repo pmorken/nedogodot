@@ -6,6 +6,8 @@
 
 #include <godot_cpp/classes/rd_shader_source.hpp>
 #include <godot_cpp/classes/rd_shader_spirv.hpp>
+#include <godot_cpp/classes/rd_texture_format.hpp>
+#include <godot_cpp/classes/rd_texture_view.hpp>
 #include <godot_cpp/classes/rd_uniform.hpp>
 #include <godot_cpp/classes/rendering_server.hpp>
 #include <godot_cpp/core/memory.hpp>
@@ -153,12 +155,16 @@ void Device::wait() {
   }
 }
 
-RID Device::uniform_set(const Kernel &kernel, const std::vector<const Buffer *> &buffers) {
+RID Device::uniform_set(const Kernel &kernel, const std::vector<const Buffer *> &buffers,
+                        const std::vector<const Texture *> &images) {
   std::vector<int64_t> key;
-  key.reserve(buffers.size() + 1);
+  key.reserve(buffers.size() + images.size() + 1);
   key.push_back(kernel.shader.get_id());
   for (const Buffer *buffer : buffers) {
     key.push_back(buffer->rid().get_id());
+  }
+  for (const Texture *image : images) {
+    key.push_back(image->rid().get_id());
   }
   const auto found = uniform_sets_.find(key);
   if (found != uniform_sets_.end() && rd_->uniform_set_is_valid(found->second)) {
@@ -178,6 +184,14 @@ RID Device::uniform_set(const Kernel &kernel, const std::vector<const Buffer *> 
     uniform->add_id(buffers[binding]->rid());
     uniforms.push_back(uniform);
   }
+  for (size_t i = 0; i < images.size(); ++i) {
+    godot::Ref<godot::RDUniform> uniform;
+    uniform.instantiate();
+    uniform->set_uniform_type(RenderingDevice::UNIFORM_TYPE_IMAGE);
+    uniform->set_binding(static_cast<int32_t>(buffers.size() + i));
+    uniform->add_id(images[i]->rid());
+    uniforms.push_back(uniform);
+  }
   const RID set = rd_->uniform_set_create(uniforms, kernel.shader, 0);
   uniform_sets_[key] = set;
   return set;
@@ -187,13 +201,14 @@ RID Device::uniform_set(const Kernel &kernel, const std::vector<const Buffer *> 
 // Buffer
 // ------------------------------------------------------------------------------------------------
 
-Buffer::Buffer(Device &device, uint32_t bytes, const void *data)
+Buffer::Buffer(Device &device, uint32_t bytes, const void *data, bool indirect_args)
     : device_(&device), size_(std::max(bytes, kMinBufferBytes)) {
   PackedByteArray initial = to_bytes(nullptr, size_);
   if (data != nullptr && bytes > 0) {
     std::memcpy(initial.ptrw(), data, bytes);
   }
-  rid_ = device.rd()->storage_buffer_create(size_, initial);
+  const uint64_t usage = indirect_args ? RenderingDevice::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT : 0;
+  rid_ = device.rd()->storage_buffer_create(size_, initial, usage);
 }
 
 Buffer::Buffer(Buffer &&other) noexcept
@@ -251,34 +266,124 @@ std::vector<Vec3> Buffer::download_vec3(size_t count) const {
 }
 
 // ------------------------------------------------------------------------------------------------
+// Texture
+// ------------------------------------------------------------------------------------------------
+
+Texture::Texture(Device &device, uint32_t width, uint32_t height)
+    : device_(&device), width_(std::max(width, 1U)), height_(std::max(height, 1U)) {
+  godot::Ref<godot::RDTextureFormat> format;
+  format.instantiate();
+  format->set_format(RenderingDevice::DATA_FORMAT_R32G32B32A32_SFLOAT);
+  format->set_width(width_);
+  format->set_height(height_);
+  format->set_usage_bits(RenderingDevice::TEXTURE_USAGE_SAMPLING_BIT | RenderingDevice::TEXTURE_USAGE_STORAGE_BIT |
+                         RenderingDevice::TEXTURE_USAGE_CAN_UPDATE_BIT);
+  godot::Ref<godot::RDTextureView> view;
+  view.instantiate();
+  rid_ = device.rd()->texture_create(format, view);
+}
+
+Texture::Texture(Texture &&other) noexcept
+    : device_(std::exchange(other.device_, nullptr)), rid_(std::exchange(other.rid_, RID())),
+      width_(std::exchange(other.width_, 0)), height_(std::exchange(other.height_, 0)) {}
+
+Texture &Texture::operator=(Texture &&other) noexcept {
+  if (this != &other) {
+    release();
+    device_ = std::exchange(other.device_, nullptr);
+    rid_ = std::exchange(other.rid_, RID());
+    width_ = std::exchange(other.width_, 0);
+    height_ = std::exchange(other.height_, 0);
+  }
+  return *this;
+}
+
+Texture::~Texture() { release(); }
+
+void Texture::release() {
+  if (device_ != nullptr && rid_.is_valid()) {
+    device_->rd()->free_rid(rid_);
+  }
+  device_ = nullptr;
+  rid_ = RID();
+}
+
+// ------------------------------------------------------------------------------------------------
 // Commands
 // ------------------------------------------------------------------------------------------------
 
 Commands::Commands(Device &device) : device_(device), list_(device.rd()->compute_list_begin()) {}
 
-Commands::~Commands() { device_.rd()->compute_list_end(); }
+Commands::Commands(Device &device, std::vector<uint32_t> *grids) : device_(device), grids_(grids) {}
+
+Commands::~Commands() {
+  if (grids_ == nullptr) {
+    device_.rd()->compute_list_end();
+  }
+}
 
 void Commands::dispatch(const Kernel &kernel, std::initializer_list<const Buffer *> buffers, const void *push,
                         uint32_t push_bytes, uint32_t elements) {
-  dispatch_groups(kernel, buffers, push, push_bytes, (elements + kGroupSize - 1) / kGroupSize);
+  record(kernel, buffers, {}, push, push_bytes, (elements + kGroupSize - 1) / kGroupSize);
+}
+
+void Commands::dispatch_images(const Kernel &kernel, std::initializer_list<const Buffer *> buffers,
+                               std::initializer_list<const Texture *> images, const void *push, uint32_t push_bytes,
+                               uint32_t elements) {
+  record(kernel, buffers, images, push, push_bytes, (elements + kGroupSize - 1) / kGroupSize);
 }
 
 void Commands::dispatch_groups(const Kernel &kernel, std::initializer_list<const Buffer *> buffers, const void *push,
                                uint32_t push_bytes, uint32_t groups) {
+  record(kernel, buffers, {}, push, push_bytes, groups);
+}
+
+void Commands::record(const Kernel &kernel, const std::vector<const Buffer *> &buffers,
+                      const std::vector<const Texture *> &images, const void *push, uint32_t push_bytes,
+                      uint32_t groups) {
   if (groups == 0) {
     return;
   }
+  const uint32_t rows = (groups + kMaxGroupsPerDimension - 1) / kMaxGroupsPerDimension;
+  const uint32_t columns = (groups + rows - 1) / rows;
+  if (grids_ != nullptr) {
+    if (gate_args_ != nullptr) {
+      grids_->insert(grids_->end(), {columns, rows, 1, 0});
+      ++gate_used_;
+    }
+    return;
+  }
+  device_.count_dispatch();
   RenderingDevice *rd = device_.rd();
-  const RID set = device_.uniform_set(kernel, std::vector<const Buffer *>(buffers));
+  const RID set = device_.uniform_set(kernel, buffers, images);
   rd->compute_list_bind_compute_pipeline(list_, kernel.pipeline);
   rd->compute_list_bind_uniform_set(list_, set, 0);
   if (push_bytes > 0) {
     rd->compute_list_set_push_constant(list_, to_bytes(push, push_bytes), push_bytes);
   }
-  const uint32_t rows = (groups + kMaxGroupsPerDimension - 1) / kMaxGroupsPerDimension;
-  rd->compute_list_dispatch(list_, (groups + rows - 1) / rows, rows, 1);
+  if (gate_args_ != nullptr) {
+    rd->compute_list_dispatch_indirect(list_, gate_args_->rid(), (gate_first_ + gate_used_) * kIndirectSlotBytes);
+    ++gate_used_;
+  } else {
+    rd->compute_list_dispatch(list_, columns, rows, 1);
+  }
 }
 
-void Commands::barrier() { device_.rd()->compute_list_add_barrier(list_); }
+void Commands::barrier() {
+  if (grids_ == nullptr) {
+    device_.rd()->compute_list_add_barrier(list_);
+  }
+}
+
+void Commands::begin_gate(const Buffer &args, uint32_t first_slot) {
+  gate_args_ = &args;
+  gate_first_ = first_slot;
+  gate_used_ = 0;
+}
+
+uint32_t Commands::end_gate() {
+  gate_args_ = nullptr;
+  return std::exchange(gate_used_, 0);
+}
 
 } // namespace nedo::gpu

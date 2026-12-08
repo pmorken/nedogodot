@@ -24,7 +24,12 @@ func _ready() -> void:
 func _process(_delta: float) -> void:
 	_frame += 1
 	var lines := PackedStringArray()
-	lines.append("FPS %d   (Esc: back to launcher, R: restart)" % Engine.get_frames_per_second())
+	lines.append(
+		(
+			"FPS %d   (Esc: back to launcher, R: restart, B: GPU / CPU)"
+			% Engine.get_frames_per_second()
+		)
+	)
 	for node in get_tree().root.find_children("*", "NedoCloth3D", true, false):
 		var cloth := node as NedoCloth3D
 		var id := cloth.get_instance_id()
@@ -35,18 +40,26 @@ func _process(_delta: float) -> void:
 		if s.is_empty():
 			lines.append("%s: not running  %s" % [cloth.name, cloth.get_last_error()])
 			continue
+		var timing := (
+			"frame %.1f ms (%.2f ms/step)" % [s.get("frame_ms", 0.0), s.get("step_ms", 0.0)]
+		)
+		if s.get("backend", "CPU") == "GPU":
+			# The GPU works after the CPU has recorded the commands; both are shown.
+			timing = (
+				"GPU %.2f ms per tick, CPU %.2f ms" % [s.get("gpu_ms", 0.0), s.get("frame_ms", 0.0)]
+			)
 		(
 			lines
 			. append(
 				(
-					"%s: %d verts | %d substeps x %d iters | frame %.1f ms (%.2f ms/step)"
+					"%s [%s]: %d verts | %d substeps x %d iters | %s"
 					% [
 						cloth.name,
+						s.get("backend", "CPU"),
 						cloth.get_simulated_vertex_count(),
 						s.get("substeps", 0),
 						s.get("iterations", 0),
-						s.get("frame_ms", 0.0),
-						s.get("step_ms", 0.0),
+						timing,
 					]
 				)
 			)

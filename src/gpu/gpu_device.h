@@ -3,9 +3,12 @@
 //   Device   - a RenderingDevice (a private local one, or the main renderer's) plus a cache of
 //              compiled kernels (shader + compute pipeline) built from the embedded GLSL.
 //   Buffer   - a storage buffer owned by a Device, freed on destruction; byte or Vec3 upload and download.
+//   Texture  - an RGBA32F 2D image that kernels write and materials sample (through Texture2DRD).
 //   Commands - one compute list: dispatch(kernel, buffers, push constants, element count), barrier().
+//              Dispatches inside a gated region are indirect, so a kernel can switch them off.
 //
-// Kernels bind their storage buffers at set 0, bindings 0..N-1, in the order given to dispatch().
+// Kernels bind their storage buffers at set 0, bindings 0..N-1, in the order given to dispatch(),
+// followed by any images.
 // Uniform sets are cached per (kernel, buffer list) and rebuilt when Godot invalidates them (it
 // does when a member buffer is freed).
 //
@@ -37,6 +40,7 @@ struct Kernel {
 };
 
 class Buffer;
+class Texture;
 
 class Device {
 public:
@@ -66,10 +70,15 @@ public:
   // through Buffer::download synchronise implicitly).
   void wait();
 
-  godot::RID uniform_set(const Kernel &kernel, const std::vector<const Buffer *> &buffers);
+  godot::RID uniform_set(const Kernel &kernel, const std::vector<const Buffer *> &buffers,
+                         const std::vector<const Texture *> &images = {});
 
   // A small zeroed buffer to bind where a kernel's optional input is absent (e.g. no colliders).
   const Buffer &placeholder();
+
+  // Dispatches recorded so far (including gated ones), for benchmarks.
+  [[nodiscard]] uint64_t dispatch_count() const { return dispatch_count_; }
+  void count_dispatch() { ++dispatch_count_; }
 
 private:
   Device(godot::RenderingDevice *rd, bool owned) : rd_(rd), owned_(owned) {}
@@ -79,13 +88,15 @@ private:
   std::map<std::string, std::unique_ptr<Kernel>> kernels_;
   std::map<std::vector<int64_t>, godot::RID> uniform_sets_;
   std::unique_ptr<Buffer> placeholder_;
+  uint64_t dispatch_count_ = 0;
 };
 
 class Buffer {
 public:
   Buffer() = default;
-  // A storage buffer of `bytes` (at least 16), optionally initialised from `data`.
-  Buffer(Device &device, uint32_t bytes, const void *data = nullptr);
+  // A storage buffer of `bytes` (at least 16), optionally initialised from `data`. With
+  // `indirect_args` it can also hold indirect dispatch arguments.
+  Buffer(Device &device, uint32_t bytes, const void *data = nullptr, bool indirect_args = false);
   Buffer(const Buffer &) = delete;
   Buffer &operator=(const Buffer &) = delete;
   Buffer(Buffer &&other) noexcept;
@@ -112,9 +123,40 @@ private:
   uint32_t size_ = 0;
 };
 
+// An RGBA32F 2D image usable as a storage image in kernels and as a sampled texture.
+class Texture {
+public:
+  Texture() = default;
+  Texture(Device &device, uint32_t width, uint32_t height);
+  Texture(const Texture &) = delete;
+  Texture &operator=(const Texture &) = delete;
+  Texture(Texture &&other) noexcept;
+  Texture &operator=(Texture &&other) noexcept;
+  ~Texture();
+
+  [[nodiscard]] bool valid() const { return device_ != nullptr && rid_.is_valid(); }
+  [[nodiscard]] const godot::RID &rid() const { return rid_; }
+  [[nodiscard]] uint32_t width() const { return width_; }
+  [[nodiscard]] uint32_t height() const { return height_; }
+
+private:
+  void release();
+
+  Device *device_ = nullptr;
+  godot::RID rid_;
+  uint32_t width_ = 0;
+  uint32_t height_ = 0;
+};
+
+// Size of one indirect dispatch slot in an arguments buffer: uint x, y, z and padding.
+constexpr uint32_t kIndirectSlotBytes = 16;
+
 class Commands {
 public:
   explicit Commands(Device &device);
+  // Dry run: records no GPU work. Each dispatch inside a gated region appends its full group grid
+  // (x, y, 1, 0) to `grids` instead, which is how a gate's base arguments are built.
+  Commands(Device &device, std::vector<uint32_t> *grids);
   Commands(const Commands &) = delete;
   Commands &operator=(const Commands &) = delete;
   ~Commands(); // ends the compute list
@@ -123,16 +165,36 @@ public:
   // the kernel's push constant block. Nothing is dispatched for elements == 0.
   void dispatch(const Kernel &kernel, std::initializer_list<const Buffer *> buffers, const void *push,
                 uint32_t push_bytes, uint32_t elements);
-  // Dispatches exactly 197609 workgroups (split over x and y as needed); for kernels that use one
+  // As dispatch(), with storage images bound after the buffers.
+  void dispatch_images(const Kernel &kernel, std::initializer_list<const Buffer *> buffers,
+                       std::initializer_list<const Texture *> images, const void *push, uint32_t push_bytes,
+                       uint32_t elements);
+  // Dispatches exactly `groups` workgroups (split over x and y as needed); for kernels that use one
   // workgroup per item. Nothing is dispatched for groups == 0.
   void dispatch_groups(const Kernel &kernel, std::initializer_list<const Buffer *> buffers, const void *push,
                        uint32_t push_bytes, uint32_t groups);
   // Makes writes from earlier dispatches visible to later ones.
   void barrier();
 
+  // Gated region: until end_gate(), each dispatch is indirect and reads its group counts from the
+  // next slot of `args` (an indirect-arguments buffer), starting at slot `first_slot`. A kernel
+  // that writes either the full grid or zero groups into those slots switches the region on or off
+  // on the GPU. Returns the number of slots used.
+  void begin_gate(const Buffer &args, uint32_t first_slot);
+  uint32_t end_gate();
+
+  [[nodiscard]] bool is_dry_run() const { return grids_ != nullptr; }
+
 private:
+  void record(const Kernel &kernel, const std::vector<const Buffer *> &buffers,
+              const std::vector<const Texture *> &images, const void *push, uint32_t push_bytes, uint32_t groups);
+
   Device &device_;
-  int64_t list_;
+  int64_t list_ = -1;
+  std::vector<uint32_t> *grids_ = nullptr;
+  const Buffer *gate_args_ = nullptr;
+  uint32_t gate_first_ = 0;
+  uint32_t gate_used_ = 0;
 };
 
 } // namespace nedo::gpu

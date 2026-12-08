@@ -1,0 +1,24 @@
+// GPU-vs-CPU checks of the whole solver step (GpuClothSolver against nedo::ClothSolver): a
+// two-layer sheet falls onto a sphere, so steps include collider contact, self-contact, DAT
+// truncation and snapshot refreshes. Each compared step starts both solvers from the CPU's exact
+// state ("teacher forcing", see docs/PLAN.md), because the dynamics amplify round-off over many
+// steps. A free-running GPU simulation is also checked for self-intersections.
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+#include "gpu_device.h"
+#include "kernel_checks.h"
+#include "network.h"
+
+namespace nedo::gpu {
+
+// `vertex_count` is capped (the CPU reference step is slow); results use CheckResult's fields:
+// max_error is the largest position difference after one step, max_reference the largest step
+// displacement.
+std::vector<CheckResult> run_step_checks(const std::shared_ptr<Device> &device, uint32_t vertex_count, uint32_t seed,
+                                         const NetworkWeights &weights);
+
+} // namespace nedo::gpu

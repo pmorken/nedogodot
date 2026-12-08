@@ -7,6 +7,7 @@
 #include "cloth_buffers.h"
 #include "contact_buffers.h"
 #include "dat_buffers.h"
+#include "gpu_solver.h"
 #include "kernels.h"
 #include "mesh_builders.h"
 #include "network_buffers.h"
@@ -154,6 +155,80 @@ BenchmarkResult benchmark(Device &device, const NetworkWeights &weights, int gri
     return result;
   }
   result.error = error.utf8().get_data();
+  return result;
+}
+
+SolverBenchmarkResult benchmark_solver(const std::shared_ptr<Device> &device, const NetworkWeights &weights,
+                                       int grid_size, int iterations, int substeps, int frames) {
+  constexpr int kWarmupFrames = 6;
+  SolverBenchmarkResult result;
+  const int side = std::max(3, static_cast<int>(std::lround(static_cast<double>(grid_size) / std::sqrt(2.0))));
+  const float size = 0.016F * static_cast<float>(side - 1);
+  ClothModel model;
+  const Status status = make_layered_cloth(side, size, 2, 0.006F, 0.001F, 7, ClothMaterial{}, model);
+  if (!status.ok()) {
+    result.error = status.message();
+    return result;
+  }
+  result.vertices = static_cast<uint32_t>(model.vertex_count());
+  SolverConfig config;
+  config.iterations = iterations;
+  config.filter_rings = 1;
+  godot::String error;
+  const auto solver = GpuClothSolver::create(device, model, weights, PhysicsParams{}, config, error);
+  if (!solver) {
+    result.error = error.utf8().get_data();
+    return result;
+  }
+  Collider sphere;
+  sphere.radius = 0.3F * size;
+  sphere.previous.origin = Vec3{0.0F, -sphere.radius - 0.004F, 0.0F};
+  sphere.current = sphere.previous;
+  const std::vector<Collider> colliders = {sphere};
+  StepControl control;
+  control.colliders = &colliders;
+
+  using Clock = std::chrono::steady_clock;
+  double frame_seconds = 0.0;
+  double record_seconds = 0.0;
+  uint64_t dispatches = 0;
+  uint32_t detections_before = 0;
+  uint32_t detections_after = 0;
+  for (int frame = 0; frame < kWarmupFrames + frames; ++frame) {
+    const bool timed = frame >= kWarmupFrames;
+    const uint64_t dispatches_before = device->dispatch_count();
+    const auto start = Clock::now();
+    for (int s = 0; s < substeps; ++s) {
+      if (!solver->step(control, error)) {
+        result.error = error.utf8().get_data();
+        return result;
+      }
+      if (!timed) {
+        device->wait();
+        const GpuStepStats stats = solver->read_stats();
+        detections_before = stats.total_detections;
+        if (stats.overflow && !solver->grow_contacts(stats)) {
+          result.error = "contact capacity limit reached";
+          return result;
+        }
+      }
+    }
+    const auto recorded = Clock::now();
+    device->wait();
+    if (timed) {
+      frame_seconds += std::chrono::duration<double>(Clock::now() - start).count();
+      record_seconds += std::chrono::duration<double>(recorded - start).count();
+      dispatches += device->dispatch_count() - dispatches_before;
+      const GpuStepStats stats = solver->read_stats();
+      detections_after = stats.total_detections;
+      result.contact_pairs = stats.vt_pairs + static_cast<size_t>(stats.ee_pairs);
+    }
+  }
+  result.frame_ms = 1000.0 * frame_seconds / frames;
+  result.record_ms = 1000.0 * record_seconds / frames;
+  result.dispatches = static_cast<double>(dispatches) / frames;
+  result.detections = static_cast<double>(detections_after - detections_before) / frames;
+  result.pairs_per_owner = solver->pairs_per_owner();
   return result;
 }
 

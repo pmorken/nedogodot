@@ -186,9 +186,19 @@ GPU matches CPU within tolerance.
    on float bits, which is exact). Topology filter as int32 CSR rows. Rig `gpu_dat_shaker.tscn`.
    *Done.* About 1.1 ms per detection and 0.24 ms for gradient plus DAT per iteration at 3K vertices
    with 345K snapshot pairs.
-5. Full step on the GPU without readback; `Texture2DRD` vertex displacement and GPU normals;
-   `NedoCloth3D.backend`.
-6. `rigs/stress.tscn`, CPU/GPU side by side, CSV benchmark log.
+5. Full step on the GPU without readback (`src/gpu/gpu_solver`): the CPU solver's control flow,
+   including DAT's snapshot refreshes and the up-to-8 start-of-step projection attempts, decided on
+   the GPU by `solver_gate` writing indirect dispatch arguments. Rendering through two RGBA32F
+   textures (`render_output`: position and area-weighted normal per render vertex) read by
+   VERTEX_ID in a `world_vertex_coords` vertex shader; BaseMaterial3D settings are copied into the
+   built-in shader, and custom ShaderMaterials can include `addons/nedogodot/shaders/nedo_cloth.gdshaderinc`.
+   `NedoCloth3D.backend` (GPU default, CPU fallback without a RenderingDevice; switching carries the
+   state over), statistics and culling bounds by asynchronous readback, contact capacity growth on
+   overflow. `NedoGpuDiagnostics.check_solver` / `benchmark_solver`; the GPU test folder reruns the
+   cloth and rig tests on the GPU. *Done.* Matches the CPU step within its own rounding
+   sensitivity, but a frame costs 14-21 ms from 242 to 3K vertices (latency-bound, see findings).
+6. Performance to reach the exit criterion (fewer dispatches and barrier stages, faster detection),
+   `rigs/stress.tscn`, CPU/GPU side by side, CSV benchmark log.
 
 **Findings so far**
 - *GPU tolerances:* gradients and collider planes are compared against a double-precision CPU
@@ -212,6 +222,30 @@ GPU matches CPU within tolerance.
   own arithmetic certifies a positive gap. GPU and CPU positions agree within a few separation
   tolerances (4 ulps of the coordinate scale), and 20 rounds of random colliding steps produce no
   intersections.
+- *Control flow without readback:* a one-workgroup gate kernel reads DAT's result and writes, for
+  each dispatch of a gated region (detection; a start-of-step projection attempt), either its full
+  grid or zero groups, read by `compute_list_dispatch_indirect`. The full grids come from a dry run
+  of the same recording code, so the regions cannot drift apart. Detection and truncation counts
+  match the CPU exactly in the solver checks.
+- *Solver-step tolerance:* whole steps chain gradients, the network and DAT, which amplify rounding.
+  The CPU's own sensitivity is measured by stepping it again from its start state with every
+  coordinate moved by one ulp; the GPU differs from the CPU by 0.03-0.8x that, under the 4x
+  tolerance (same factor as the kernel checks).
+- *Overflowing snapshots are made safe on the GPU:* when a detection overflows its pair capacity,
+  `dat_apply` holds every vertex still (incomplete pairs certify nothing) and the statistics report
+  it; the node grows the capacity when the asynchronous readback arrives (a frame or two later) and
+  the next step detects again.
+- *The GPU solver is latency-bound:* a frame of 5 iterations x 5 substeps records about 2540
+  dispatches (most of them gated off) and costs about 14 ms even at 242 vertices, 21 ms at 3K
+  vertices while falling (8 detections per frame), against about 15 ms predicted from the stage
+  benchmarks. Recording takes only about 1.2 ms of CPU. Detection costs about 0.75 ms even for tiny
+  meshes: each pair row is filled by one thread and insertion-sorted in global memory. Chunk 6 needs
+  one workgroup per row with a shared-memory sort, fused kernels (fewer barrier stages per
+  iteration) and cheaper gated-off regions.
+- *Driver timestamps are in nanoseconds:* `get_captured_timestamp_gpu_time` differences divided by
+  1e6 give milliseconds (the HUD's "GPU ms per tick").
+- *The HUD's intersection count reads positions back* every 15 frames, which stalls the GPU pipeline
+  briefly; it is a verification aid, not part of the solver.
 - *Collapsed triangles are rounding-dominated by design* (upstream's C^1 extension has a slope of
   about 1e11), so the GPU check requires only finite output there; the CPU tests cover the branch.
 

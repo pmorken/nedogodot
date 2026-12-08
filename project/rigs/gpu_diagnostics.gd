@@ -1,6 +1,6 @@
 extends NedoRig
-## Phase 2 rig: shows the GPU device, runs every compute kernel against its CPU reference at
-## several sizes (max error, tolerance, time), and benchmarks the GPU solver iteration.
+## Phase 2 rig: shows the GPU device, runs every compute kernel and the whole solver step against
+## their CPU references (max error, tolerance, time), and benchmarks the GPU solver.
 ## See docs/manual-tests/phase2.md.
 
 const SIZES := [1000, 10000, 100000]
@@ -11,12 +11,16 @@ const BENCH_ITERATIONS := 50
 const ITERATIONS_PER_FRAME := 25
 const SUBSTEPS_PER_FRAME := 5
 const FRAME_MS := 1000.0 / 60.0
+## Whole-frame solver benchmark: grids up to this size (two stacked layers of about grid^2 vertices).
+const SOLVER_BENCH_MAX_GRID := 100
+const SOLVER_BENCH_FRAMES := 20
 
 
 func _ready() -> void:
 	%InfoButton.pressed.connect(_show_device)
 	%RunButton.pressed.connect(_run_checks)
 	%BenchButton.pressed.connect(_run_benchmark)
+	%SolverButton.pressed.connect(_run_solver_checks)
 	_show_device()
 
 
@@ -32,6 +36,7 @@ func _show_device() -> void:
 		_line("[color=red]No GPU device[/color]: %s" % info["error"])
 		%RunButton.disabled = true
 		%BenchButton.disabled = true
+		%SolverButton.disabled = true
 
 
 func _run_checks() -> void:
@@ -68,6 +73,36 @@ func _run_checks() -> void:
 				)
 			)
 	%RunButton.disabled = false
+
+
+func _run_solver_checks() -> void:
+	%SolverButton.disabled = true
+	_line(
+		(
+			"\n[b]GPU vs CPU solver steps[/b] (two layers falling onto a sphere; each step starts from"
+			+ " the CPU's state; tolerance = 4x the CPU's own change when its start state moves by 1 ulp)"
+		)
+	)
+	await get_tree().process_frame
+	var report := NedoGpuDiagnostics.check_solver(2000, 1)
+	if report["results"].is_empty():
+		_line("[color=red]check failed[/color]: %s" % report["error"])
+	for row in report["results"]:
+		var verdict := "[color=green]pass[/color]" if row["passed"] else "[color=red]FAIL[/color]"
+		_line(
+			(
+				"%s  max error %s, tolerance %s, %.2f ms per step: %s %s"
+				% [
+					verdict,
+					_sci(row["max_error"]),
+					_sci(row["tolerance"]),
+					row["gpu_ms"],
+					row["variant"],
+					row["error"]
+				]
+			)
+		)
+	%SolverButton.disabled = false
 
 
 static func _sci(value: float) -> String:
@@ -129,6 +164,41 @@ func _run_benchmark() -> void:
 					]
 				)
 			)
+	_line(
+		(
+			(
+				"\n[b]Whole frames on the GPU solver[/b] (%d iterations x %d substeps, cloth falling onto a"
+				+ " sphere, so it re-detects often; recorded, submitted and waited for each frame)"
+			)
+			% [ITERATIONS_PER_FRAME / SUBSTEPS_PER_FRAME, SUBSTEPS_PER_FRAME]
+		)
+	)
+	_line("[code]grid      verts   frame ms   record ms   dispatches   detections   pairs[/code]")
+	for size in BENCH_GRIDS:
+		if size > SOLVER_BENCH_MAX_GRID:
+			continue
+		await get_tree().process_frame
+		var r := NedoGpuDiagnostics.benchmark_solver(
+			size, ITERATIONS_PER_FRAME / SUBSTEPS_PER_FRAME, SUBSTEPS_PER_FRAME, SOLVER_BENCH_FRAMES
+		)
+		if not r["ok"]:
+			_line("[color=red]solver benchmark failed[/color]: %s" % r["error"])
+			break
+		_line(
+			(
+				"[code]%3dx%-3d  %6d   %s   %9.2f   %10d   %10.1f   %d[/code]"
+				% [
+					size,
+					size,
+					r["vertices"],
+					_budget(r["frame_ms"]),
+					r["record_ms"],
+					int(r["dispatches"]),
+					r["detections"],
+					r["contact_pairs"],
+				]
+			)
+		)
 	_line("Frame budget at 60 fps: %.1f ms" % FRAME_MS)
 	%BenchButton.disabled = false
 
