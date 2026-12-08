@@ -46,9 +46,11 @@ void NedoGpuDiagnostics::_bind_methods() {
   ClassDB::bind_static_method("NedoGpuDiagnostics", D_METHOD("check_kernels", "vertex_count", "seed", "weights_path"),
                               &NedoGpuDiagnostics::check_kernels, DEFVAL(4096), DEFVAL(1),
                               DEFVAL(String(kDefaultWeights)));
-  ClassDB::bind_static_method("NedoGpuDiagnostics", D_METHOD("check_solver", "vertex_count", "seed", "weights_path"),
-                              &NedoGpuDiagnostics::check_solver, DEFVAL(2000), DEFVAL(1),
-                              DEFVAL(String(kDefaultWeights)));
+  ClassDB::bind_static_method(
+      "NedoGpuDiagnostics", D_METHOD("check_solver", "vertex_count", "seed", "check", "weights_path"),
+      &NedoGpuDiagnostics::check_solver, DEFVAL(2000), DEFVAL(1), DEFVAL(-1), DEFVAL(String(kDefaultWeights)));
+  ClassDB::bind_static_method("NedoGpuDiagnostics", D_METHOD("get_solver_check_count"),
+                              &NedoGpuDiagnostics::get_solver_check_count);
   ClassDB::bind_static_method("NedoGpuDiagnostics", D_METHOD("compile_glsl", "source"),
                               &NedoGpuDiagnostics::compile_glsl);
   ClassDB::bind_static_method("NedoGpuDiagnostics", D_METHOD("benchmark", "grid_size", "iterations", "weights_path"),
@@ -92,10 +94,16 @@ Dictionary NedoGpuDiagnostics::check_kernels(int vertex_count, int seed, const S
                                out);
 }
 
-Dictionary NedoGpuDiagnostics::check_solver(int vertex_count, int seed, const String &weights_path) {
+int NedoGpuDiagnostics::get_solver_check_count() { return static_cast<int>(nedo::gpu::kStepCheckCount); }
+
+Dictionary NedoGpuDiagnostics::check_solver(int vertex_count, int seed, int check, const String &weights_path) {
   Dictionary out;
   out["ok"] = false;
   out["results"] = Array();
+  if (check < -1 || check >= static_cast<int>(nedo::gpu::kStepCheckCount)) {
+    out["error"] = "check must be -1 (all) or in [0, " + String::num_int64(nedo::gpu::kStepCheckCount) + ")";
+    return out;
+  }
   String error;
   const std::shared_ptr<nedo::gpu::Device> device = nedo::gpu::Device::create_local(error);
   out["device_name"] = device ? device->device_name() : String();
@@ -108,9 +116,13 @@ Dictionary NedoGpuDiagnostics::check_solver(int vertex_count, int seed, const St
     out["error"] = error;
     return out;
   }
-  return results_to_dictionary(nedo::gpu::run_step_checks(device, static_cast<uint32_t>(std::max(vertex_count, 0)),
-                                                          static_cast<uint32_t>(seed), *weights),
-                               out);
+  const auto count = static_cast<uint32_t>(std::max(vertex_count, 0));
+  if (check >= 0) {
+    return results_to_dictionary(
+        {nedo::gpu::run_step_check(device, static_cast<uint32_t>(check), count, static_cast<uint32_t>(seed), *weights)},
+        out);
+  }
+  return results_to_dictionary(nedo::gpu::run_step_checks(device, count, static_cast<uint32_t>(seed), *weights), out);
 }
 
 Dictionary NedoGpuDiagnostics::benchmark(int grid_size, int iterations, const String &weights_path) {

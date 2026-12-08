@@ -28,8 +28,10 @@ public:
 
   // Compares whole solver steps on the GPU with the CPU solver (a two-layer sheet falling onto a
   // sphere, at most 3200 vertices) and checks a free-running GPU simulation for intersections.
-  // Same dictionary as check_kernels.
-  static Dictionary check_solver(int vertex_count, int seed, const String &weights_path);
+  // Same dictionary as check_kernels. `check` in [0, get_solver_check_count()) runs only that check
+  // (callers show progress between them, since each takes a few seconds); -1 runs all.
+  static Dictionary check_solver(int vertex_count, int seed, int check, const String &weights_path);
+  static int get_solver_check_count();
 
   // GPU time per solver iteration on a grid_size x grid_size cloth: `iterations` repetitions in one
   // submission after a warm-up. {ok, error, vertices, gradient_ms, network_ms,

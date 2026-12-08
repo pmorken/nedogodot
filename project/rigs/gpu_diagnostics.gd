@@ -37,6 +37,11 @@ func _line(text: String) -> void:
 	%Log.append_text(text + "\n")
 
 
+## One-line progress shown above the log, replaced by each call.
+func _status(text: String) -> void:
+	%Status.text = text
+
+
 func _show_device() -> void:
 	var info := NedoGpuDiagnostics.get_device_info()
 	if info["available"]:
@@ -57,7 +62,9 @@ func _run_checks() -> void:
 		"[code]kernel           variant        elements   max error   tolerance   sub. ms  result[/code]"
 	)
 	for size in SIZES:
+		_status("Running kernel checks on %d elements..." % size)
 		await get_tree().process_frame  # let the log redraw between runs
+		await get_tree().process_frame
 		var report := NedoGpuDiagnostics.check_kernels(size, size)
 		if report["results"].is_empty():
 			_line("[color=red]check failed[/color]: %s" % report["error"])
@@ -81,6 +88,7 @@ func _run_checks() -> void:
 					]
 				)
 			)
+	_status("Kernel checks done.")
 	%RunButton.disabled = false
 
 
@@ -92,25 +100,39 @@ func _run_solver_checks() -> void:
 			+ " the CPU's state; tolerance = 4x the CPU's own change when its start state moves by 1 ulp)"
 		)
 	)
-	await get_tree().process_frame
-	var report := NedoGpuDiagnostics.check_solver(2000, 1)
-	if report["results"].is_empty():
-		_line("[color=red]check failed[/color]: %s" % report["error"])
-	for row in report["results"]:
-		var verdict := "[color=green]pass[/color]" if row["passed"] else "[color=red]FAIL[/color]"
-		_line(
+	var count := NedoGpuDiagnostics.get_solver_check_count()
+	for check in count:
+		# Each check blocks the window for a few seconds (the CPU reference steps are slow), so say
+		# which one is running and let the window redraw before starting it.
+		_status(
 			(
-				"%s  max error %s, tolerance %s, %.2f ms per step: %s %s"
-				% [
-					verdict,
-					_sci(row["max_error"]),
-					_sci(row["tolerance"]),
-					row["gpu_ms"],
-					row["variant"],
-					row["error"]
-				]
+				"Running solver check %d of %d (a few seconds; the window pauses meanwhile)..."
+				% [check + 1, count]
 			)
 		)
+		await get_tree().process_frame
+		await get_tree().process_frame
+		var report := NedoGpuDiagnostics.check_solver(2000, 1, check)
+		if report["results"].is_empty():
+			_line("[color=red]check failed[/color]: %s" % report["error"])
+		for row in report["results"]:
+			var verdict := (
+				"[color=green]pass[/color]" if row["passed"] else "[color=red]FAIL[/color]"
+			)
+			_line(
+				(
+					"%s  max error %s, tolerance %s, %.2f ms per step: %s %s"
+					% [
+						verdict,
+						_sci(row["max_error"]),
+						_sci(row["tolerance"]),
+						row["gpu_ms"],
+						row["variant"],
+						row["error"]
+					]
+				)
+			)
+	_status("Solver checks done.")
 	%SolverButton.disabled = false
 
 
@@ -126,7 +148,9 @@ func _run_benchmark() -> void:
 	_line("\n[b]GPU benchmark[/b] (%d iterations per submission)" % BENCH_ITERATIONS)
 	_line("[code]grid      verts   gradient ms   network ms   25 iters, no self-contact[/code]")
 	for size in BENCH_GRIDS:
+		_status("Benchmarking kernels on a %d x %d grid..." % [size, size])
 		await get_tree().process_frame  # let the log redraw between runs
+		await get_tree().process_frame
 		var r := NedoGpuDiagnostics.benchmark(size, BENCH_ITERATIONS)
 		if not r["ok"]:
 			_line("[color=red]benchmark failed[/color]: %s" % r["error"])
@@ -197,6 +221,8 @@ func _run_benchmark() -> void:
 		if size > SOLVER_BENCH_MAX_GRID:
 			continue
 		for state in ["falling", "settled"]:
+			_status("Benchmarking whole frames on a %d x %d grid, %s..." % [size, size, state])
+			await get_tree().process_frame
 			await get_tree().process_frame
 			var settle := FALLING_FRAMES if state == "falling" else SETTLED_FRAMES
 			var r := NedoGpuDiagnostics.benchmark_solver(
@@ -227,6 +253,7 @@ func _run_benchmark() -> void:
 			)
 			_log_benchmark(device, size, state, r)
 	_line("Frame budget at 60 fps: %.1f ms" % FRAME_MS)
+	_status("Benchmark done.")
 	%BenchButton.disabled = false
 
 

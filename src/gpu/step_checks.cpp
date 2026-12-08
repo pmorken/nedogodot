@@ -300,19 +300,37 @@ CheckResult capacity_growth(const std::shared_ptr<Device> &device, uint32_t vert
 
 } // namespace
 
-std::vector<CheckResult> run_step_checks(const std::shared_ptr<Device> &device, uint32_t vertex_count, uint32_t seed,
-                                         const NetworkWeights &weights) {
-  const Variant variants[] = {
+CheckResult run_step_check(const std::shared_ptr<Device> &device, uint32_t index, uint32_t vertex_count, uint32_t seed,
+                           const NetworkWeights &weights) {
+  static const Variant variants[] = {
       {"adaptive, self-contact", Initialization::Adaptive, true, false},
       {"inertial, self-contact, pins", Initialization::Inertial, true, true},
       {"gravity, no self-contact", Initialization::Gravity, false, false},
   };
-  std::vector<CheckResult> results;
-  for (const Variant &variant : variants) {
-    results.push_back(compare_steps(device, variant, vertex_count, seed, weights));
+  switch (index) {
+  case 0:
+  case 1:
+  case 2:
+    return compare_steps(device, variants[index], vertex_count, seed, weights);
+  case 3:
+    return free_run(device, vertex_count, seed, weights);
+  case 4:
+    return capacity_growth(device, vertex_count, seed, weights);
+  default: {
+    CheckResult result;
+    result.kernel = "solver step";
+    result.error = "no step check " + std::to_string(index);
+    return result;
   }
-  results.push_back(free_run(device, vertex_count, seed, weights));
-  results.push_back(capacity_growth(device, vertex_count, seed, weights));
+  }
+}
+
+std::vector<CheckResult> run_step_checks(const std::shared_ptr<Device> &device, uint32_t vertex_count, uint32_t seed,
+                                         const NetworkWeights &weights) {
+  std::vector<CheckResult> results;
+  for (uint32_t i = 0; i < kStepCheckCount; ++i) {
+    results.push_back(run_step_check(device, i, vertex_count, seed, weights));
+  }
   return results;
 }
 

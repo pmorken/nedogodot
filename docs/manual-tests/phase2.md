@@ -91,7 +91,7 @@ so Gpu Dat Shaker opens with the low view it was meant to have.
 
 | # | Step | Expected | Pass? |
 |---|------|----------|-------|
-| 27 | Open Gpu Diagnostics and press **Run solver checks**, then **Run kernel checks**. | Everything **pass**, as in steps 13 and 19 (the faster kernels give the same pairs, and positions within the tolerances). | |
+| 27 | Open Gpu Diagnostics and press **Run solver checks**, then **Run kernel checks**. | A yellow line above the log says which check is running ("Running solver check 2 of 5..."); the window pauses for a few seconds per check but redraws between them, and the line ends with "... done." Everything **pass**, as in steps 13 and 19 (the faster kernels give the same pairs, and positions within the tolerances). | |
 | 28 | Press **Run GPU benchmark** and wait for "Frame budget" at the end (about 30 s). | The "Whole frames" table has a falling and a settled row per grid. At 16x16 both are about 6 ms; at 55x55 about 16-18 ms (this two-layer scene keeps re-detecting about 8 times per frame); at 100x100 settled about 26 ms. The header names the CSV file the rows were appended to. | |
 | 29 | Open that CSV file in a text editor or spreadsheet. Press **Run GPU benchmark** again and reopen it. | A header line, then one row per grid and state with date, device, frame ms, detections and pairs. The second run adds 8 more rows below the first. | |
 | 30 | Open **Stress**. | A yellow 32 x 32 sheet (1024 vertices) drops onto an orange sphere. The HUD says [GPU]; a graph at the bottom shows the cloth's ms per tick (blue, about 3.6 ms), the frame time (white) and the 16.7 ms budget (red line). | |

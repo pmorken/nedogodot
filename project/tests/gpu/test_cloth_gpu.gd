@@ -128,6 +128,17 @@ func test_solver_matches_cpu() -> void:
 		)
 
 
+func test_solver_check_runs_one_at_a_time() -> void:
+	var count := NedoGpuDiagnostics.get_solver_check_count()
+	check(count == 5, "expected 5 solver checks, got %d" % count)
+	# The cheapest check (gravity, no self-contact) alone gives exactly one row.
+	var report := NedoGpuDiagnostics.check_solver(200, 1, 2)
+	check(report["results"].size() == 1, "check 2 alone: %d rows" % report["results"].size())
+	check(report["ok"], "check 2 alone failed: %s" % str(report["results"]))
+	var bad := NedoGpuDiagnostics.check_solver(200, 1, count)
+	check(bad["results"].is_empty() and bad["error"] != "", "out-of-range check index accepted")
+
+
 func test_solver_benchmark_runs() -> void:
 	var r := NedoGpuDiagnostics.benchmark_solver(12, 3, 2, 2)
 	check(r["ok"], "benchmark_solver failed: %s" % r["error"])
