@@ -25,9 +25,9 @@ self-contact comes in chunk 4.
 
 | # | Step | Expected | Pass? |
 |---|------|----------|-------|
-| 7 | Open Gpu Diagnostics and press **Run kernel checks**. | Besides the three `predict` rows, each size now has `body_planes` (4 shapes) and `cloth_gradient` (elastic, body contact, body+friction, collapsed) rows, all **pass**. The 1M size takes about 10 s and the window stops responding meanwhile, because the CPU reference runs in double precision on the main thread. | |
-| 8 | Read the `cloth_gradient` rows. | Max errors are around 1e-6 to 1e-5 on gradients of about 1 to 20. The tolerance is 4x the error of the CPU float code on the same input, so it varies per row. The `collapsed` row shows 0 errors: degenerate triangles produce finite values with no NaNs. | |
-| 9 | Open Cloth Drop Sphere and watch for 10 s. | It drapes as before with 0 intersections. (The CPU solver and colliders were refactored to share code with the GPU, so this is a regression check.) | |
+| 7 | Open Gpu Diagnostics and press **Run kernel checks**. | Besides the three `predict` rows, each size now has `body_planes` (4 shapes) and `cloth_gradient` (elastic, body contact, body+friction, collapsed) rows, all **pass**. The 1M size takes about 10 s and the window stops responding meanwhile, because the CPU reference runs in double precision on the main thread. | ✅ |
+| 8 | Read the `cloth_gradient` rows. | Max errors are around 1e-6 to 1e-5 on gradients of about 1 to 20. The tolerance is 4x the error of the CPU float code on the same input, so it varies per row. The `collapsed` row shows 0 errors: degenerate triangles produce finite values with no NaNs. | ✅ |
+| 9 | Open Cloth Drop Sphere and watch for 10 s. | It drapes as before with 0 intersections. (The CPU solver and colliders were refactored to share code with the GPU, so this is a regression check.) | ✅ |
 
 ## Reference numbers (dev machine: RTX 5070 Ti, debug build)
 
