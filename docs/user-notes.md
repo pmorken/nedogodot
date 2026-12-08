@@ -13,13 +13,20 @@ solver has to re-detect contacts.
   `query_radius`. When a vertex reaches that budget, the solver detects contacts again before it
   continues. At the default 300 steps per second, cloth moving faster than about 2.5 m/s re-detects
   in almost every substep.
+- **One fast vertex is enough:** the whole cloth is re-detected when any single vertex reaches its
+  budget, so a large cloth with a flapping edge or a sliding fold keeps re-detecting even when most
+  of it is at rest.
 - **Cost:** one detection costs about as much as a few solver iterations, more where cloth lies
   densely on itself (measured on an RTX 5070 Ti: about 1 ms at 3,000 vertices on two stacked layers).
-- **Worst case:** cloth in free fall or whipped around quickly. A 3,000-vertex sheet falling onto a
-  sphere re-detects about 8 times per frame (5 iterations x 5 substeps) and takes about 21 ms per
-  frame on that GPU.
-- **Usual case:** hanging, draped or gently moving cloth re-detects rarely, so the frame cost is
-  mostly the solver iterations.
+
+Measured on an RTX 5070 Ti, 5 iterations x 5 substeps per frame, two stacked layers dropped onto a
+sphere resting on a floor (Phase 2 chunk 6, before its optimisations):
+
+| Vertices | State | Detections per frame | Frame (ms, record + GPU + wait) |
+|----------|-------|----------------------|---------------------------------|
+| 242 | settled (2-4 s after the drop) | 0 | 9 |
+| 3,042 | falling | 8 | 21-25 |
+| 3,042 | 2-4 s after the drop, still settling at the edges | 5-11 | 22-30 |
 
 What you can adjust:
 
