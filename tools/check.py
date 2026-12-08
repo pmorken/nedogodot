@@ -137,7 +137,10 @@ def run_godot_tests(cmd: list[str]) -> bool:
     print("  $", " ".join(Path(c).name if i == 0 else c for i, c in enumerate(cmd))[:200], flush=True)
     proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
     output = proc.stdout + proc.stderr
-    print(output, end="", flush=True)
+    for line in output.splitlines():
+        expected = any(e in line for e in GODOT_EXPECTED_ERRORS)
+        print(f"{line}   <- expected: an error-path test triggers this" if expected else line)
+    sys.stdout.flush()
     problems = [
         line
         for line in output.splitlines()
