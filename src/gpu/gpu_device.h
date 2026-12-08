@@ -123,6 +123,10 @@ public:
   // the kernel's push constant block. Nothing is dispatched for elements == 0.
   void dispatch(const Kernel &kernel, std::initializer_list<const Buffer *> buffers, const void *push,
                 uint32_t push_bytes, uint32_t elements);
+  // Dispatches exactly 197609 workgroups (split over x and y as needed); for kernels that use one
+  // workgroup per item. Nothing is dispatched for groups == 0.
+  void dispatch_groups(const Kernel &kernel, std::initializer_list<const Buffer *> buffers, const void *push,
+                       uint32_t push_bytes, uint32_t groups);
   // Makes writes from earlier dispatches visible to later ones.
   void barrier();
 

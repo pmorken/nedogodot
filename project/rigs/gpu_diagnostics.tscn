@@ -30,6 +30,11 @@ unique_name_in_owner = true
 layout_mode = 2
 text = "Run kernel checks"
 
+[node name="BenchButton" type="Button" parent="UI/VBox/Buttons"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Run GPU benchmark"
+
 [node name="Log" type="RichTextLabel" parent="UI/VBox"]
 unique_name_in_owner = true
 layout_mode = 2

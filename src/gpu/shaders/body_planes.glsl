@@ -22,7 +22,7 @@ layout(push_constant, std430) uniform Params {
 params;
 
 void main() {
-	uint idx = gl_GlobalInvocationID.x;
+	uint idx = NEDO_GLOBAL_INDEX;
 	if (idx >= params.vertex_count * params.collider_count) {
 		return;
 	}

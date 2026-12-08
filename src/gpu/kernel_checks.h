@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "gpu_device.h"
+#include "network.h"
 
 namespace nedo::gpu {
 
@@ -22,6 +23,8 @@ struct CheckResult {
   std::string error; // set when the kernel could not run
 };
 
-std::vector<CheckResult> run_kernel_checks(Device &device, uint32_t vertex_count, uint32_t seed);
+// Network checks run only when `weights` is given.
+std::vector<CheckResult> run_kernel_checks(Device &device, uint32_t vertex_count, uint32_t seed,
+                                           const NetworkWeights *weights = nullptr);
 
 } // namespace nedo::gpu

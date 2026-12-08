@@ -6,16 +6,25 @@
 #include <godot_cpp/variant/array.hpp>
 
 #include "gpu_device.h"
+#include "kernel_benchmark.h"
 #include "kernel_checks.h"
+#include "weights_cache.h"
 
 namespace godot {
 
+namespace {
+constexpr const char *kDefaultWeights = "res://addons/nedogodot/weights/nedo_2026-12-05.nedow";
+} // namespace
+
 void NedoGpuDiagnostics::_bind_methods() {
   ClassDB::bind_static_method("NedoGpuDiagnostics", D_METHOD("get_device_info"), &NedoGpuDiagnostics::get_device_info);
-  ClassDB::bind_static_method("NedoGpuDiagnostics", D_METHOD("check_kernels", "vertex_count", "seed"),
-                              &NedoGpuDiagnostics::check_kernels, DEFVAL(4096), DEFVAL(1));
+  ClassDB::bind_static_method("NedoGpuDiagnostics", D_METHOD("check_kernels", "vertex_count", "seed", "weights_path"),
+                              &NedoGpuDiagnostics::check_kernels, DEFVAL(4096), DEFVAL(1),
+                              DEFVAL(String(kDefaultWeights)));
   ClassDB::bind_static_method("NedoGpuDiagnostics", D_METHOD("compile_glsl", "source"),
                               &NedoGpuDiagnostics::compile_glsl);
+  ClassDB::bind_static_method("NedoGpuDiagnostics", D_METHOD("benchmark", "grid_size", "iterations", "weights_path"),
+                              &NedoGpuDiagnostics::benchmark, DEFVAL(25), DEFVAL(String(kDefaultWeights)));
 }
 
 Dictionary NedoGpuDiagnostics::get_device_info() {
@@ -29,7 +38,7 @@ Dictionary NedoGpuDiagnostics::get_device_info() {
   return info;
 }
 
-Dictionary NedoGpuDiagnostics::check_kernels(int vertex_count, int seed) {
+Dictionary NedoGpuDiagnostics::check_kernels(int vertex_count, int seed, const String &weights_path) {
   Dictionary out;
   out["ok"] = false;
   out["results"] = Array();
@@ -40,8 +49,13 @@ Dictionary NedoGpuDiagnostics::check_kernels(int vertex_count, int seed) {
     out["error"] = error;
     return out;
   }
+  const auto weights = load_weights_cached(weights_path, error);
+  if (!weights) {
+    out["error"] = error;
+    return out;
+  }
   const auto results = nedo::gpu::run_kernel_checks(*device, static_cast<uint32_t>(std::max(vertex_count, 0)),
-                                                    static_cast<uint32_t>(seed));
+                                                    static_cast<uint32_t>(seed), weights.get());
   Array rows;
   bool all_passed = !results.empty();
   for (const nedo::gpu::CheckResult &r : results) {
@@ -60,6 +74,34 @@ Dictionary NedoGpuDiagnostics::check_kernels(int vertex_count, int seed) {
   out["results"] = rows;
   out["ok"] = all_passed;
   out["error"] = String();
+  return out;
+}
+
+Dictionary NedoGpuDiagnostics::benchmark(int grid_size, int iterations, const String &weights_path) {
+  Dictionary out;
+  out["ok"] = false;
+  if (grid_size < 2 || grid_size > 2048 || iterations < 1 || iterations > 10000) {
+    out["error"] = "grid_size must be in [2, 2048] and iterations in [1, 10000]";
+    return out;
+  }
+  String error;
+  const auto device = nedo::gpu::Device::create_local(error);
+  const auto weights = device ? load_weights_cached(weights_path, error) : nullptr;
+  if (!device || !weights) {
+    out["error"] = error;
+    return out;
+  }
+  const nedo::gpu::BenchmarkResult r = nedo::gpu::benchmark(*device, *weights, grid_size, iterations);
+  out["ok"] = r.error.empty();
+  out["error"] = String::utf8(r.error.c_str());
+  out["vertices"] = static_cast<int64_t>(r.vertices);
+  out["gradient_ms"] = r.gradient_ms;
+  out["network_ms"] = r.network_ms;
+  Dictionary stages;
+  for (const auto &[name, ms] : r.network_stage_ms) {
+    stages[String::utf8(name.c_str())] = ms;
+  }
+  out["network_stage_ms"] = stages;
   return out;
 }
 

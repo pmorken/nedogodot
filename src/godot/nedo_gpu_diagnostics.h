@@ -20,10 +20,16 @@ public:
   // {available: bool, error: String, device_name: String, vendor: String}
   static Dictionary get_device_info();
 
-  // Runs every kernel and its CPU reference on `vertex_count` random elements.
+  // Runs every kernel and its CPU reference on `vertex_count` random elements; the network checks use
+  // the weights at `weights_path`.
   // {ok: bool (all passed), error: String, device_name: String,
   //  results: Array of {kernel, variant, max_error, max_reference, tolerance, gpu_ms, passed, error}}
-  static Dictionary check_kernels(int vertex_count = 4096, int seed = 1);
+  static Dictionary check_kernels(int vertex_count, int seed, const String &weights_path);
+
+  // GPU time per solver iteration on a grid_size x grid_size cloth: `iterations` repetitions in one
+  // submission after a warm-up. {ok, error, vertices, gradient_ms, network_ms,
+  // network_stage_ms: {stage name: ms}}
+  static Dictionary benchmark(int grid_size, int iterations, const String &weights_path);
 
   // Compiles GLSL compute source on a local device. {ok: bool, error: String}
   static Dictionary compile_glsl(const String &source);

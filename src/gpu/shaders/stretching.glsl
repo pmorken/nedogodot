@@ -22,7 +22,7 @@ layout(push_constant, std430) uniform Params {
 params;
 
 void main() {
-	uint f = gl_GlobalInvocationID.x;
+	uint f = NEDO_GLOBAL_INDEX;
 	if (f >= params.face_count) {
 		return;
 	}

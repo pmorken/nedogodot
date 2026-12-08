@@ -38,7 +38,7 @@ layout(push_constant, std430) uniform Params {
 params;
 
 void main() {
-	uint i = gl_GlobalInvocationID.x;
+	uint i = NEDO_GLOBAL_INDEX;
 	if (i >= params.vertex_count) {
 		return;
 	}

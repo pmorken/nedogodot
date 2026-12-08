@@ -10,6 +10,8 @@
 #include "colliders.h"
 #include "kernels.h"
 #include "mesh_builders.h"
+#include "network_buffers.h"
+#include "network_reference.h"
 #include "predict.h"
 
 namespace nedo::gpu {
@@ -346,9 +348,104 @@ CheckResult check_degenerate_gradient(Device &device, std::mt19937 &rng) {
   return result;
 }
 
+// LearnedOptimizer on the GPU vs the double-precision reference, with the tolerance at
+// kFloatErrorFactor times the CPU float network's error on the same inputs. `warm` uses a random
+// history (as mid-solve) instead of a fresh one. Also checks the history the GPU leaves behind.
+CheckResult check_network(Device &device, const NetworkWeights &weights, uint32_t vertex_count, bool warm,
+                          std::mt19937 &rng) {
+  CheckResult result;
+  result.kernel = "network";
+  result.variant = warm ? "warm history" : "fresh history";
+  const int side = std::max(2, static_cast<int>(std::ceil(std::sqrt(static_cast<double>(vertex_count)))));
+  ClothModel model;
+  const Status status = make_grid_cloth(side, 0.5F, ClothMaterial{}, model);
+  if (!status.ok()) {
+    result.error = status.message();
+    return result;
+  }
+  const size_t n = model.vertex_count();
+  const MeshGraph graph = MeshGraph::from_edges(model.edges, n);
+
+  // Gradients spanning several orders of magnitude, a few pinned vertices.
+  std::uniform_real_distribution<float> unit(-1.0F, 1.0F);
+  std::uniform_real_distribution<float> exponent(-3.0F, 1.0F);
+  auto random_field = [&](float scale) {
+    std::vector<Vec3> out(n);
+    for (Vec3 &v : out) {
+      v = scale * std::pow(10.0F, exponent(rng)) * Vec3{unit(rng), unit(rng), unit(rng)};
+    }
+    return out;
+  };
+  const std::vector<Vec3> gradient = random_field(1.0F);
+  std::vector<uint8_t> pinned(n, 0);
+  for (size_t v = 0; v < n; v += 41) {
+    pinned[v] = 1;
+  }
+  History history = History::zeros(n, weights.initial_scale);
+  if (warm) {
+    history.last_gradient = random_field(1.0F);
+    history.last_update = random_field(1e-4F);
+    history.log_scale = {std::log(3e-4F), std::log(1e-4F), std::log(5e-5F)};
+  }
+
+  LearnedOptimizer optimizer(weights);
+  std::vector<Vec3> cpu_update;
+  History cpu_next;
+  optimizer.forward(gradient, history, pinned, graph, cpu_update, cpu_next);
+  const NetworkReference reference = network_forward_reference(weights, gradient, history, pinned, graph);
+
+  Network network;
+  godot::String error;
+  if (!Network::upload(device, weights, network, error)) {
+    result.error = error.utf8().get_data();
+    return result;
+  }
+  NetworkState state = NetworkState::create(device, network, static_cast<uint32_t>(n));
+  state.set_history(history);
+  std::vector<int32_t> pinned_ints(pinned.begin(), pinned.end());
+  const Buffer b_gradient = Buffer::from_vec3(device, gradient);
+  const Buffer b_pinned = Buffer::from_ints(device, pinned_ints);
+  const Buffer b_row_ptr = Buffer::from_ints(device, graph.row_ptr);
+  const Buffer b_neighbors = Buffer::from_ints(device, graph.neighbors);
+  const Buffer b_update(device, static_cast<uint32_t>(n * sizeof(Vec3)));
+  result.gpu_ms = timed(device, result, [&](Commands &commands, godot::String &err) {
+    return network_forward(device, commands, network, state, b_gradient, b_pinned, b_row_ptr, b_neighbors, b_update,
+                           err);
+  });
+  if (!result.error.empty()) {
+    return result;
+  }
+  const std::vector<Vec3> gpu_update = b_update.download_vec3(n);
+  result.max_error = max_abs_difference(gpu_update, reference.update);
+  for (const Vec3d &u : reference.update) {
+    result.max_reference = std::max({result.max_reference, std::fabs(u.x), std::fabs(u.y), std::fabs(u.z)});
+  }
+  const double cpu_error = max_abs_difference(cpu_update, reference.update);
+  result.tolerance = std::max(kFloatErrorFactor * cpu_error, kRoundingTolerance * result.max_reference);
+  result.passed = result.max_error <= result.tolerance;
+
+  // The history left on the GPU: the masked gradient exactly, the update as returned, and a
+  // log step within the same float tolerance as the CPU's.
+  const History gpu_next = state.history();
+  const double log_error = max_abs_difference({gpu_next.log_scale}, {reference.log_scale});
+  const double cpu_log_error = max_abs_difference({cpu_next.log_scale}, {reference.log_scale});
+  if (log_error > std::max(kFloatErrorFactor * cpu_log_error, 1e-6)) {
+    result.passed = false;
+    result.error = "log_scale error " + std::to_string(log_error);
+  }
+  if (gpu_next.last_gradient.size() != cpu_next.last_gradient.size() ||
+      max_abs_difference(gpu_next.last_gradient, widen(cpu_next.last_gradient)) != 0.0 ||
+      max_abs_difference(gpu_next.last_update, widen(gpu_update)) != 0.0) {
+    result.passed = false;
+    result.error = "history not updated as on the CPU";
+  }
+  return result;
+}
+
 } // namespace
 
-std::vector<CheckResult> run_kernel_checks(Device &device, uint32_t vertex_count, uint32_t seed) {
+std::vector<CheckResult> run_kernel_checks(Device &device, uint32_t vertex_count, uint32_t seed,
+                                           const NetworkWeights *weights) {
   std::mt19937 rng(seed);
   std::vector<CheckResult> results;
   for (const Initialization init : {Initialization::Inertial, Initialization::Adaptive, Initialization::Gravity}) {
@@ -359,6 +456,10 @@ std::vector<CheckResult> run_kernel_checks(Device &device, uint32_t vertex_count
   results.push_back(check_cloth_gradient(device, vertex_count, true, 0.0F, rng));
   results.push_back(check_cloth_gradient(device, vertex_count, true, 0.6F, rng));
   results.push_back(check_degenerate_gradient(device, rng));
+  if (weights != nullptr) {
+    results.push_back(check_network(device, *weights, vertex_count, false, rng));
+    results.push_back(check_network(device, *weights, vertex_count, true, rng));
+  }
   return results;
 }
 

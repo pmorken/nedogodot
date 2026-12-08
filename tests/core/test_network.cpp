@@ -1,4 +1,5 @@
 #include "network.h"
+#include "network_reference.h"
 
 #include "test_support.h"
 #include "thread_executor.h"
@@ -148,4 +149,32 @@ TEST_CASE("network forward is identical when run in parallel") {
   // Per-row work is independent and the pooled reduction stays serial, so results are bitwise equal.
   CHECK(flatten(a) == flatten(b));
   CHECK(ha.log_scale[0] == hb.log_scale[0]);
+}
+
+TEST_CASE("double-precision network reference agrees with the float forward pass") {
+  for (const char *name : {"network_initial.nta", "network_warm.nta"}) {
+    const std::string case_name = name;
+    CAPTURE(case_name);
+    const NetworkCase c = load_case(load_fixture(name));
+    LearnedOptimizer optimizer(default_weights());
+    std::vector<Vec3> update;
+    History next;
+    optimizer.forward(c.gradient, c.history, c.pinned, c.graph, update, next);
+    const NetworkReference reference =
+        network_forward_reference(default_weights(), c.gradient, c.history, c.pinned, c.graph);
+    REQUIRE(reference.update.size() == update.size());
+    double scale = 0.0;
+    double worst = 0.0;
+    for (size_t v = 0; v < update.size(); ++v) {
+      for (int k = 0; k < 3; ++k) {
+        scale = std::max(scale, std::fabs(reference.update[v][k]));
+        worst = std::max(worst, std::fabs(static_cast<double>(update[v][k]) - reference.update[v][k]));
+      }
+    }
+    INFO("max update error " << worst << " of " << scale);
+    CHECK(worst <= 3e-5 * scale); // float rounding through ~6 layers: ~1e-5 of the largest update
+    for (int k = 0; k < 3; ++k) {
+      CHECK(next.log_scale[k] == doctest::Approx(reference.log_scale[k]).epsilon(1e-6));
+    }
+  }
 }

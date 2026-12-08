@@ -50,3 +50,13 @@ func test_compile_errors_are_reported() -> void:
 	)
 	check(not bad["ok"], "invalid shader accepted")
 	check(String(bad["error"]).contains("undefined_call"), "error does not name the problem")
+
+
+func test_benchmark_runs() -> void:
+	var r := NedoGpuDiagnostics.benchmark(8, 3)
+	check(r["ok"], "benchmark failed: %s" % r["error"])
+	check_eq(r["vertices"], 64, "benchmark vertex count")
+	check(r["network_ms"] > 0.0 and r["gradient_ms"] > 0.0, "benchmark reported no time")
+	check_eq(r["network_stage_ms"].size(), 6, "network stages timed")
+	var bad := NedoGpuDiagnostics.benchmark(1, 3)
+	check(not bad["ok"], "benchmark accepted a 1x1 grid")

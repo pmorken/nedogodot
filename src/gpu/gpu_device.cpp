@@ -27,6 +27,7 @@ namespace {
 
 constexpr uint32_t kMinBufferBytes = 16;
 constexpr size_t kUniformSetCachePurge = 256;
+constexpr uint32_t kMaxGroupsPerDimension = 65535; // Vulkan guarantees at least this
 
 PackedByteArray to_bytes(const void *data, uint32_t bytes) {
   PackedByteArray out;
@@ -259,7 +260,12 @@ Commands::~Commands() { device_.rd()->compute_list_end(); }
 
 void Commands::dispatch(const Kernel &kernel, std::initializer_list<const Buffer *> buffers, const void *push,
                         uint32_t push_bytes, uint32_t elements) {
-  if (elements == 0) {
+  dispatch_groups(kernel, buffers, push, push_bytes, (elements + kGroupSize - 1) / kGroupSize);
+}
+
+void Commands::dispatch_groups(const Kernel &kernel, std::initializer_list<const Buffer *> buffers, const void *push,
+                               uint32_t push_bytes, uint32_t groups) {
+  if (groups == 0) {
     return;
   }
   RenderingDevice *rd = device_.rd();
@@ -269,7 +275,8 @@ void Commands::dispatch(const Kernel &kernel, std::initializer_list<const Buffer
   if (push_bytes > 0) {
     rd->compute_list_set_push_constant(list_, to_bytes(push, push_bytes), push_bytes);
   }
-  rd->compute_list_dispatch(list_, (elements + kGroupSize - 1) / kGroupSize, 1, 1);
+  const uint32_t rows = (groups + kMaxGroupsPerDimension - 1) / kMaxGroupsPerDimension;
+  rd->compute_list_dispatch(list_, (groups + rows - 1) / rows, rows, 1);
 }
 
 void Commands::barrier() { device_.rd()->compute_list_add_barrier(list_); }

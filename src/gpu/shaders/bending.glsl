@@ -21,7 +21,7 @@ layout(push_constant, std430) uniform Params {
 params;
 
 void main() {
-	uint h = gl_GlobalInvocationID.x;
+	uint h = NEDO_GLOBAL_INDEX;
 	if (h >= params.hinge_count) {
 		return;
 	}

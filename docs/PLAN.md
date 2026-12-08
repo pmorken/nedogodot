@@ -173,7 +173,13 @@ GPU matches CPU within tolerance.
    and each vertex sums its slots through a CSR index (`src/core/gradient_gather`), so there are no
    float atomics, results are deterministic, and the CPU mirror reproduces `cloth_gradient` bit for
    bit. *Done.*
-3. The network (encoder, graph mean, block, heads, global pooling).
+3. The network: `network_stats` (gradient RMS), `network_encode`, `network_block`, `network_head`,
+   `network_scale` (pooled step controller), `network_update`. Each workgroup handles a tile of 8
+   vertices with activations in shared memory; per-vertex sums keep the CPU's order. A serial
+   double-precision network (`src/core/network_reference`) is the reference. GLSL has no `erf`, so
+   GELU uses a Chebyshev fit (`src/core/gpu_math.h`, unit tested). `NedoGpuDiagnostics.benchmark`
+   times the gradient and each network stage. *Done.* 0.16 ms per iteration at 3K vertices
+   (about 40x the multithreaded CPU).
 4. Contact detection (hash grid), cloth self-contact gradient and DAT.
 5. Full step on the GPU without readback; `Texture2DRD` vertex displacement and GPU normals;
    `NedoCloth3D.backend`.
@@ -187,6 +193,10 @@ GPU matches CPU within tolerance.
   displacement` lost about 3 digits on the GPU (2e-3 error) until the result was marked `precise`.
   Any GPU expression that relies on cancellation needs `precise`; this applies to cloth friction
   in chunk 4 too.
+- *Network performance comes from data reuse, not just parallelism:* one workgroup per vertex took
+  0.30 ms per iteration at 3K vertices. Tiles of 8 vertices (each weight loaded once per tile) and
+  pooling per tile instead of over every vertex brought it to 0.16 ms. The graph block MLP is now
+  half the cost; GEMM-style register tiling can reduce it further if chunk 6 needs it.
 - *Collapsed triangles are rounding-dominated by design* (upstream's C^1 extension has a slope of
   about 1e11), so the GPU check requires only finite output there; the CPU tests cover the branch.
 
