@@ -10,12 +10,12 @@ locks the extension DLL. Use the Forward+ renderer (the project default).
 
 | # | Step | Expected | Pass? |
 |---|------|----------|-------|
-| 1 | Run the project (F5). | The launcher also lists **Gpu Diagnostics**. | |
-| 2 | Open Gpu Diagnostics. | A green "GPU OK" line names your GPU and vendor (for example "NVIDIA GeForce RTX 5070 Ti (NVIDIA)"). | |
-| 3 | Press **Run kernel checks**. | One row per kernel and variant (`predict`: inertial, adaptive, gravity) at 1K, 100K and 1M elements, all **pass**. Max errors are about 1e-7, well under the tolerance of about 1e-6. The first row of each size also includes shader compilation, so it takes longer. | |
-| 4 | Press **Run kernel checks** again. | Same results, with no errors in the Output panel. | |
-| 5 | From a terminal in the repo root, run `python tools/check.py --skip tidy`. | A small Godot window opens briefly for the `gpu` step. The summary shows every step `ok`, including `gpu`. | |
-| 6 | From the repo root, run `godot --path project --rendering-method gl_compatibility` (the OpenGL renderer, which has no RenderingDevice) and open Gpu Diagnostics. | A red "No GPU device" line explains that a RenderingDevice renderer is needed. There's no crash, and Run kernel checks is disabled. | |
+| 1 | Run the project (F5). | The launcher also lists **Gpu Diagnostics**. | ✅ |
+| 2 | Open Gpu Diagnostics. | A green "GPU OK" line names your GPU and vendor (for example "NVIDIA GeForce RTX 5070 Ti (NVIDIA)"). | ✅ |
+| 3 | Press **Run kernel checks**. | One row per kernel and variant (`predict`: inertial, adaptive, gravity) at 1K, 100K and 1M elements, all **pass**. Max errors are about 1e-7, well under the tolerance of about 1e-6. The first row of each size also includes shader compilation, so it takes longer. | ✅ |
+| 4 | Press **Run kernel checks** again. | Same results, with no errors in the Output panel. | ✅ |
+| 5 | From a terminal in the repo root, run `python tools/check.py --skip tidy`. | A small Godot window opens briefly for the `gpu` step. The summary shows every step `ok`, including `gpu`. | ✅ |
+| 6 | From the repo root, run `godot --path project --rendering-method gl_compatibility` (the OpenGL renderer, which has no RenderingDevice) and open Gpu Diagnostics. | A red "No GPU device" line explains that a RenderingDevice renderer is needed. There's no crash, and Run kernel checks is disabled. | ✅ |
 
 ## Reference numbers (dev machine: RTX 5070 Ti, debug build)
 
