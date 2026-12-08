@@ -38,9 +38,9 @@ double-precision CPU network that the GPU is checked against is slow at 1M.
 
 | # | Step | Expected | Pass? |
 |---|------|----------|-------|
-| 10 | Open Gpu Diagnostics and press **Run kernel checks**. | Each size also has `network` rows (fresh history, warm history), all **pass**. Max errors are around 1e-9 on updates of about 3e-4 (about 1e-5 relative). The 100K size takes about 10 s. | |
-| 11 | Press **Run GPU benchmark**. | One row per grid (16x16 to 316x316), each followed by a line of network stage times. At 55x55 (3025 vertices), the network takes about 0.16 ms and the gradient about 0.02 ms, and the 25-iteration estimate is green, about 4.4 ms. Compare with the Phase 0 CPU benchmark (`docs/manual-tests/phase0.md`). | |
-| 12 | Press **Run GPU benchmark** again. | Similar numbers (within about 20%), with no errors in the Output panel. | |
+| 10 | Open Gpu Diagnostics and press **Run kernel checks**. | Each size also has `network` rows (fresh history, warm history), all **pass**. Max errors are around 1e-9 on updates of about 3e-4 (about 1e-5 relative). The 100K size takes about 10 s. | ✅ |
+| 11 | Press **Run GPU benchmark**. | One row per grid (16x16 to 316x316), each followed by a line of network stage times. At 55x55 (3025 vertices), the network takes about 0.16 ms and the gradient about 0.02 ms, and the 25-iteration estimate is green, about 4.4 ms. Compare with the Phase 0 CPU benchmark (`docs/manual-tests/phase0.md`). | ✅ |
+| 12 | Press **Run GPU benchmark** again. | Similar numbers (within about 20%), with no errors in the Output panel. | ✅ |
 
 ## Reference numbers (dev machine: RTX 5070 Ti, debug build)
 
