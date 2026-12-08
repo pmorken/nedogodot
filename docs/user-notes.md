@@ -39,3 +39,16 @@ What you can adjust:
 
 The HUD in the test rigs shows the detections per step and the GPU time per tick, which makes the
 effect of these settings visible.
+
+## Reading GPU cloth positions stalls the game
+
+With the GPU backend (the default), the cloth lives in graphics memory and is drawn straight from
+there; nothing is copied back to the CPU. That is where the speed comes from.
+
+- `get_simulated_positions()` and `count_self_intersections()` break that: the game waits until the
+  GPU has finished all its queued work, then copies the positions back.
+- That is fine in tests or now and then. The rig HUDs do it every 15 frames to count intersections.
+- Avoid calling them every frame in game code, for example to attach objects to the cloth. There is
+  no delayed (asynchronous) position readback yet; step statistics and the culling box already arrive
+  that way, a frame or two late, and positions could follow the same pattern if a use needs it.
+- On the CPU backend these calls are cheap.
