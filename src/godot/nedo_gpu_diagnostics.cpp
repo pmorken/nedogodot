@@ -102,6 +102,12 @@ Dictionary NedoGpuDiagnostics::benchmark(int grid_size, int iterations, const St
     stages[String::utf8(name.c_str())] = ms;
   }
   out["network_stage_ms"] = stages;
+  out["contact_vertices"] = static_cast<int64_t>(r.contact_vertices);
+  out["contact_pairs"] = static_cast<int64_t>(r.contact_pairs);
+  out["detect_ms"] = r.detect_ms;
+  out["incidence_ms"] = r.incidence_ms;
+  out["contact_gradient_ms"] = r.contact_gradient_ms;
+  out["dat_ms"] = r.dat_ms;
   return out;
 }
 

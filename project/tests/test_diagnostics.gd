@@ -52,3 +52,12 @@ func test_gpu_diagnostics_degrade_gracefully() -> void:
 	var report := NedoGpuDiagnostics.check_kernels(16, 1)
 	check(not report["ok"], "kernel check claimed success without a device")
 	check(not String(report["error"]).is_empty(), "kernel check failed without an explanation")
+
+
+func test_gpu_dat_demo_degrades_gracefully() -> void:
+	if NedoGpuDiagnostics.get_device_info()["available"]:
+		return  # running windowed; covered by res://tests/gpu
+	var demo := NedoGpuDatDemo.new()
+	check(not demo.setup(8, 2, 0.006), "setup succeeded without a GPU")
+	check(not demo.get_last_error().is_empty(), "no explanation")
+	check(demo.step(0.001, true).is_empty(), "step ran without setup")

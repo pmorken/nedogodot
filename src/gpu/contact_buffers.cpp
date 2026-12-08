@@ -60,6 +60,16 @@ struct PairsPush {
 };
 static_assert(sizeof(PairsPush) == 32, "must match contact_pairs.glsl");
 
+struct IncidencePush {
+  uint32_t count;
+  uint32_t kind;
+  uint32_t mode;
+  uint32_t pair_base;
+  uint32_t capacity;
+  uint32_t pad[3];
+};
+static_assert(sizeof(IncidencePush) == 32, "must match contact_incidence.glsl");
+
 constexpr uint32_t kStatusScratch = 3; // status slot written by the bucket scans (never overflow)
 
 } // namespace
@@ -109,6 +119,13 @@ ContactBuffers ContactBuffers::create(Device &device, const ClothModel &model, c
   c.ee_others = uints(device, c.ee_capacity);
   c.ee_owner = uints(device, c.ee_capacity);
   c.status = uints(device, 4);
+  c.reference = Buffer(device, static_cast<uint32_t>(c.vertex_count * sizeof(Vec3)));
+  const size_t slots = 4 * (static_cast<size_t>(c.vt_capacity) + c.ee_capacity);
+  c.inc_count = uints(device, c.vertex_count);
+  c.inc_offsets = uints(device, c.vertex_count + 1);
+  c.inc_cursor = uints(device, c.vertex_count);
+  c.inc_slots = uints(device, slots);
+  c.contact_slots = Buffer(device, static_cast<uint32_t>(slots * sizeof(Vec3)));
   return c;
 }
 
@@ -140,7 +157,7 @@ ContactPairs ContactBuffers::download_pairs(bool *overflow) const {
   return pairs;
 }
 
-bool ContactBuffers::upload_pairs(const ContactPairs &pairs) {
+bool ContactBuffers::upload_pairs(const ContactPairs &pairs, const std::vector<Vec3> &positions) {
   if (pairs.vt_count() > vt_capacity || pairs.ee_count() > ee_capacity) {
     return false;
   }
@@ -169,6 +186,42 @@ bool ContactBuffers::upload_pairs(const ContactPairs &pairs) {
   }
   const uint32_t clear[4] = {0, 0, 0, 0};
   status.upload(clear, sizeof(clear));
+  reference.upload(positions.data(), static_cast<uint32_t>(positions.size() * sizeof(Vec3)));
+  return true;
+}
+
+bool build_contact_incidence(Device &device, Commands &commands, const ClothBuffers &cloth, ContactBuffers &c,
+                             godot::String &error) {
+  const Kernel *fill = device.kernel("fill_uint", error);
+  const Kernel *scan = fill != nullptr ? device.kernel("scan", error) : nullptr;
+  const Kernel *incidence = scan != nullptr ? device.kernel("contact_incidence", error) : nullptr;
+  const Kernel *sort = incidence != nullptr ? device.kernel("contact_incidence_sort", error) : nullptr;
+  if (sort == nullptr) {
+    return false;
+  }
+  const FillPush zero_count{c.vertex_count, 0, {0, 0}};
+  commands.dispatch(*fill, {&c.inc_count}, &zero_count, sizeof(zero_count), c.vertex_count);
+  commands.dispatch(*fill, {&c.inc_cursor}, &zero_count, sizeof(zero_count), c.vertex_count);
+  commands.barrier();
+  const std::initializer_list<const Buffer *> vt_buffers = {&cloth.faces, &cloth.edges,   &c.vt_offsets, &c.vt_faces,
+                                                            &c.inc_count, &c.inc_offsets, &c.inc_cursor, &c.inc_slots};
+  const std::initializer_list<const Buffer *> ee_buffers = {&cloth.faces, &cloth.edges,   &c.ee_offsets, &c.ee_others,
+                                                            &c.inc_count, &c.inc_offsets, &c.inc_cursor, &c.inc_slots};
+  IncidencePush vt{c.vertex_count, 0, 0, 0, c.vt_capacity, {0, 0, 0}};
+  IncidencePush ee{c.edge_count, 1, 0, c.vt_capacity, c.ee_capacity, {0, 0, 0}};
+  commands.dispatch(*incidence, vt_buffers, &vt, sizeof(vt), c.vertex_count);
+  commands.dispatch(*incidence, ee_buffers, &ee, sizeof(ee), c.edge_count);
+  commands.barrier();
+  const ScanPush scan_push{c.vertex_count, std::numeric_limits<uint32_t>::max(), kStatusScratch, 0};
+  commands.dispatch_groups(*scan, {&c.inc_count, &c.inc_offsets, &c.status}, &scan_push, sizeof(scan_push), 1);
+  commands.barrier();
+  vt.mode = 1;
+  ee.mode = 1;
+  commands.dispatch(*incidence, vt_buffers, &vt, sizeof(vt), c.vertex_count);
+  commands.dispatch(*incidence, ee_buffers, &ee, sizeof(ee), c.edge_count);
+  commands.barrier();
+  const FillPush sort_push{c.vertex_count, 0, {0, 0}};
+  commands.dispatch_groups(*sort, {&c.inc_offsets, &c.inc_slots}, &sort_push, sizeof(sort_push), c.vertex_count);
   return true;
 }
 
@@ -179,9 +232,12 @@ bool detect_contacts(Device &device, Commands &commands, const ClothBuffers &clo
   const Kernel *bounds = scan != nullptr ? device.kernel("contact_bounds", error) : nullptr;
   const Kernel *grid = bounds != nullptr ? device.kernel("contact_grid", error) : nullptr;
   const Kernel *pairs = grid != nullptr ? device.kernel("contact_pairs", error) : nullptr;
-  if (pairs == nullptr) {
+  const Kernel *copy = pairs != nullptr ? device.kernel("copy_uint", error) : nullptr;
+  if (copy == nullptr) {
     return false;
   }
+  const FillPush copy_push{3 * c.vertex_count, 0, {0, 0}};
+  commands.dispatch(*copy, {&x, &c.reference}, &copy_push, sizeof(copy_push), 3 * c.vertex_count);
   auto zero = [&](const Buffer &buffer, uint32_t count) {
     const FillPush push{count, 0, {0, 0}};
     commands.dispatch(*fill, {&buffer}, &push, sizeof(push), count);
@@ -246,7 +302,8 @@ bool detect_contacts(Device &device, Commands &commands, const ClothBuffers &clo
   ee.mode = 1;
   commands.dispatch(*pairs, vt_buffers, &vt, sizeof(vt), c.vertex_count);
   commands.dispatch(*pairs, ee_buffers, &ee, sizeof(ee), c.edge_count);
-  return true;
+  commands.barrier();
+  return build_contact_incidence(device, commands, cloth, c, error);
 }
 
 } // namespace nedo::gpu

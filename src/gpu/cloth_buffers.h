@@ -15,11 +15,12 @@ struct ClothBuffers {
   uint32_t vertex_count = 0;
   uint32_t face_count = 0;
   uint32_t hinge_count = 0;
-  uint32_t face_slots = 0; // first hinge slot
-  float mu = 0.0F;         // material.tri_ke
-  float bulk = 0.0F;       // tri_ka + tri_ke
-  float slope = 0.0F;      // C^1 extension slope
-  float friction = 0.0F;   // body friction coefficient
+  uint32_t face_slots = 0;    // first hinge slot
+  float mu = 0.0F;            // material.tri_ke
+  float bulk = 0.0F;          // tri_ka + tri_ke
+  float slope = 0.0F;         // C^1 extension slope
+  float friction = 0.0F;      // body friction coefficient
+  float self_friction = 0.0F; // cloth-cloth friction coefficient
 
   Buffer faces;          // int[3F]
   Buffer edges;          // int[2E]

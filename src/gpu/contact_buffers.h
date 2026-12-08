@@ -8,6 +8,7 @@
 #pragma once
 
 #include <cstdint>
+#include <vector>
 
 #include "cloth_buffers.h"
 #include "cloth_model.h"
@@ -47,6 +48,8 @@ struct ContactBuffers {
   Buffer edge_bucket_cursor;
   Buffer edge_items;
 
+  Buffer reference; // vec3[N]: positions the pairs were detected at (DAT's motion budget centre)
+
   // The pair rows (the snapshot's pairs).
   Buffer vt_count;   // uint[N]
   Buffer vt_offsets; // uint[N + 1]; vt_offsets[N] = VT pair total
@@ -58,19 +61,34 @@ struct ContactBuffers {
   Buffer ee_owner;   // int[ee_capacity]: first edge of each pair
   Buffer status;     // uint[4]: [VT overflow, EE overflow, unused, unused]
 
+  // Contact forces: pair P (VT row index, or vt_capacity + EE row index) writes its corner c to
+  // contact_slots[4P + c]; the incidence index lists each vertex's slots in pair order.
+  Buffer inc_count;     // uint[N]
+  Buffer inc_offsets;   // uint[N + 1]
+  Buffer inc_cursor;    // uint[N]
+  Buffer inc_slots;     // uint[4 * (vt_capacity + ee_capacity)]
+  Buffer contact_slots; // vec3[4 * (vt_capacity + ee_capacity)]
+
   // `filter` may be null (no topological exclusion). Capacities are pairs per vertex / per edge on
-  // average (total capacity = per_owner * owners).
+  // average (total capacity = per_owner * owners). Snapshots at the default 2 cm query radius hold
+  // about 100 pairs per vertex where cloth lies on itself; each pair of capacity costs 72 bytes.
   static ContactBuffers create(Device &device, const ClothModel &model, const ContactFilter *filter, float radius,
-                               float edge_epsilon, uint32_t pairs_per_owner = 32);
+                               float edge_epsilon, uint32_t pairs_per_owner = 64);
 
   // Reads the pair rows back (stalls); `overflow` is set when a detection overflowed.
   [[nodiscard]] ContactPairs download_pairs(bool *overflow = nullptr) const;
-  // Writes CPU pairs (sorted as detect_contacts produces them) into the rows. Returns false if they
-  // exceed the capacity.
-  bool upload_pairs(const ContactPairs &pairs);
+  // Writes a CPU snapshot (pairs sorted as detect_contacts produces them, and the positions they
+  // were detected at) into the rows. Returns false if the pairs exceed the capacity. Follow with
+  // build_contact_incidence before computing contact forces.
+  bool upload_pairs(const ContactPairs &pairs, const std::vector<Vec3> &reference);
 };
 
-// Detects the contact pairs at positions `x` (vec3[N]) into `contacts` (GPU detect_contacts).
+// Rebuilds the incidence index from the pair rows (after upload_pairs; detect_contacts does it).
+bool build_contact_incidence(Device &device, Commands &commands, const ClothBuffers &cloth, ContactBuffers &contacts,
+                             godot::String &error);
+
+// Detects the contact pairs at positions `x` (vec3[N]) into `contacts` (GPU detect_contacts), and
+// builds their incidence index.
 bool detect_contacts(Device &device, Commands &commands, const ClothBuffers &cloth, ContactBuffers &contacts,
                      const Buffer &x, godot::String &error);
 

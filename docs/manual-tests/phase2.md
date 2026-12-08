@@ -42,6 +42,23 @@ double-precision CPU network that the GPU is checked against is slow at 1M.
 | 11 | Press **Run GPU benchmark**. | One row per grid (16x16 to 316x316), each followed by a line of network stage times. At 55x55 (3025 vertices), the network takes about 0.16 ms and the gradient about 0.02 ms, and the 25-iteration estimate is green, about 4.4 ms. Compare with the Phase 0 CPU benchmark (`docs/manual-tests/phase0.md`). | ✅ |
 | 12 | Press **Run GPU benchmark** again. | Similar numbers (within about 20%), with no errors in the Output panel. | ✅ |
 
+## Chunk 4: contact detection, self-contact and DAT on the GPU
+
+New kernels: `contact_bounds`, `contact_grid`, `contact_pairs` (detection), `contact_incidence` and
+`contact_incidence_sort` (which contact forces each vertex receives), `contact_terms` (self-contact
+forces), `dat_prepare`, `dat_clip` and `dat_apply` (DAT), plus `fill_uint`, `scan` and `copy_uint`.
+New rig: **Gpu Dat Shaker**. Three stacked layers get a random jolt every frame, and GPU DAT keeps
+them apart. It is not a physics simulation; the solver moves to the GPU in chunk 5.
+
+| # | Step | Expected | Pass? |
+|---|------|----------|-------|
+| 13 | Open Gpu Diagnostics and press **Run kernel checks**. | New rows, all **pass**: `detect_contacts` (3 layers: 0 mismatches against the CPU, about 500K pairs at 3K vertices), `cloth_gradient` self-contact, `dat` vs cpu (positions within the tolerance shown) and `dat` 20 random rounds (0 intersections). | |
+| 14 | Press **Run GPU benchmark**. | Each grid up to 100x100 has a "self-contact" line. At 55x55 (3042 vertices, about 345K pairs): detect about 1.1 ms, gradient about 0.18 ms, DAT about 0.06 ms, and the "25 iters + 5 detections" estimate is green (about 15 ms). The 316x316 grid has no self-contact line (skipped: too much memory). | |
+| 15 | Open **Gpu Dat Shaker** and watch for 20 s. | The view is low at one corner of three layers (blue top, yellow middle, red bottom). They jitter and squeeze together but stay in order. "intersections 0" and "max seen 0" throughout; "truncated" is above 0 and "detections" keeps rising. | |
+| 16 | Press Up three times (jolt about 6.8 mm, larger than the 6 mm layer gap) and watch for 10 s. | Still 0 intersections: DAT truncates the steps that would cross. The layers look more crumpled. | |
+| 17 | Press D (DAT off). | Within a second the colours poke through each other and the intersection count rises above 0. This is what DAT prevents. | |
+| 18 | Press R, then D if DAT shows OFF. | A clean restart with DAT on; intersections back to 0. | |
+
 ## Reference numbers (dev machine: RTX 5070 Ti, debug build)
 
 | Kernel | 1K elements (ms) | 100K (ms) | 1M (ms) |
@@ -60,7 +77,15 @@ GPU benchmark (per solver iteration, 50 iterations per submission):
 | 316x316 | 99856 | 0.151 | 3.77 | 98 | not measured |
 
 The Phase 0 CPU column is single-threaded and from before the Phase 1 optimisations; Phase 1's
-multithreaded CPU network takes about 2.2 ms per 1K vertices. Network stages at 3025 vertices (ms): stats 0.012, encode 0.019, blocks 0.078, head 0.021,
+multithreaded CPU network takes about 2.2 ms per 1K vertices. Self-contact on two stacked layers, 6 mm apart (ms):
+
+| Vertices | Pairs | Detect (incl. index) | Index alone | Gradient with contacts | DAT |
+|----------|-------|----------------------|-------------|------------------------|-----|
+| 1058 | 113K | 0.93 | 0.13 | 0.13 | 0.057 |
+| 3042 | 345K | 1.06 | 0.19 | 0.18 | 0.059 |
+| 10082 | 1.18M | 1.73 | 0.48 | 0.58 | 0.072 |
+
+Network stages at 3025 vertices (ms): stats 0.012, encode 0.019, blocks 0.078, head 0.021,
 scale 0.018, update 0.004.
 
 Times are wall clock for one submit + wait on a local device. They include fixed submission

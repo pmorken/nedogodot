@@ -48,6 +48,7 @@ ClothBuffers ClothBuffers::upload(Device &device, const ClothModel &model) {
   out.bulk = static_cast<float>(bulk);
   out.slope = static_cast<float>(slope);
   out.friction = model.material.friction;
+  out.self_friction = model.material.self_friction();
 
   out.faces = Buffer::from_ints(device, flatten(model.faces));
   out.edges = Buffer::from_ints(device, flatten(model.edges));

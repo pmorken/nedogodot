@@ -18,6 +18,14 @@ struct BenchmarkResult {
   double gradient_ms = 0.0; // per cloth_gradient (stretching + bending + per-vertex sum)
   double network_ms = 0.0;  // per network_forward
   std::vector<std::pair<std::string, double>> network_stage_ms; // each stage timed alone
+  // Self-contact stages, on two stacked layers with about the same vertex count (skipped, with
+  // contact_vertices = 0, above 20K vertices).
+  uint32_t contact_vertices = 0;
+  size_t contact_pairs = 0;         // snapshot pairs (VT + EE)
+  double detect_ms = 0.0;           // per detection, incl. the incidence index
+  double incidence_ms = 0.0;        // the incidence index alone
+  double contact_gradient_ms = 0.0; // per cloth_gradient with self-contact
+  double dat_ms = 0.0;              // per DAT projection
   std::string error;
 };
 

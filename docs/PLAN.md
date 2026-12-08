@@ -180,7 +180,12 @@ GPU matches CPU within tolerance.
    GELU uses a Chebyshev fit (`src/core/gpu_math.h`, unit tested). `NedoGpuDiagnostics.benchmark`
    times the gradient and each network stage. *Done.* 0.16 ms per iteration at 3K vertices
    (about 40x the multithreaded CPU).
-4. Contact detection (hash grid), cloth self-contact gradient and DAT.
+4. Contact detection (hash grid by counting sort; VT / EE pair rows filled by one thread each and
+   sorted, so pairs match the CPU exactly), self-contact forces (summed per vertex through an
+   incidence index in pair order, so no float atomics), and DAT (per-vertex fraction by `atomicMin`
+   on float bits, which is exact). Topology filter as int32 CSR rows. Rig `gpu_dat_shaker.tscn`.
+   *Done.* About 1.1 ms per detection and 0.24 ms for gradient plus DAT per iteration at 3K vertices
+   with 345K snapshot pairs.
 5. Full step on the GPU without readback; `Texture2DRD` vertex displacement and GPU normals;
    `NedoCloth3D.backend`.
 6. `rigs/stress.tscn`, CPU/GPU side by side, CSV benchmark log.
@@ -197,6 +202,16 @@ GPU matches CPU within tolerance.
   0.30 ms per iteration at 3K vertices. Tiles of 8 vertices (each weight loaded once per tile) and
   pooling per tile instead of over every vertex brought it to 0.16 ms. The graph block MLP is now
   half the cost; GEMM-style register tiling can reduce it further if chunk 6 needs it.
+- *Snapshot pairs are dense:* at the 2 cm query radius, cloth lying on itself has about 100 pairs
+  per vertex (345K at 3K vertices), at about 72 bytes of GPU memory each. Row capacity defaults to
+  64 pairs per owner; overflow is detected and reported, and chunk 5 must grow the buffers and
+  re-detect when it happens.
+- *Sorting long rows serially is slow:* the per-vertex incidence lists (about 1000 entries) took
+  9 ms to insertion-sort; a bitonic sort in shared memory takes 0.19 ms.
+- *DAT stays safe without matching the CPU bit for bit:* a GPU division plane is used only when its
+  own arithmetic certifies a positive gap. GPU and CPU positions agree within a few separation
+  tolerances (4 ulps of the coordinate scale), and 20 rounds of random colliding steps produce no
+  intersections.
 - *Collapsed triangles are rounding-dominated by design* (upstream's C^1 extension has a slope of
   about 1e11), so the GPU check requires only finite output there; the CPU tests cover the branch.
 

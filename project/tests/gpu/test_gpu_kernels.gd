@@ -58,5 +58,24 @@ func test_benchmark_runs() -> void:
 	check_eq(r["vertices"], 64, "benchmark vertex count")
 	check(r["network_ms"] > 0.0 and r["gradient_ms"] > 0.0, "benchmark reported no time")
 	check_eq(r["network_stage_ms"].size(), 6, "network stages timed")
+	check(r["contact_pairs"] > 0, "self-contact benchmark found no pairs")
+	check(r["detect_ms"] > 0.0 and r["dat_ms"] > 0.0, "self-contact stages not timed")
 	var bad := NedoGpuDiagnostics.benchmark(1, 3)
 	check(not bad["ok"], "benchmark accepted a 1x1 grid")
+
+
+func test_dat_demo_keeps_layers_apart() -> void:
+	var demo := NedoGpuDatDemo.new()
+	check(demo.setup(16, 3, 0.006), "setup failed: %s" % demo.get_last_error())
+	var refreshes := 0
+	for i in 30:
+		var r := demo.step(0.004, true)
+		check_eq(r["intersections"], 0, "step %d with DAT" % i)
+		refreshes += 1 if r["refreshed"] else 0
+	check(refreshes >= 1, "GPU detection never ran")
+	# Without DAT the same jolts tangle the layers: shows the intersection count can catch it.
+	demo.reset()
+	var crossed := false
+	for i in 30:
+		crossed = crossed or demo.step(0.004, false)["intersections"] > 0
+	check(crossed, "layers never crossed without DAT (test has no power)")

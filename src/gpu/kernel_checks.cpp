@@ -12,6 +12,8 @@
 #include "colliders.h"
 #include "contact_buffers.h"
 #include "contact_detection.h"
+#include "dat.h"
+#include "dat_buffers.h"
 #include "geometry.h"
 #include "kernels.h"
 #include "mesh_builders.h"
@@ -545,6 +547,241 @@ CheckResult check_detection(Device &device, uint32_t vertex_count, std::mt19937 
   return result;
 }
 
+// Cloth self-contact gradient on the GPU vs the double-precision reference: three layers 2.5 mm
+// apart (+-1 mm jitter), so many snapshot pairs are inside the 2 mm contact radius, with positions
+// drifted from `current` so friction acts. The CPU's pairs are uploaded (this checks the forces and
+// the incidence index, not detection).
+CheckResult check_contact_gradient(Device &device, uint32_t vertex_count, std::mt19937 &rng) {
+  CheckResult result;
+  result.kernel = "cloth_gradient";
+  result.variant = "self-contact";
+  const int side = std::max(
+      3, static_cast<int>(std::ceil(std::sqrt(static_cast<double>(std::max<uint32_t>(vertex_count, 27)) / 3.0))));
+  ClothModel model;
+  const float size = 0.016F * static_cast<float>(side - 1);
+  const Status status = make_layered_cloth(side, size, 3, 0.0025F, 0.001F, rng(), ClothMaterial{}, model);
+  if (!status.ok()) {
+    result.error = status.message();
+    return result;
+  }
+  const size_t n = model.vertex_count();
+  const ContactFilter filter = ContactFilter::build(model.faces, model.edges, n, 1);
+  DetectionInput in;
+  in.positions = &model.rest;
+  in.faces = &model.faces;
+  in.edges = &model.edges;
+  in.filter = &filter;
+  in.radius = 0.02F;
+  ContactPairs pairs;
+  detect_contacts(in, pairs);
+
+  std::uniform_real_distribution<float> drift(-2e-4F, 2e-4F);
+  const std::vector<Vec3> &x = model.rest;
+  std::vector<Vec3> current = x;
+  std::vector<Vec3> inertial = x;
+  for (size_t v = 0; v < n; ++v) {
+    current[v] += Vec3{drift(rng), drift(rng), drift(rng)};
+    inertial[v] += Vec3{drift(rng), drift(rng), drift(rng)};
+  }
+  const PhysicsParams params;
+  std::vector<Vec3> cpu;
+  cloth_gradient(model, params, x, inertial, current, nullptr, cpu, &pairs);
+  std::vector<Vec3d> reference;
+  cloth_gradient(model, params, widen(x), widen(inertial), widen(current), nullptr, reference, &pairs);
+
+  const ClothBuffers cloth = ClothBuffers::upload(device, model);
+  ContactBuffers contacts = ContactBuffers::create(device, model, &filter, in.radius, in.edge_epsilon, 64);
+  if (!contacts.upload_pairs(pairs, x)) {
+    result.error = "pairs exceed the GPU capacity";
+    return result;
+  }
+  const Buffer b_x = Buffer::from_vec3(device, x);
+  const Buffer b_inertial = Buffer::from_vec3(device, inertial);
+  const Buffer b_current = Buffer::from_vec3(device, current);
+  const Buffer b_gradient(device, static_cast<uint32_t>(n * sizeof(Vec3)));
+  GradientInputs inputs{&b_x, &b_inertial, &b_current, {}};
+  inputs.contacts = &contacts;
+  result.gpu_ms = timed(device, result, [&](Commands &commands, godot::String &error) {
+    if (!build_contact_incidence(device, commands, cloth, contacts, error)) {
+      return false;
+    }
+    commands.barrier();
+    return cloth_gradient(device, commands, cloth, params, inputs, b_gradient, error);
+  });
+  if (!result.error.empty()) {
+    return result;
+  }
+  result.max_error = max_abs_difference(b_gradient.download_vec3(n), reference);
+  for (const Vec3d &g : reference) {
+    result.max_reference = std::max({result.max_reference, std::fabs(g.x), std::fabs(g.y), std::fabs(g.z)});
+  }
+  const double cpu_error = max_abs_difference(cpu, reference);
+  result.tolerance = std::max(kFloatErrorFactor * cpu_error, kRoundingTolerance * std::max(1.0, result.max_reference));
+  result.passed = result.max_error <= result.tolerance;
+  return result;
+}
+
+// Stacked layers (6 mm apart, +-2.5 mm jitter) for DAT checks, with the 1-ring filter and the
+// snapshot pairs at the default query radius.
+struct DatScene {
+  ClothModel model;
+  ContactFilter filter;
+  DetectionInput input;
+  ContactPairs pairs;
+};
+
+Status make_dat_scene(uint32_t vertex_count, std::mt19937 &rng, DatScene &scene) {
+  const int side = std::max(
+      3, static_cast<int>(std::ceil(std::sqrt(static_cast<double>(std::max<uint32_t>(vertex_count, 27)) / 3.0))));
+  const float size = 0.016F * static_cast<float>(side - 1);
+  const Status status = make_layered_cloth(side, size, 3, 0.006F, 0.0025F, rng(), ClothMaterial{}, scene.model);
+  if (!status.ok()) {
+    return status;
+  }
+  scene.filter = ContactFilter::build(scene.model.faces, scene.model.edges, scene.model.vertex_count(), 1);
+  scene.input.positions = &scene.model.rest;
+  scene.input.faces = &scene.model.faces;
+  scene.input.edges = &scene.model.edges;
+  scene.input.filter = &scene.filter;
+  scene.input.radius = DatParams{}.query_radius;
+  detect_contacts(scene.input, scene.pairs);
+  return {};
+}
+
+// Random steps of up to `reach` in any direction: many would cross a neighbouring layer.
+std::vector<Vec3> random_proposal(const std::vector<Vec3> &x, float reach, std::mt19937 &rng) {
+  std::uniform_real_distribution<float> unit(-1.0F, 1.0F);
+  std::vector<Vec3> out = x;
+  for (Vec3 &p : out) {
+    p += reach * Vec3{unit(rng), unit(rng), unit(rng)};
+  }
+  return out;
+}
+
+// GPU DAT vs Dat::project on the same snapshot and proposal: positions within rounding (max_error,
+// metres), the same refresh decision, and no intersections in the GPU result.
+CheckResult check_dat(Device &device, uint32_t vertex_count, std::mt19937 &rng) {
+  CheckResult result;
+  result.kernel = "dat";
+  result.variant = "vs cpu";
+  DatScene scene;
+  const Status status = make_dat_scene(vertex_count, rng, scene);
+  if (!status.ok()) {
+    result.error = status.message();
+    return result;
+  }
+  const ClothModel &model = scene.model;
+  const size_t n = model.vertex_count();
+  const std::vector<Vec3> &current = model.rest;
+  const std::vector<Vec3> proposed = random_proposal(current, 0.006F, rng);
+  const DatParams params;
+  Dat dat_cpu(params);
+  ContactSnapshot snapshot{current, scene.pairs};
+  std::vector<Vec3> cpu_out;
+  const DatResult cpu_result = dat_cpu.project(model, snapshot, proposed, current, cpu_out);
+
+  const ClothBuffers cloth = ClothBuffers::upload(device, model);
+  ContactBuffers contacts = ContactBuffers::create(device, model, &scene.filter, params.query_radius, 1e-5F, 64);
+  if (!contacts.upload_pairs(scene.pairs, current)) {
+    result.error = "pairs exceed the GPU capacity";
+    return result;
+  }
+  DatBuffers dat = DatBuffers::create(device, model);
+  const Buffer b_current = Buffer::from_vec3(device, current);
+  const Buffer b_proposed = Buffer::from_vec3(device, proposed);
+  const Buffer b_out(device, static_cast<uint32_t>(n * sizeof(Vec3)));
+  result.gpu_ms = timed(device, result, [&](Commands &commands, godot::String &error) {
+    return dat_project(device, commands, cloth, contacts, dat, params, b_proposed, b_current, b_out, error);
+  });
+  if (!result.error.empty()) {
+    return result;
+  }
+  const std::vector<Vec3> gpu_out = b_out.download_vec3(n);
+  const DatResult gpu_result = dat.read_result();
+  result.max_error = max_abs_difference(gpu_out, widen(cpu_out));
+  result.max_reference = static_cast<double>(cpu_result.truncated_vertices);
+  // Division planes sit within a few separation tolerances (4 ulps of the coordinate scale) of the
+  // CPU's, and a vertex near its plane moves by about that much. Safety is checked separately below.
+  float scale = 1.0F;
+  for (const Vec3 &p : current) {
+    scale = std::max(scale, max_abs(p));
+  }
+  result.tolerance = 20.0 * static_cast<double>(separation_eps(scale));
+  const size_t intersections = count_intersections(gpu_out, model.faces, model.edges);
+  if (intersections != 0) {
+    result.error = std::to_string(intersections) + " intersections after GPU DAT";
+  } else if (gpu_result.needs_refresh != cpu_result.needs_refresh) {
+    result.error = "refresh decision differs from the CPU";
+  } else if (cpu_result.truncated_vertices == 0) {
+    result.error = "test proposal was not truncated (no coverage)";
+  }
+  result.passed = result.error.empty() && result.max_error <= result.tolerance;
+  return result;
+}
+
+// The DAT invariant on the GPU: 20 rounds of random colliding steps, each projected by GPU DAT and
+// re-detected on the GPU whenever DAT asks for a refresh. The cloth must stay intersection-free
+// throughout (counted on the CPU after every round). max_error = intersections seen.
+CheckResult check_dat_rounds(Device &device, uint32_t vertex_count, std::mt19937 &rng) {
+  CheckResult result;
+  result.kernel = "dat";
+  result.variant = "20 random rounds";
+  DatScene scene;
+  const Status status = make_dat_scene(std::min<uint32_t>(vertex_count, 20000), rng, scene);
+  if (!status.ok()) {
+    result.error = status.message();
+    return result;
+  }
+  const ClothModel &model = scene.model;
+  const size_t n = model.vertex_count();
+  const DatParams params;
+  const ClothBuffers cloth = ClothBuffers::upload(device, model);
+  ContactBuffers contacts = ContactBuffers::create(device, model, &scene.filter, params.query_radius, 1e-5F, 64);
+  DatBuffers dat = DatBuffers::create(device, model);
+  Buffer current = Buffer::from_vec3(device, model.rest);
+  Buffer next(device, static_cast<uint32_t>(n * sizeof(Vec3)));
+  Buffer proposed(device, static_cast<uint32_t>(n * sizeof(Vec3)));
+  std::vector<Vec3> positions = model.rest;
+  size_t refreshes = 0;
+  bool refresh = true;
+  const auto start = std::chrono::steady_clock::now();
+  for (int round = 0; round < 20 && result.error.empty(); ++round) {
+    const std::vector<Vec3> step = random_proposal(positions, 0.004F, rng);
+    proposed.upload(step.data(), static_cast<uint32_t>(n * sizeof(Vec3)));
+    godot::String error;
+    bool ok = true;
+    {
+      Commands commands(device);
+      if (refresh) {
+        ok = detect_contacts(device, commands, cloth, contacts, current, error);
+        commands.barrier();
+        ++refreshes;
+      }
+      ok = ok && dat_project(device, commands, cloth, contacts, dat, params, proposed, current, next, error);
+    }
+    device.wait();
+    if (!ok) {
+      result.error = error.utf8().get_data();
+      break;
+    }
+    bool overflow = false;
+    (void)contacts.download_pairs(&overflow);
+    if (overflow) {
+      result.error = "pair capacity overflow";
+      break;
+    }
+    refresh = dat.read_result().needs_refresh;
+    positions = next.download_vec3(n);
+    result.max_error += static_cast<double>(count_intersections(positions, model.faces, model.edges));
+    std::swap(current, next);
+  }
+  result.gpu_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+  result.max_reference = static_cast<double>(refreshes);
+  result.tolerance = 0.0;
+  result.passed = result.error.empty() && result.max_error == 0.0;
+  return result;
+}
+
 } // namespace
 
 std::vector<CheckResult> run_kernel_checks(Device &device, uint32_t vertex_count, uint32_t seed,
@@ -560,6 +797,9 @@ std::vector<CheckResult> run_kernel_checks(Device &device, uint32_t vertex_count
   results.push_back(check_cloth_gradient(device, vertex_count, true, 0.6F, rng));
   results.push_back(check_degenerate_gradient(device, rng));
   results.push_back(check_detection(device, vertex_count, rng));
+  results.push_back(check_contact_gradient(device, vertex_count, rng));
+  results.push_back(check_dat(device, vertex_count, rng));
+  results.push_back(check_dat_rounds(device, vertex_count, rng));
   if (weights != nullptr) {
     results.push_back(check_network(device, *weights, vertex_count, false, rng));
     results.push_back(check_network(device, *weights, vertex_count, true, rng));

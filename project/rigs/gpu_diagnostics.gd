@@ -9,6 +9,7 @@ const BENCH_GRIDS := [16, 32, 55, 100, 316]
 const BENCH_ITERATIONS := 50
 ## Real-time budget assumed by the plan: 5 iterations x 5 substeps per 60 Hz frame.
 const ITERATIONS_PER_FRAME := 25
+const SUBSTEPS_PER_FRAME := 5
 const FRAME_MS := 1000.0 / 60.0
 
 
@@ -78,13 +79,8 @@ static func _sci(value: float) -> String:
 
 func _run_benchmark() -> void:
 	%BenchButton.disabled = true
-	_line(
-		(
-			"\n[b]GPU benchmark[/b] (%d iterations per submission; network excludes self-contact and DAT)"
-			% BENCH_ITERATIONS
-		)
-	)
-	_line("[code]grid      verts   gradient ms   network ms   est. ms/frame (25 iters)[/code]")
+	_line("\n[b]GPU benchmark[/b] (%d iterations per submission)" % BENCH_ITERATIONS)
+	_line("[code]grid      verts   gradient ms   network ms   25 iters, no self-contact[/code]")
 	for size in BENCH_GRIDS:
 		await get_tree().process_frame  # let the log redraw between runs
 		var r := NedoGpuDiagnostics.benchmark(size, BENCH_ITERATIONS)
@@ -92,11 +88,17 @@ func _run_benchmark() -> void:
 			_line("[color=red]benchmark failed[/color]: %s" % r["error"])
 			break
 		var per_frame: float = ITERATIONS_PER_FRAME * (r["gradient_ms"] + r["network_ms"])
-		var color := "green" if per_frame < FRAME_MS else "orange"
 		_line(
 			(
-				"[code]%3dx%-3d  %6d   %11.3f   %10.3f   [color=%s]%10.2f[/color][/code]"
-				% [size, size, r["vertices"], r["gradient_ms"], r["network_ms"], color, per_frame]
+				"[code]%3dx%-3d  %6d   %11.3f   %10.3f   %s[/code]"
+				% [
+					size,
+					size,
+					r["vertices"],
+					r["gradient_ms"],
+					r["network_ms"],
+					_budget(per_frame),
+				]
 			)
 		)
 		var stages: Dictionary = r["network_stage_ms"]
@@ -104,5 +106,32 @@ func _run_benchmark() -> void:
 		for stage in stages:
 			parts.append("%s %.3f" % [stage, stages[stage]])
 		_line("[code]          network stages (ms): %s[/code]" % ", ".join(parts))
+		if r["contact_vertices"] > 0:
+			# Full iteration with self-contact, plus one detection per substep (a pessimistic rate).
+			var with_contacts: float = (
+				ITERATIONS_PER_FRAME * (r["contact_gradient_ms"] + r["network_ms"] + r["dat_ms"])
+				+ SUBSTEPS_PER_FRAME * r["detect_ms"]
+			)
+			_line(
+				(
+					(
+						"[code]          self-contact (2 layers, %d verts, %d pairs): detect %.2f ms "
+						+ "(index %.2f), gradient %.3f ms, DAT %.3f ms -> 25 iters + 5 detections %s[/code]"
+					)
+					% [
+						r["contact_vertices"],
+						r["contact_pairs"],
+						r["detect_ms"],
+						r["incidence_ms"],
+						r["contact_gradient_ms"],
+						r["dat_ms"],
+						_budget(with_contacts),
+					]
+				)
+			)
 	_line("Frame budget at 60 fps: %.1f ms" % FRAME_MS)
 	%BenchButton.disabled = false
+
+
+func _budget(ms: float) -> String:
+	return "[color=%s]%.2f ms[/color]" % ["green" if ms < FRAME_MS else "orange", ms]

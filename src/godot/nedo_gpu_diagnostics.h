@@ -28,7 +28,8 @@ public:
 
   // GPU time per solver iteration on a grid_size x grid_size cloth: `iterations` repetitions in one
   // submission after a warm-up. {ok, error, vertices, gradient_ms, network_ms,
-  // network_stage_ms: {stage name: ms}}
+  // network_stage_ms: {stage name: ms}, and on two stacked layers of about the same size:
+  // contact_vertices, contact_pairs, detect_ms, contact_gradient_ms, dat_ms}
   static Dictionary benchmark(int grid_size, int iterations, const String &weights_path);
 
   // Compiles GLSL compute source on a local device. {ok: bool, error: String}

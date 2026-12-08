@@ -39,9 +39,23 @@ struct GradientPush {
   float friction_epsilon;
   float body_radius;
   float body_stiffness;
-  uint32_t pad;
+  uint32_t has_contacts;
 };
 static_assert(sizeof(GradientPush) % 16 == 0, "push constants must be padded to 16 bytes");
+
+struct ContactTermsPush {
+  uint32_t count;
+  uint32_t kind;
+  uint32_t pair_base;
+  uint32_t capacity;
+  float radius;
+  float stiffness;
+  float friction;
+  float friction_epsilon;
+  float edge_epsilon;
+  uint32_t pad[3];
+};
+static_assert(sizeof(ContactTermsPush) == 48, "must match contact_terms.glsl");
 
 const Buffer *or_placeholder(Device &device, const Buffer *buffer) {
   return buffer != nullptr ? buffer : &device.placeholder();
@@ -82,8 +96,35 @@ bool cloth_gradient(Device &device, Commands &commands, const ClothBuffers &clot
   const Kernel *stretching = device.kernel("stretching", error);
   const Kernel *bending = stretching != nullptr ? device.kernel("bending", error) : nullptr;
   const Kernel *gather = bending != nullptr ? device.kernel("cloth_gradient", error) : nullptr;
-  if (gather == nullptr) {
+  const Kernel *terms = gather != nullptr ? device.kernel("contact_terms", error) : nullptr;
+  if (terms == nullptr) {
     return false;
+  }
+  const ContactBuffers *contacts = params.cloth_contact_stiffness != 0.0F ? inputs.contacts : nullptr;
+  if (contacts != nullptr) {
+    const ContactTermsPush vt{contacts->vertex_count,
+                              0,
+                              0,
+                              contacts->vt_capacity,
+                              params.cloth_contact_radius,
+                              params.cloth_contact_stiffness,
+                              cloth.self_friction,
+                              params.friction_eps * params.dt,
+                              params.edge_epsilon,
+                              {0, 0, 0}};
+    ContactTermsPush ee = vt;
+    ee.count = contacts->edge_count;
+    ee.kind = 1;
+    ee.pair_base = contacts->vt_capacity;
+    ee.capacity = contacts->ee_capacity;
+    commands.dispatch(*terms,
+                      {inputs.x, inputs.current, &cloth.faces, &cloth.edges, &contacts->vt_offsets, &contacts->vt_faces,
+                       &contacts->contact_slots},
+                      &vt, sizeof(vt), vt.count);
+    commands.dispatch(*terms,
+                      {inputs.x, inputs.current, &cloth.faces, &cloth.edges, &contacts->ee_offsets,
+                       &contacts->ee_others, &contacts->contact_slots},
+                      &ee, sizeof(ee), ee.count);
   }
   const StretchingPush stretch_push{cloth.face_count, cloth.mu, cloth.bulk, cloth.slope};
   commands.dispatch(*stretching, {inputs.x, &cloth.faces, &cloth.dm_inverse, &cloth.face_area, &cloth.element_slots},
@@ -103,12 +144,14 @@ bool cloth_gradient(Device &device, Commands &commands, const ClothBuffers &clot
                           params.friction_eps * params.dt,
                           params.body_contact_radius,
                           params.body_contact_stiffness,
-                          0};
+                          contacts != nullptr ? 1U : 0U};
   commands.dispatch(*gather,
                     {inputs.x, inputs.inertial, inputs.current, &cloth.vertex_mass, &cloth.gather_offsets,
                      &cloth.gather_slots, &cloth.element_slots, or_placeholder(device, inputs.body.points),
                      or_placeholder(device, inputs.body.displacement), or_placeholder(device, inputs.body.normals),
-                     &gradient},
+                     &gradient, contacts != nullptr ? &contacts->inc_offsets : &device.placeholder(),
+                     contacts != nullptr ? &contacts->inc_slots : &device.placeholder(),
+                     contacts != nullptr ? &contacts->contact_slots : &device.placeholder()},
                     &push, sizeof(push), cloth.vertex_count);
   return true;
 }
