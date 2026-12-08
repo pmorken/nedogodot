@@ -52,12 +52,12 @@ them apart. It is not a physics simulation; the solver moves to the GPU in chunk
 
 | # | Step | Expected | Pass? |
 |---|------|----------|-------|
-| 13 | Open Gpu Diagnostics and press **Run kernel checks**. | New rows, all **pass**: `detect_contacts` (3 layers: 0 mismatches against the CPU, about 500K pairs at 3K vertices), `cloth_gradient` self-contact, `dat` vs cpu (positions within the tolerance shown) and `dat` 20 random rounds (0 intersections). | |
-| 14 | Press **Run GPU benchmark**. | Each grid up to 100x100 has a "self-contact" line. At 55x55 (3042 vertices, about 345K pairs): detect about 1.1 ms, gradient about 0.18 ms, DAT about 0.06 ms, and the "25 iters + 5 detections" estimate is green (about 15 ms). The 316x316 grid has no self-contact line (skipped: too much memory). | |
-| 15 | Open **Gpu Dat Shaker** and watch for 20 s. | The view is low at one corner of three layers (blue top, yellow middle, red bottom). They jitter and squeeze together but stay in order. "intersections 0" and "max seen 0" throughout; "truncated" is above 0 and "detections" keeps rising. | |
-| 16 | Press Up three times (jolt about 6.8 mm, larger than the 6 mm layer gap) and watch for 10 s. | Still 0 intersections: DAT truncates the steps that would cross. The layers look more crumpled. | |
-| 17 | Press D (DAT off). | Within a second the colours poke through each other and the intersection count rises above 0. This is what DAT prevents. | |
-| 18 | Press R, then D if DAT shows OFF. | A clean restart with DAT on; intersections back to 0. | |
+| 13 | Open Gpu Diagnostics and press **Run kernel checks**. | New rows, all **pass**: `detect_contacts` (3 layers: 0 mismatches against the CPU, about 500K pairs at 3K vertices), `cloth_gradient` self-contact, `dat` vs cpu (positions within the tolerance shown) and `dat` 20 random rounds (0 intersections). | ✅ |
+| 14 | Press **Run GPU benchmark**. | Each grid up to 100x100 has a "self-contact" line. At 55x55 (3042 vertices, about 345K pairs): detect about 1.1 ms, gradient about 0.18 ms, DAT about 0.06 ms, and the "25 iters + 5 detections" estimate is green (about 15 ms). The 316x316 grid has no self-contact line (skipped: too much memory). | ✅ |
+| 15 | Open **Gpu Dat Shaker** and watch for 20 s. | The view is low at one corner of three layers (blue top, yellow middle, red bottom). They jitter and squeeze together but stay in order. "intersections 0" and "max seen 0" throughout; "truncated" is above 0 and "detections" keeps rising. | ✅ |
+| 16 | Press Up three times (jolt about 6.8 mm, larger than the 6 mm layer gap) and watch for 10 s. | Still 0 intersections: DAT truncates the steps that would cross. The layers look more crumpled. | ✅ |
+| 17 | Press D (DAT off). | Within a second the colours poke through each other and the intersection count rises above 0. This is what DAT prevents. | ✅ |
+| 18 | Press R, then D if DAT shows OFF. | A clean restart with DAT on; intersections back to 0. | ✅ |
 
 ## Reference numbers (dev machine: RTX 5070 Ti, debug build)
 
