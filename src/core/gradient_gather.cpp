@@ -8,7 +8,8 @@ GradientGather build_gradient_gather(const ClothModel &model) {
   const size_t n = model.vertex_count();
   GradientGather out;
   out.face_slots = 3 * model.faces.size();
-  out.slot_count = out.face_slots + 4 * model.hinges.size();
+  out.tet_slots = out.face_slots + 4 * model.hinges.size();
+  out.slot_count = out.tet_slots + 4 * model.tets.size();
   std::vector<int32_t> count(n, 0);
   for (const auto &face : model.faces) {
     for (const int32_t v : face) {
@@ -17,6 +18,11 @@ GradientGather build_gradient_gather(const ClothModel &model) {
   }
   for (const auto &hinge : model.hinges) {
     for (const int32_t v : hinge) {
+      ++count[static_cast<size_t>(v)];
+    }
+  }
+  for (const auto &tet : model.tets) {
+    for (const int32_t v : tet) {
       ++count[static_cast<size_t>(v)];
     }
   }
@@ -39,16 +45,25 @@ GradientGather build_gradient_gather(const ClothModel &model) {
       out.slots[static_cast<size_t>(cursor[v]++)] = static_cast<int32_t>(out.face_slots + 4 * h + c);
     }
   }
+  for (size_t t = 0; t < model.tets.size(); ++t) {
+    for (size_t c = 0; c < 4; ++c) {
+      const auto v = static_cast<size_t>(model.tets[t][c]);
+      out.slots[static_cast<size_t>(cursor[v]++)] = static_cast<int32_t>(out.tet_slots + 4 * t + c);
+    }
+  }
   return out;
 }
 
 void element_gradients(const ClothModel &model, const std::vector<Vec3> &x, std::vector<Vec3> &slots) {
   const size_t face_slots = 3 * model.faces.size();
-  slots.assign(face_slots + 4 * model.hinges.size(), Vec3{});
+  const size_t tet_slots = face_slots + 4 * model.hinges.size();
+  slots.assign(tet_slots + 4 * model.tets.size(), Vec3{});
+  // Volumetric models have no cloth stretching: their face slots stay zero.
+  const size_t stretch_faces = model.is_volumetric() ? 0 : model.faces.size();
   double bulk = 0.0;
   double slope = 0.0;
   elements::stretching_coefficients(model.material, bulk, slope);
-  for (size_t f = 0; f < model.faces.size(); ++f) {
+  for (size_t f = 0; f < stretch_faces; ++f) {
     const auto &face = model.faces[f];
     const Vec3 &xi = x[static_cast<size_t>(face[0])];
     const elements::Stretching<float> s = elements::stretching(
@@ -65,6 +80,16 @@ void element_gradients(const ClothModel &model, const std::vector<Vec3> &x, std:
         x[static_cast<size_t>(hinge[3])], model.bending_weight[h], false, true);
     for (size_t c = 0; c < 4; ++c) {
       slots[face_slots + 4 * h + c] = b.g[c];
+    }
+  }
+  for (size_t t = 0; t < model.tets.size(); ++t) {
+    const auto &tet = model.tets[t];
+    const elements::TetElasticity<float> e = elements::tet_elasticity(
+        x[static_cast<size_t>(tet[0])], x[static_cast<size_t>(tet[1])], x[static_cast<size_t>(tet[2])],
+        x[static_cast<size_t>(tet[3])], model.tet_dm_inverse[t], model.tet_weight[t], model.tet_mu, model.tet_lambda,
+        false, true);
+    for (size_t c = 0; c < 4; ++c) {
+      slots[tet_slots + 4 * t + c] = e.g[c];
     }
   }
 }

@@ -64,7 +64,7 @@ GpuStepStats GpuStepStats::from_words(const uint32_t *words) {
 GpuClothSolver::GpuClothSolver(std::shared_ptr<Device> device, const ClothModel &model, const PhysicsParams &physics,
                                const SolverConfig &config)
     : device_(std::move(device)), model_(model), physics_(physics), config_(config),
-      filter_(ContactFilter::build(model.faces, model.edges, model.vertex_count(), config.filter_rings)),
+      filter_(build_contact_filter(model, config, physics)), query_vertices_(contact_query_vertices(model)),
       n_(static_cast<uint32_t>(model.vertex_count())) {
   for (size_t v = 0; v < model_.pinned.size(); ++v) {
     if (model_.pinned[v] != 0) {
@@ -94,7 +94,7 @@ std::unique_ptr<GpuClothSolver> GpuClothSolver::create(std::shared_ptr<Device> d
   s->cloth_ = std::make_unique<ClothBuffers>(ClothBuffers::upload(d, model));
   s->dat_ = std::make_unique<DatBuffers>(DatBuffers::create(d, model));
 
-  const MeshGraph graph = MeshGraph::from_edges(model.edges, model.vertex_count());
+  const MeshGraph graph = MeshGraph::from_edges(model.network_edges(), model.vertex_count());
   s->row_ptr_ = Buffer::from_ints(d, graph.row_ptr);
   s->neighbors_ = Buffer::from_ints(d, graph.neighbors);
   s->pinned_ = Buffer::from_ints(d, std::vector<int32_t>(model.pinned.begin(), model.pinned.end()));
@@ -121,8 +121,9 @@ std::unique_ptr<GpuClothSolver> GpuClothSolver::create(std::shared_ptr<Device> d
 
 bool GpuClothSolver::allocate_contacts(godot::String &error) {
   contacts_.reset();
-  contacts_ = std::make_unique<ContactBuffers>(ContactBuffers::create(
-      *device_, model_, &filter_, config_.dat.query_radius, physics_.edge_epsilon, pairs_per_owner_));
+  contacts_ = std::make_unique<ContactBuffers>(
+      ContactBuffers::create(*device_, model_, &filter_, config_.dat.query_radius, physics_.edge_epsilon,
+                             pairs_per_owner_, model_.is_volumetric() ? &query_vertices_ : nullptr));
   return build_gates(error);
 }
 

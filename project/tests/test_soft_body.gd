@@ -1,5 +1,6 @@
 extends NedoTestCase
-## Integration tests for NedoSoftBody3D and NedoTetMesh (CPU backend; the GPU path is chunk 5).
+## Integration tests for NedoSoftBody3D and NedoTetMesh (headless: the CPU backend; the GPU backend
+## runs in tests/gpu).
 
 const ASSETS := "res://rigs/assets/tet/"
 
@@ -105,13 +106,14 @@ func test_material_presets_and_live_changes() -> void:
 	check_eq(ball.get_simulated_positions(), before, "a material change keeps the simulation")
 
 
-func test_gpu_backend_falls_back_to_cpu_for_now() -> void:
+func test_gpu_backend_falls_back_to_cpu_headless() -> void:
 	var ball := _make_ball(0.1, 2, 0.5)
-	check_eq(ball.backend, NedoDeformable3D.BACKEND_CPU, "soft bodies default to the CPU backend")
-	ball.backend = NedoDeformable3D.BACKEND_GPU
+	check_eq(ball.backend, NedoDeformable3D.BACKEND_GPU, "soft bodies default to the GPU backend")
 	add_to_tree(ball)
 	check(ball.simulate_steps(1), ball.get_last_error())
-	check_eq(ball.get_active_backend(), NedoDeformable3D.BACKEND_CPU, "GPU falls back to the CPU")
+	check_eq(
+		ball.get_active_backend(), NedoDeformable3D.BACKEND_CPU, "no RenderingDevice: the CPU runs"
+	)
 
 
 func test_tet_mesh_files_load() -> void:
@@ -179,13 +181,6 @@ func test_tet_mesh_generators() -> void:
 	check(ball.get_surface_faces().size() == 12 * 16 * 3, "ball surface faces")
 
 
-func _render_vertices(body: NedoSoftBody3D) -> PackedVector3Array:
-	var out := PackedVector3Array()
-	for s in body.mesh.get_surface_count():
-		out.append_array(body.mesh.surface_get_arrays(s)[Mesh.ARRAY_VERTEX])
-	return out
-
-
 func test_mesh_shape_embeds_the_mesh_and_draws_it() -> void:
 	var sphere := SphereMesh.new()
 	sphere.radius = 0.1
@@ -199,13 +194,13 @@ func test_mesh_shape_embeds_the_mesh_and_draws_it() -> void:
 	check(body.simulate_steps(1), body.get_last_error())
 	check(body.get_tet_count() > 0, "voxelised into tets")
 	var source: PackedVector3Array = sphere.get_mesh_arrays()[Mesh.ARRAY_VERTEX]
-	var drawn := _render_vertices(body)
+	var drawn := body.get_rendered_positions()  # world space; the body is at the origin
 	check_eq(drawn.size(), source.size(), "draws the source mesh's vertices")
 	var worst := 0.0
 	for i in mini(drawn.size(), source.size()):
 		worst = maxf(worst, drawn[i].distance_to(source[i]))
 	check(worst < 1e-3, "at rest the drawn mesh is the source mesh (off by %f)" % worst)
-	var normals: PackedVector3Array = body.mesh.surface_get_arrays(0)[Mesh.ARRAY_NORMAL]
+	var normals := body.get_rendered_normals()
 	var source_normals: PackedVector3Array = sphere.get_mesh_arrays()[Mesh.ARRAY_NORMAL]
 	check(normals[3].dot(source_normals[3]) > 0.999, "rest normals kept")
 	# The fitted tets are within a fraction of a cell of the surface: few vertices extrapolate.
@@ -229,8 +224,8 @@ func test_mesh_shape_rests_on_the_floor() -> void:
 		check(body.simulate_steps(60), body.get_last_error())
 	body.simulate_steps(0)
 	var lowest := INF
-	for p in _render_vertices(body):
-		lowest = minf(lowest, (body.global_transform * p).y)
+	for p in body.get_rendered_positions():
+		lowest = minf(lowest, p.y)
 	check(
 		lowest > -0.008 and lowest < 0.01, "the drawn torus rests on the floor: lowest %f" % lowest
 	)

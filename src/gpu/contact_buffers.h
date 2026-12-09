@@ -32,12 +32,14 @@ struct ContactBuffers {
   float radius = 0.02F;
   float edge_epsilon = 1e-5F;
   bool use_filter = false;
+  bool use_query = false; // VT rows only for query_mask vertices
 
   // Topological exclusions (ContactFilter::Rows).
   Buffer filter_vt_offsets;
   Buffer filter_vt_faces;
   Buffer filter_ee_offsets;
   Buffer filter_ee_others;
+  Buffer query_mask; // uint[N]: 1 for vertices queried against faces (use_query)
 
   // Per detection.
   Buffer extents;     // uint[2]: float bits of the largest face / edge extent
@@ -81,8 +83,10 @@ struct ContactBuffers {
   // `filter` may be null (no topological exclusion). Capacities are pairs per vertex / per edge on
   // average (total capacity = per_owner * owners). Snapshots at the default 2 cm query radius hold
   // about 100 pairs per vertex where cloth lies on itself; each pair of capacity costs 72 bytes.
+  // `query_vertices` (DetectionInput::query_vertices) may be null: every vertex is queried.
   static ContactBuffers create(Device &device, const ClothModel &model, const ContactFilter *filter, float radius,
-                               float edge_epsilon, uint32_t pairs_per_owner = 64);
+                               float edge_epsilon, uint32_t pairs_per_owner = 64,
+                               const std::vector<int32_t> *query_vertices = nullptr);
 
   // Reads the pair rows back (stalls); `overflow` is set when a detection overflowed.
   [[nodiscard]] ContactPairs download_pairs(bool *overflow = nullptr) const;

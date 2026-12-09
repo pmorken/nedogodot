@@ -138,6 +138,8 @@ public:
   [[nodiscard]] const godot::RID &rid() const { return rid_; }
   [[nodiscard]] uint32_t width() const { return width_; }
   [[nodiscard]] uint32_t height() const { return height_; }
+  // The first `count` texels' xyz, row by row (stalls).
+  [[nodiscard]] std::vector<Vec3> download_xyz(size_t count) const;
 
 private:
   void release();

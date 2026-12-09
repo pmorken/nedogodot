@@ -359,7 +359,18 @@ include; the rigs use generated meshes with the same configurations instead.
    normals and hard edges; every surface keeps its material. Rigs `soft_recover.tscn` and
    `soft_jelly.tscn`. *Done.*
 5. GPU port: tet gradient kernel, tet graph, surface-only detection and rest exclusion, skinned
-   rendering; tet variants in the solver checks.
+   rendering; tet variants in the solver checks. `GpuClothSolver` runs volumetric models with the
+   cloth step unchanged: `tet_elasticity.glsl` writes 4 slots per tet after the hinge slots of the
+   gradient gather (a volumetric model's face slots stay zero; the CPU mirror stays bit-exact), the
+   network graph uses the tet edges, `contact_pairs` skips VT rows of vertices off the surface (a
+   query mask), and rest exclusions come from the shared `build_contact_filter`. Rendering: the
+   boundary surface through `render_output` with the normal sign of its winding, an embedded mesh
+   through `tet_deformation` + `skin_output` (CPU mirror `vertex_deformation` / `skin_points`);
+   each surface's material reads its range of the textures from `nedo_vertex_offset`.
+   `NedoSoftBody3D` defaults to the GPU; `get_rendered_positions` / `get_rendered_normals` on every
+   body. Kernel checks `cloth_gradient/tets` and `detect_contacts/tet surfaces`, solver checks with
+   two soft balls in one body (two compared variants and a free run), `tests/gpu/test_soft_body_gpu.gd`
+   (every soft body test on the GPU plus GPU-vs-CPU drawing). *Done.*
 6. Performance and exit: stress rig for soft bodies, CPU / GPU side by side, benchmarks.
 
 **Findings so far**
@@ -406,6 +417,21 @@ include; the rigs use generated meshes with the same configurations instead.
 - *Random jitter breaks fitted cages:* jittering every vertex by 40% of a cell can make the thin
   tets of a fitted cage cross at the start, which no solver undoes; the rig twists and warps with
   a one-to-one map instead.
+- *Small soft bodies cost the same on the GPU whatever their size:* a 112-729 vertex body takes
+  7.3-8.0 ms of GPU time per tick (5 substeps x 15 iterations, about 0.1 ms per iteration of
+  dispatches and barriers) and 2.2 ms of CPU to record it, against 27-47 ms per tick on the CPU.
+  Several bodies add up (four in Soft Recover: about 30 ms of GPU time); batching bodies is for
+  chunk 6.
+- *A readback every frame stalls the GPU path:* the rig HUD counted inverted tets every frame,
+  which reads the positions back; besides the stall, Godot then reported no GPU timestamps. Counts
+  now follow the intersection count's 15-frame interval.
+- *Each surface restarts VERTEX_ID:* an embedded mesh with several surfaces is drawn from one
+  texture range, so each surface's material carries its first render vertex (`nedo_vertex_offset`,
+  a copy of a custom ShaderMaterial per surface); a `material_override` is applied the same way
+  per surface while the GPU draws (and restored on the CPU).
+- *Free-running GPU and CPU drift apart by rounding:* a squashed ball springing back differs by
+  about 20 um after 5 steps (15 network iterations per step amplify rounding), as much as the CPU
+  moves when its start moves by an ulp; the tests compare against that sensitivity.
 
 ## Phase 4: Colliders and interaction
 

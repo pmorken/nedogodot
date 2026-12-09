@@ -2,7 +2,8 @@
 // Contact pair rows (GPU port of detect_contacts in src/core/contact_detection.cpp), one workgroup
 // per row owner: the threads split the owner's candidates (the primitives in the buckets of the 27
 // cells around it), collect the hits in shared memory and sort them there (bitonic).
-//   kind 0 (VT): owner = vertex v, items = faces f with v not in f, dist(v, f) < radius, not filtered
+//   kind 0 (VT): owner = vertex v, items = faces f with v not in f, dist(v, f) < radius, not filtered;
+//                with a query mask (volumetric bodies), vertices off the surface have empty rows
 //   kind 1 (EE): owner = edge e,  items = edges e2 > e sharing no vertex, dist < radius, not filtered
 //   mode 0: row_count[owner] = number of items; rows of up to SCRATCH_WIDTH items are also stored,
 //           sorted, in scratch[owner * SCRATCH_WIDTH ..]
@@ -37,6 +38,10 @@ layout(set = 0, binding = 12, std430) restrict buffer RowItems { int row_items[]
 layout(set = 0, binding = 13, std430) restrict writeonly buffer RowOwner { int row_owner[]; };
 layout(set = 0, binding = 14, std430) restrict readonly buffer SlotBounds { float slot_bounds[]; };
 layout(set = 0, binding = 15, std430) restrict buffer Scratch { int scratch[]; };
+layout(set = 0, binding = 16, std430) restrict readonly buffer QueryMask { uint query_mask[]; };
+
+#define NEDO_PAIRS_FILTER 1u // flags: the filter rows apply
+#define NEDO_PAIRS_QUERY 2u  // flags: VT rows only for vertices with query_mask[v] != 0
 
 layout(push_constant, std430) uniform Params {
 	uint count; // row owners: vertices (VT) or edges (EE)
@@ -46,13 +51,13 @@ layout(push_constant, std430) uniform Params {
 	float radius;
 	float edge_epsilon;
 	uint capacity;
-	uint use_filter;
+	uint flags;
 }
 params;
 
 // Binary search for `item` in the owner's sorted filter row.
 bool filtered(uint owner, int item) {
-	if (params.use_filter == 0u) {
+	if ((params.flags & NEDO_PAIRS_FILTER) == 0u) {
 		return false;
 	}
 	int lo = filter_offsets[owner];
@@ -166,6 +171,12 @@ void main() {
 		return; // uniform across the workgroup
 	}
 	uint tid = gl_LocalInvocationID.x;
+	if (params.kind == 0u && (params.flags & NEDO_PAIRS_QUERY) != 0u && query_mask[owner] == 0u) {
+		if (params.mode == 0u && tid == 0u) {
+			row_count[owner] = 0u; // mode 1 then copies the empty row
+		}
+		return; // uniform across the workgroup
+	}
 	if (params.mode == 1u) {
 		uint stored = row_count[owner];
 		if (stored <= SCRATCH_WIDTH) {

@@ -3,7 +3,8 @@
 // render vertex (render vertex r is texel (r % width, r / width)):
 //   positions image: world position of the simulated vertex the render vertex is welded to;
 //   normals image:   area-weighted vertex normal, the sum of cross(a - c, a - b) over the vertex's
-//                    faces in ascending face order (as NedoCloth3D's CPU path), normalised.
+//                    faces in ascending face order (as NedoCloth3D's CPU path), normalised; negated
+//                    with `flip` (faces wound counter-clockwise seen from outside: tet boundaries).
 // Also folds every position into `bounds` (uint[6]: order-preserving keys, min xyz then the
 // complement of max xyz, so both use atomicMin; initialise to 0xFFFFFFFF).
 
@@ -24,7 +25,7 @@ layout(push_constant, std430) uniform Params {
 	uint render_count;
 	uint width;
 	uint face_slots;
-	uint pad0;
+	uint flip;
 }
 params;
 
@@ -52,6 +53,9 @@ void main() {
 		vec3 b = LOAD3(x, uint(faces[3u * f + 1u]));
 		vec3 c = LOAD3(x, uint(faces[3u * f + 2u]));
 		n += cross(a - c, a - b);
+	}
+	if (params.flip != 0u) {
+		n = -n;
 	}
 	float len = length(n);
 	n = len > 0.0 ? n / len : vec3(0.0, 1.0, 0.0);

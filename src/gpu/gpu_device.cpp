@@ -277,10 +277,22 @@ Texture::Texture(Device &device, uint32_t width, uint32_t height)
   format->set_width(width_);
   format->set_height(height_);
   format->set_usage_bits(RenderingDevice::TEXTURE_USAGE_SAMPLING_BIT | RenderingDevice::TEXTURE_USAGE_STORAGE_BIT |
-                         RenderingDevice::TEXTURE_USAGE_CAN_UPDATE_BIT);
+                         RenderingDevice::TEXTURE_USAGE_CAN_UPDATE_BIT |
+                         RenderingDevice::TEXTURE_USAGE_CAN_COPY_FROM_BIT);
   godot::Ref<godot::RDTextureView> view;
   view.instantiate();
   rid_ = device.rd()->texture_create(format, view);
+}
+
+std::vector<Vec3> Texture::download_xyz(size_t count) const {
+  const PackedByteArray data = device_->rd()->texture_get_data(rid_, 0);
+  const size_t texels = std::min(count, static_cast<size_t>(data.size()) / (4 * sizeof(float)));
+  std::vector<Vec3> out(texels);
+  const auto *floats = reinterpret_cast<const float *>(data.ptr());
+  for (size_t i = 0; i < texels; ++i) {
+    out[i] = Vec3{floats[4 * i], floats[4 * i + 1], floats[4 * i + 2]};
+  }
+  return out;
 }
 
 Texture::Texture(Texture &&other) noexcept

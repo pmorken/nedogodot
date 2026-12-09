@@ -27,6 +27,14 @@ struct StretchingPush {
   float slope;
 };
 
+struct TetPush {
+  uint32_t tet_count;
+  uint32_t tet_slots;
+  float mu;
+  float lambda;
+};
+static_assert(sizeof(TetPush) == 16, "must match tet_elasticity.glsl");
+
 struct GradientPush {
   uint32_t vertex_count;
   uint32_t body_shapes;
@@ -98,7 +106,8 @@ bool cloth_gradient(Device &device, Commands &commands, const ClothBuffers &clot
   const Kernel *gather = bending != nullptr ? device.kernel("cloth_gradient", error) : nullptr;
   const Kernel *terms = gather != nullptr ? device.kernel("contact_terms", error) : nullptr;
   const Kernel *contact_gather = terms != nullptr ? device.kernel("contact_gather", error) : nullptr;
-  if (contact_gather == nullptr) {
+  const Kernel *tet = contact_gather != nullptr ? device.kernel("tet_elasticity", error) : nullptr;
+  if (tet == nullptr) {
     return false;
   }
   const ContactBuffers *contacts = params.cloth_contact_stiffness != 0.0F ? inputs.contacts : nullptr;
@@ -128,12 +137,15 @@ bool cloth_gradient(Device &device, Commands &commands, const ClothBuffers &clot
                        &contacts->ee_others, &contacts->contact_slots, &contacts->ee_owner},
                       &ee, sizeof(ee), contacts->ee_capacity);
   }
-  const StretchingPush stretch_push{cloth.face_count, cloth.mu, cloth.bulk, cloth.slope};
+  const StretchingPush stretch_push{cloth.stretch_count, cloth.mu, cloth.bulk, cloth.slope};
   commands.dispatch(*stretching, {inputs.x, &cloth.faces, &cloth.dm_inverse, &cloth.face_area, &cloth.element_slots},
-                    &stretch_push, sizeof(stretch_push), cloth.face_count);
+                    &stretch_push, sizeof(stretch_push), cloth.stretch_count);
   const CountPush bend_push{cloth.hinge_count, cloth.face_slots, {0, 0}};
   commands.dispatch(*bending, {inputs.x, &cloth.hinges, &cloth.bending_weight, &cloth.element_slots}, &bend_push,
                     sizeof(bend_push), cloth.hinge_count);
+  const TetPush tet_push{cloth.tet_count, cloth.tet_slots, cloth.tet_mu, cloth.tet_lambda};
+  commands.dispatch(*tet, {inputs.x, &cloth.tets, &cloth.tet_dm_inverse, &cloth.tet_weight, &cloth.element_slots},
+                    &tet_push, sizeof(tet_push), cloth.tet_count);
   commands.barrier();
   if (contacts != nullptr) {
     const CountPush gather_push{contacts->vertex_count, 0, {0, 0}};

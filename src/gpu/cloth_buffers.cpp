@@ -40,7 +40,12 @@ ClothBuffers ClothBuffers::upload(Device &device, const ClothModel &model) {
   out.vertex_count = static_cast<uint32_t>(model.vertex_count());
   out.face_count = static_cast<uint32_t>(model.faces.size());
   out.hinge_count = static_cast<uint32_t>(model.hinges.size());
+  out.stretch_count = model.is_volumetric() ? 0 : out.face_count;
   out.face_slots = static_cast<uint32_t>(gather.face_slots);
+  out.tet_count = static_cast<uint32_t>(model.tets.size());
+  out.tet_slots = static_cast<uint32_t>(gather.tet_slots);
+  out.tet_mu = model.tet_mu;
+  out.tet_lambda = model.tet_lambda;
   double bulk = 0.0;
   double slope = 0.0;
   elements::stretching_coefficients(model.material, bulk, slope);
@@ -59,7 +64,11 @@ ClothBuffers ClothBuffers::upload(Device &device, const ClothModel &model) {
   out.vertex_mass = Buffer::from_floats(device, model.vertex_mass);
   out.gather_offsets = Buffer::from_ints(device, gather.offsets);
   out.gather_slots = Buffer::from_ints(device, gather.slots);
+  // Zero-initialised: a volumetric model's face slots are never written and add nothing.
   out.element_slots = Buffer(device, static_cast<uint32_t>(gather.slot_count * sizeof(Vec3)));
+  out.tets = Buffer::from_ints(device, flatten(model.tets));
+  out.tet_dm_inverse = Buffer::from_floats(device, flatten(model.tet_dm_inverse));
+  out.tet_weight = Buffer::from_floats(device, model.tet_weight);
   return out;
 }
 

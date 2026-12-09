@@ -44,13 +44,14 @@ What you can adjust:
 The HUD in the test rigs shows the detections per step and the GPU time per tick, which makes the
 effect of these settings visible.
 
-## Reading GPU cloth positions stalls the game
+## Reading GPU positions stalls the game
 
-With the GPU backend (the default), the cloth lives in graphics memory and is drawn straight from
-there; nothing is copied back to the CPU. That is where the speed comes from.
+With the GPU backend (the default), a cloth or soft body lives in graphics memory and is drawn
+straight from there; nothing is copied back to the CPU. That is where the speed comes from.
 
-- `get_simulated_positions()` and `count_self_intersections()` break that: the game waits until the
-  GPU has finished all its queued work, then copies the positions back.
+- `get_simulated_positions()`, `count_self_intersections()`, `count_inverted_tets()` and
+  `get_rendered_positions()` / `get_rendered_normals()` break that: the game waits until the GPU
+  has finished all its queued work, then copies the data back.
 - That is fine in tests or now and then. The rig HUDs do it every 15 frames to count intersections.
 - Avoid calling them every frame in game code, for example to attach objects to the cloth. There is
   no delayed (asynchronous) position readback yet; step statistics and the culling box already arrive
@@ -69,8 +70,10 @@ freely hanging cloth a little faster, 2026-12-05 handles cloth landing on collid
 
 - **Any closed mesh (shape Mesh):** set `source_mesh` to a Mesh (imported model, PrimitiveMesh...).
   It is voxelised into tets (`resolution` cells along its longest side) and drawn embedded in them:
-  every vertex follows its tet, normals and tangents turn with the deformation, and each surface
-  keeps its material (unless `surface_material` is set). The mesh must be closed (UV seams are
+  every vertex follows its tet, normals turn with the deformation (tangents too on the CPU
+  backend; the GPU's built-in material has no normal maps), and each surface keeps its material
+  (unless `surface_material` is set). Custom ShaderMaterials work as for cloth (include
+  `nedo_cloth.gdshaderinc`; with several surfaces each gets a copy with its own vertex offset). The mesh must be closed (UV seams are
   fine) and made of triangles. `fit_surface` (on) pulls the tets' boundary onto the surface, so
   the body touches the floor where the mesh does; `show_tets` draws the tets instead (handy to
   choose `resolution`). Details thinner than a cell are carried by the cell around them. Pins
@@ -91,9 +94,11 @@ freely hanging cloth a little faster, 2026-12-05 handles cloth landing on collid
   for a material with vertex colours as albedo.
 - **Contact:** the floor and other colliders push with `collider_stiffness` per vertex (10000 by
   default for soft bodies); heavy or coarse bodies press further in, so raise it if they sink.
-- **Cost:** soft bodies run on the CPU until the GPU port (Phase 3 chunk 5): a 343-vertex ball
-  takes about 8 ms per step, 40 ms per frame at 5 substeps. Keep `resolution` low, or raise
-  `time_step` (1/120 s halves the substeps; fine without self-contact).
+- **Cost:** on the GPU (the default) a small body (100-700 vertices) takes about 7.5 ms of GPU
+  time per physics tick at 5 substeps x 15 iterations, nearly independent of its size, plus about
+  2 ms of CPU; several bodies add up. On the CPU (or without a RenderingDevice) the same bodies
+  take 27-47 ms per tick. To save time, raise `time_step` (1/120 s halves the substeps; fine
+  without self-contact) or lower `iterations`.
 - **Bodies do not collide with each other yet** (each is its own simulation); they collide with
   colliders and with themselves.
 - **Resetting the shape from script:** `set_simulated_positions()` moves every simulated vertex

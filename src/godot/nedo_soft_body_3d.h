@@ -1,7 +1,6 @@
 // NedoSoftBody3D: a volumetric soft body (tetrahedra, Stable Neo-Hookean elasticity) simulated by
-// the NeDO learned optimizer. Backends, pins and colliders work as for NedoCloth3D
-// (NedoDeformable3D); the GPU backend for soft bodies arrives in Phase 3 chunk 5, so `backend`
-// defaults to CPU and GPU falls back to the CPU for now.
+// the NeDO learned optimizer. Backends (GPU by default), pins and colliders work as for
+// NedoCloth3D (NedoDeformable3D).
 //
 // The body is a generated box or ball, any NedoTetMesh (imported from TetGen, Gmsh or JSON), or
 // a closed Mesh: voxelised into tets (`resolution` cells along its longest side) that the mesh is
@@ -96,7 +95,6 @@ protected:
   [[nodiscard]] String source_error() const override;
   [[nodiscard]] Ref<Material> source_material() const override;
   [[nodiscard]] PackedVector3Array source_vertices() const override;
-  [[nodiscard]] bool supports_gpu() const override { return false; }
   void update_editor_preview() override;
 
 private:

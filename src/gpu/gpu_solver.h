@@ -1,5 +1,6 @@
 // The cloth time step on the GPU: the counterpart of nedo::ClothSolver (src/core/cloth_solver.h),
-// with all state in buffers on one Device.
+// with all state in buffers on one Device. Volumetric models (soft bodies) run the same step with
+// the tet gradient, the tet-graph network, surface-only contact queries and rest exclusions.
 //
 // step() records a whole substep (predict, start-of-step projection, K iterations of gradient ->
 // network -> proposal -> DAT, finish) without reading anything back. DAT's requests for a fresh
@@ -118,6 +119,7 @@ private:
   PhysicsParams physics_;
   SolverConfig config_;
   ContactFilter filter_;
+  std::vector<int32_t> query_vertices_; // volumetric models: surface vertices (contact queries)
   std::vector<int32_t> pin_indices_;
   uint32_t n_ = 0;
   uint32_t pairs_per_owner_ = kDefaultPairsPerOwner;

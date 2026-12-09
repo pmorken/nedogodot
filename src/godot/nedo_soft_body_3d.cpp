@@ -97,7 +97,6 @@ NedoSoftBody3D::NedoSoftBody3D() {
   // Collider contact is a per-vertex penalty: upstream's 1000 suits cloth, but a 4 kg ball resting
   // on a few vertices sinks 3-5 mm into the floor with it; 10000 keeps it within 0.5 mm.
   physics_.body_contact_stiffness = 1.0e4F;
-  set_backend(BACKEND_CPU); // the GPU path for soft bodies is Phase 3 chunk 5
   PresetValues v{};
   preset_values(preset_, v);
   material_.young_modulus = v.young_modulus;

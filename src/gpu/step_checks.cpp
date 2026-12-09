@@ -12,6 +12,8 @@
 #include "contact_detection.h"
 #include "gpu_solver.h"
 #include "mesh_builders.h"
+#include "tet_meshes.h"
+#include "tet_model.h"
 
 namespace nedo::gpu {
 
@@ -46,7 +48,65 @@ struct Scene {
   ClothModel model;
   std::vector<Collider> colliders;
   std::vector<Vec3> pin_targets;
+  PhysicsParams physics;
 };
+
+// Two soft balls in one body (Stable Neo-Hookean tets, about `vertex_count` vertices in all): the
+// lower resting on a floor plane, the upper 3 mm above it, inside the 5 mm query radius, so it
+// falls onto the lower and the steps include surface self-contact, DAT and snapshot refreshes.
+// NedoSoftBody3D's collider stiffness. The lower ball's two bottom-most vertices are pinned when
+// `pins` is set.
+bool make_soft_scene(uint32_t vertex_count, bool pins, Scene &scene, std::string &error) {
+  const uint32_t capped = std::min<uint32_t>(vertex_count, 3000) / 2;
+  const int resolution = std::clamp(static_cast<int>(std::cbrt(static_cast<double>(capped))), 4, 10);
+  const float radius = 0.04F;
+  TetMesh ball;
+  Status status = make_tet_ball(radius, resolution, ball);
+  std::vector<Vec3> rest = ball.vertices;
+  std::vector<std::array<int32_t, 4>> tets = ball.tets;
+  const auto offset = static_cast<int32_t>(rest.size());
+  for (const Vec3 &p : ball.vertices) {
+    rest.push_back(p + Vec3{0.01F, 2.0F * radius + 0.003F, 0.0F});
+  }
+  for (auto t : ball.tets) {
+    for (int32_t &v : t) {
+      v += offset;
+    }
+    tets.push_back(t);
+  }
+  std::vector<uint8_t> pinned;
+  if (status.ok() && pins) {
+    pinned.assign(rest.size(), 0);
+    std::vector<size_t> order(static_cast<size_t>(offset));
+    for (size_t v = 0; v < order.size(); ++v) {
+      order[v] = v;
+    }
+    std::partial_sort(order.begin(), order.begin() + 2, order.end(),
+                      [&](size_t a, size_t b) { return rest[a].y < rest[b].y; });
+    pinned[order[0]] = 1;
+    pinned[order[1]] = 1;
+  }
+  if (status.ok()) {
+    TetMaterial material;
+    material.young_modulus = 5.0e4F;
+    status = build_tet_model(rest, tets, pinned, material, scene.model);
+  }
+  if (!status.ok()) {
+    error = status.message();
+    return false;
+  }
+  for (size_t v = 0; v < scene.model.pinned.size(); ++v) {
+    if (scene.model.pinned[v] != 0) {
+      scene.pin_targets.push_back(scene.model.rest[v]);
+    }
+  }
+  Collider floor;
+  floor.shape = ColliderShape::Plane;
+  floor.plane_d = -radius - 0.001F;
+  scene.colliders = {floor};
+  scene.physics.body_contact_stiffness = 1.0e4F; // as NedoSoftBody3D
+  return true;
+}
 
 bool make_scene(uint32_t vertex_count, uint32_t seed, bool pins, Scene &scene, std::string &error) {
   const uint32_t capped = std::min(vertex_count, kMaxStepVertices);
@@ -102,15 +162,40 @@ struct Variant {
   Initialization initialization;
   bool self_collision;
   bool pins;
+  bool soft = false; // a soft ball on the floor instead of the falling sheet
 };
 
 SolverConfig config_for(const Variant &variant) {
   SolverConfig config;
   config.iterations = 8;
-  config.filter_rings = 1; // as NedoCloth3D
+  config.filter_rings = 1; // as NedoCloth3D and NedoSoftBody3D
   config.initialization = variant.initialization;
   config.self_collision = variant.self_collision;
+  if (variant.soft) { // as NedoSoftBody3D (upstream's squishy ball)
+    config.iterations = 15;
+    config.dat.query_radius = 0.005F;
+    config.filter_rings = 2;
+    config.rest_exclusion_radius = 0.0025F;
+  }
   return config;
+}
+
+bool make_variant_scene(const Variant &variant, uint32_t vertex_count, uint32_t seed, Scene &scene,
+                        std::string &error) {
+  return variant.soft ? make_soft_scene(vertex_count, variant.pins, scene, error)
+                      : make_scene(vertex_count, seed, variant.pins, scene, error);
+}
+
+size_t inverted_tets(const ClothModel &model, const std::vector<Vec3> &x) {
+  size_t count = 0;
+  for (const auto &t : model.tets) {
+    const Vec3 &a = x[static_cast<size_t>(t[0])];
+    const Vec3 e1 = x[static_cast<size_t>(t[1])] - a;
+    const Vec3 e2 = x[static_cast<size_t>(t[2])] - a;
+    const Vec3 e3 = x[static_cast<size_t>(t[3])] - a;
+    count += dot(e1, cross(e2, e3)) < 0.0F ? 1 : 0;
+  }
+  return count;
 }
 
 CheckResult compare_steps(const std::shared_ptr<Device> &device, const Variant &variant, uint32_t vertex_count,
@@ -118,10 +203,10 @@ CheckResult compare_steps(const std::shared_ptr<Device> &device, const Variant &
   CheckResult result;
   result.kernel = "solver step";
   Scene scene;
-  if (!make_scene(vertex_count, seed, variant.pins, scene, result.error)) {
+  if (!make_variant_scene(variant, vertex_count, seed, scene, result.error)) {
     return result;
   }
-  const PhysicsParams physics;
+  const PhysicsParams physics = scene.physics;
   const SolverConfig config = config_for(variant);
   ClothSolver cpu(scene.model, weights, physics, config);
   ClothSolver cpu_perturbed(scene.model, weights, physics, config);
@@ -191,16 +276,16 @@ CheckResult compare_steps(const std::shared_ptr<Device> &device, const Variant &
 }
 
 CheckResult free_run(const std::shared_ptr<Device> &device, uint32_t vertex_count, uint32_t seed,
-                     const NetworkWeights &weights) {
+                     const NetworkWeights &weights, bool soft) {
   CheckResult result;
   result.kernel = "solver step";
+  const Variant variant{"free run", Initialization::Adaptive, true, false, soft};
   Scene scene;
-  if (!make_scene(vertex_count, seed, false, scene, result.error)) {
+  if (!make_variant_scene(variant, vertex_count, seed, scene, result.error)) {
     return result;
   }
-  const Variant variant{"free run", Initialization::Adaptive, true, false};
   godot::String error;
-  const auto gpu = GpuClothSolver::create(device, scene.model, weights, PhysicsParams{}, config_for(variant), error);
+  const auto gpu = GpuClothSolver::create(device, scene.model, weights, scene.physics, config_for(variant), error);
   if (!gpu) {
     result.error = error.utf8().get_data();
     return result;
@@ -224,20 +309,27 @@ CheckResult free_run(const std::shared_ptr<Device> &device, uint32_t vertex_coun
     return result;
   }
   const size_t intersections = count_intersections(x, scene.model.faces, scene.model.edges);
+  const size_t inverted = inverted_tets(scene.model, x);
   double drop = 0.0;
   for (size_t v = 0; v < x.size(); ++v) {
     drop = std::max(drop, static_cast<double>(scene.model.rest[v].y - x[v].y));
   }
-  result.variant = std::to_string(kFreeSteps) + " GPU steps from rest, " + std::to_string(x.size()) +
-                   " vertices: intersections (max_error) must be 0; dropped " +
-                   std::to_string(static_cast<int>(1000.0 * drop)) + " mm, " + std::to_string(detections) +
-                   " detections";
-  result.max_error = static_cast<double>(intersections);
+  // The soft balls must not sink through the floor (collider radius 2 mm).
+  double lowest = std::numeric_limits<double>::infinity();
+  for (const Vec3 &p : x) {
+    lowest = std::min(lowest, static_cast<double>(p.y));
+  }
+  const bool sank = soft && lowest < static_cast<double>(scene.colliders[0].plane_d) - 0.005;
+  result.variant = std::string(soft ? "soft balls: " : "") + std::to_string(kFreeSteps) + " GPU steps from rest, " +
+                   std::to_string(x.size()) + " vertices: intersections" + (soft ? ", inverted tets" : "") +
+                   " (max_error) must be 0; dropped " + std::to_string(static_cast<int>(1000.0 * drop)) + " mm, " +
+                   std::to_string(detections) + " detections" + (sank ? "; SANK THROUGH THE FLOOR" : "");
+  result.max_error = static_cast<double>(intersections + inverted) + (sank ? 1.0 : 0.0);
   result.max_reference = drop;
   result.tolerance = 0.0;
   result.gpu_ms = 1000.0 * seconds / kFreeSteps;
   // The sheet must actually have moved (fallen onto the sphere), or the check proves nothing.
-  result.passed = intersections == 0 && drop > 0.005;
+  result.passed = result.max_error == 0.0 && drop > (soft ? 0.0025 : 0.005); // it really moved
   return result;
 }
 
@@ -306,6 +398,8 @@ CheckResult run_step_check(const std::shared_ptr<Device> &device, uint32_t index
       {"adaptive, self-contact", Initialization::Adaptive, true, false},
       {"inertial, self-contact, pins", Initialization::Inertial, true, true},
       {"gravity, no self-contact", Initialization::Gravity, false, false},
+      {"soft balls, adaptive, self-contact", Initialization::Adaptive, true, false, true},
+      {"soft balls, inertial, self-contact, pins", Initialization::Inertial, true, true, true},
   };
   switch (index) {
   case 0:
@@ -313,9 +407,14 @@ CheckResult run_step_check(const std::shared_ptr<Device> &device, uint32_t index
   case 2:
     return compare_steps(device, variants[index], vertex_count, seed, weights);
   case 3:
-    return free_run(device, vertex_count, seed, weights);
+    return free_run(device, vertex_count, seed, weights, false);
   case 4:
     return capacity_growth(device, vertex_count, seed, weights);
+  case 5:
+  case 6:
+    return compare_steps(device, variants[index - 2], vertex_count, seed, weights);
+  case 7:
+    return free_run(device, vertex_count, seed, weights, true);
   default: {
     CheckResult result;
     result.kernel = "solver step";

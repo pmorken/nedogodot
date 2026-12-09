@@ -1,5 +1,6 @@
 #include "gpu_cloth_backend.h"
 
+#include <algorithm>
 #include <cstring>
 
 #include <godot_cpp/classes/base_material3d.hpp>
@@ -21,15 +22,17 @@ struct GpuClothBackend::Mailbox {
 
 namespace {
 
-// The cloth's vertex shader: positions and normals come from the textures written by
-// render_output (world space, hence world_vertex_coords). The fragment part mirrors the common
-// BaseMaterial3D settings. %CULL% is replaced by the cull mode.
+// The body's vertex shader: positions and normals come from the textures written by
+// render_output (world space, hence world_vertex_coords); a surface's vertices start at render
+// vertex nedo_vertex_offset. The fragment part mirrors the common BaseMaterial3D settings. %CULL%
+// is replaced by the cull mode.
 constexpr const char *kShaderCode = R"(shader_type spatial;
 render_mode world_vertex_coords, %CULL%;
 
 uniform sampler2D nedo_positions : filter_nearest, repeat_disable;
 uniform sampler2D nedo_normals : filter_nearest, repeat_disable;
 uniform int nedo_texture_width = 1024;
+uniform int nedo_vertex_offset = 0;
 
 uniform vec4 albedo : source_color = vec4(1.0);
 uniform sampler2D albedo_texture : source_color, filter_linear_mipmap, repeat_enable, hint_default_white;
@@ -40,7 +43,8 @@ uniform vec3 uv1_scale = vec3(1.0);
 uniform vec3 uv1_offset = vec3(0.0);
 
 void vertex() {
-	ivec2 texel = ivec2(VERTEX_ID % nedo_texture_width, VERTEX_ID / nedo_texture_width);
+	int index = VERTEX_ID + nedo_vertex_offset;
+	ivec2 texel = ivec2(index % nedo_texture_width, index / nedo_texture_width);
 	VERTEX = texelFetch(nedo_positions, texel, 0).xyz;
 	NORMAL = texelFetch(nedo_normals, texel, 0).xyz;
 	UV = UV * uv1_scale.xy + uv1_offset.xy;
@@ -118,8 +122,8 @@ void request(nedo::gpu::Device &device, const nedo::gpu::Buffer &buffer,
 std::unique_ptr<GpuClothBackend> GpuClothBackend::create(const nedo::ClothModel &model,
                                                          const nedo::NetworkWeights &weights,
                                                          const nedo::PhysicsParams &physics,
-                                                         const nedo::SolverConfig &config,
-                                                         const std::vector<int32_t> &render_to_sim, String &error) {
+                                                         const nedo::SolverConfig &config, const RenderSource &render,
+                                                         String &error) {
   RenderingServer *rs = RenderingServer::get_singleton();
   if (rs == nullptr || rs->get_rendering_device() == nullptr) {
     error = "no RenderingDevice (the GPU backend needs the Forward+ or Mobile renderer, and a window)";
@@ -139,7 +143,15 @@ std::unique_ptr<GpuClothBackend> GpuClothBackend::create(const nedo::ClothModel 
   if (!b->solver_) {
     return nullptr;
   }
-  b->target_ = std::make_unique<nedo::gpu::RenderTarget>(nedo::gpu::RenderTarget::create(*b->device_, render_to_sim));
+  if (render.embedding != nullptr) {
+    static const std::vector<nedo::Vec3> kNoNormals;
+    b->target_ = std::make_unique<nedo::gpu::RenderTarget>(nedo::gpu::RenderTarget::create_skinned(
+        *b->device_, model, *render.embedding, render.rest_normals != nullptr ? *render.rest_normals : kNoNormals));
+  } else {
+    static const std::vector<int32_t> kNoVertices;
+    b->target_ = std::make_unique<nedo::gpu::RenderTarget>(nedo::gpu::RenderTarget::create(
+        *b->device_, render.render_to_sim != nullptr ? *render.render_to_sim : kNoVertices, render.faces_clockwise));
+  }
   b->stats_box_ = std::make_shared<Mailbox>();
   b->stats_box_->words.assign(nedo::gpu::GpuClothSolver::kStatsWords, 0);
   b->bounds_box_ = std::make_shared<Mailbox>();
@@ -156,8 +168,8 @@ std::unique_ptr<GpuClothBackend> GpuClothBackend::create(const nedo::ClothModel 
 
 GpuClothBackend::~GpuClothBackend() {
   // Detach the textures from the RD images before those are freed.
-  if (material_.is_valid()) {
-    auto *shader_material = Object::cast_to<ShaderMaterial>(material_.ptr());
+  for (const CachedMaterial &entry : materials_) {
+    auto *shader_material = Object::cast_to<ShaderMaterial>(entry.material.ptr());
     if (shader_material != nullptr) {
       shader_material->set_shader_parameter("nedo_positions", Variant());
       shader_material->set_shader_parameter("nedo_normals", Variant());
@@ -250,15 +262,36 @@ bool GpuClothBackend::world_bounds(AABB &out) const {
   return true;
 }
 
-bool GpuClothBackend::is_gpu_material(const Ref<Material> &material) const {
-  return material.is_valid() && material == material_;
+std::vector<nedo::Vec3> GpuClothBackend::rendered_positions() const {
+  return target_->positions.download_xyz(target_->render_count);
 }
 
-Ref<Material> GpuClothBackend::material_for(const Ref<Material> &source) {
-  if (material_.is_valid() && source == material_source_) {
-    return material_;
+std::vector<nedo::Vec3> GpuClothBackend::rendered_normals() const {
+  return target_->normals.download_xyz(target_->render_count);
+}
+
+bool GpuClothBackend::is_gpu_material(const Ref<Material> &material) const {
+  return material.is_valid() && std::any_of(materials_.begin(), materials_.end(),
+                                            [&](const CachedMaterial &entry) { return entry.material == material; });
+}
+
+void GpuClothBackend::bind_textures(ShaderMaterial &material, int64_t vertex_offset) const {
+  material.set_shader_parameter("nedo_positions", positions_texture_);
+  material.set_shader_parameter("nedo_normals", normals_texture_);
+  material.set_shader_parameter("nedo_texture_width", static_cast<int64_t>(nedo::gpu::RenderTarget::kWidth));
+  material.set_shader_parameter("nedo_vertex_offset", vertex_offset);
+}
+
+Ref<Material> GpuClothBackend::material_for(const Ref<Material> &source, int64_t vertex_offset) {
+  for (const CachedMaterial &entry : materials_) {
+    if (entry.source == source && entry.offset == vertex_offset) {
+      return entry.material;
+    }
   }
-  material_source_ = source;
+  constexpr size_t kMaxCached = 32; // materials swapped at runtime leave stale entries
+  if (materials_.size() >= kMaxCached) {
+    materials_.clear();
+  }
   auto *shader_source = Object::cast_to<ShaderMaterial>(source.ptr());
   if (shader_source != nullptr && shader_source->get_shader().is_valid()) {
     const Array uniforms = shader_source->get_shader()->get_shader_uniform_list();
@@ -268,11 +301,14 @@ Ref<Material> GpuClothBackend::material_for(const Ref<Material> &source) {
       declares = declares || String(uniform["name"]) == String("nedo_positions");
     }
     if (declares) {
-      shader_source->set_shader_parameter("nedo_positions", positions_texture_);
-      shader_source->set_shader_parameter("nedo_normals", normals_texture_);
-      shader_source->set_shader_parameter("nedo_texture_width", static_cast<int64_t>(nedo::gpu::RenderTarget::kWidth));
-      material_ = source;
-      return material_;
+      // The source itself for the first surface; other surfaces need their own offset.
+      Ref<ShaderMaterial> material(shader_source);
+      if (vertex_offset != 0) {
+        material = source->duplicate();
+      }
+      bind_textures(*material.ptr(), vertex_offset);
+      materials_.push_back({source, vertex_offset, material});
+      return material;
     }
   }
   const auto *base = Object::cast_to<BaseMaterial3D>(source.ptr());
@@ -288,9 +324,7 @@ Ref<Material> GpuClothBackend::material_for(const Ref<Material> &source) {
   Ref<ShaderMaterial> material;
   material.instantiate();
   material->set_shader(shader);
-  material->set_shader_parameter("nedo_positions", positions_texture_);
-  material->set_shader_parameter("nedo_normals", normals_texture_);
-  material->set_shader_parameter("nedo_texture_width", static_cast<int64_t>(nedo::gpu::RenderTarget::kWidth));
+  bind_textures(*material.ptr(), vertex_offset);
   if (base != nullptr) {
     material->set_shader_parameter("albedo", base->get_albedo());
     const Ref<Texture2D> albedo_texture = base->get_texture(BaseMaterial3D::TEXTURE_ALBEDO);
@@ -304,8 +338,8 @@ Ref<Material> GpuClothBackend::material_for(const Ref<Material> &source) {
     material->set_shader_parameter("uv1_scale", base->get_uv1_scale());
     material->set_shader_parameter("uv1_offset", base->get_uv1_offset());
   }
-  material_ = material;
-  return material_;
+  materials_.push_back({source, vertex_offset, material});
+  return material;
 }
 
 } // namespace godot

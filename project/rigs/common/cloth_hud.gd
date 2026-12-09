@@ -1,7 +1,8 @@
 class_name NedoClothHud
 extends CanvasLayer
 ## On-screen stats for every NedoCloth3D and NedoSoftBody3D in the scene, plus the rig's key help.
-## Self-intersections are recounted every `intersection_interval` frames (it is not free).
+## Self-intersections and inverted tets are recounted every `intersection_interval` frames (on the
+## GPU backend each count reads the positions back, which stalls the GPU).
 
 @export var help_text := ""
 @export var intersection_interval := 15
@@ -9,6 +10,7 @@ extends CanvasLayer
 var _label: Label
 var _frame := 0
 var _intersections := {}
+var _inverted := {}
 var _max_intersections := 0
 
 
@@ -36,6 +38,8 @@ func _process(_delta: float) -> void:
 		if _frame % intersection_interval == 0 or not _intersections.has(id):
 			_intersections[id] = cloth.count_self_intersections()
 			_max_intersections = maxi(_max_intersections, _intersections[id])
+			if cloth is NedoSoftBody3D:
+				_inverted[id] = (cloth as NedoSoftBody3D).count_inverted_tets()
 		var s := cloth.get_last_step_stats()
 		if s.is_empty():
 			lines.append("%s: not running  %s" % [cloth.name, cloth.get_last_error()])
@@ -90,7 +94,7 @@ func _process(_delta: float) -> void:
 						"    %d tets, inverted %d | E %.0f kPa, Poisson %.2f, %.0f kg/m3"
 						% [
 							soft.get_tet_count(),
-							soft.count_inverted_tets(),
+							_inverted.get(id, 0),
 							soft.young_modulus / 1000.0,
 							soft.poisson_ratio,
 							soft.density,

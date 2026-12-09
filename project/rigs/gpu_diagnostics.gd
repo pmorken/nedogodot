@@ -96,8 +96,9 @@ func _run_solver_checks() -> void:
 	%SolverButton.disabled = true
 	_line(
 		(
-			"\n[b]GPU vs CPU solver steps[/b] (two layers falling onto a sphere; each step starts from"
-			+ " the CPU's state; tolerance = 4x the CPU's own change when its start state moves by 1 ulp)"
+			"\n[b]GPU vs CPU solver steps[/b] (two cloth layers falling onto a sphere, two soft balls"
+			+ " falling onto each other; each step starts from the CPU's state; tolerance = 4x the CPU's"
+			+ " own change when its start state moves by 1 ulp)"
 		)
 	)
 	var count := NedoGpuDiagnostics.get_solver_check_count()

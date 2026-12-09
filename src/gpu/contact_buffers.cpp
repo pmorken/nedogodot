@@ -56,7 +56,7 @@ struct PairsPush {
   float radius;
   float edge_epsilon;
   uint32_t capacity;
-  uint32_t use_filter;
+  uint32_t flags; // 1: filter, 2: query mask
 };
 static_assert(sizeof(PairsPush) == 32, "must match contact_pairs.glsl");
 
@@ -75,7 +75,8 @@ constexpr uint32_t kStatusScratch = 3; // status slot written by the bucket scan
 } // namespace
 
 ContactBuffers ContactBuffers::create(Device &device, const ClothModel &model, const ContactFilter *filter,
-                                      float radius, float edge_epsilon, uint32_t pairs_per_owner) {
+                                      float radius, float edge_epsilon, uint32_t pairs_per_owner,
+                                      const std::vector<int32_t> *query_vertices) {
   ContactBuffers c;
   c.vertex_count = static_cast<uint32_t>(model.vertex_count());
   c.face_count = static_cast<uint32_t>(model.faces.size());
@@ -98,6 +99,16 @@ ContactBuffers ContactBuffers::create(Device &device, const ClothModel &model, c
     c.filter_vt_faces = uints(device, 1);
     c.filter_ee_offsets = uints(device, 1);
     c.filter_ee_others = uints(device, 1);
+  }
+  c.use_query = query_vertices != nullptr;
+  if (query_vertices != nullptr) {
+    std::vector<int32_t> mask(c.vertex_count, 0);
+    for (const int32_t v : *query_vertices) {
+      mask[static_cast<size_t>(v)] = 1;
+    }
+    c.query_mask = Buffer::from_ints(device, mask);
+  } else {
+    c.query_mask = uints(device, 1);
   }
   c.extents = uints(device, 2);
   c.face_bounds = Buffer(device, static_cast<uint32_t>(2 * c.face_count * sizeof(Vec3)));
@@ -289,18 +300,43 @@ bool detect_contacts(Device &device, Commands &commands, const ClothBuffers &clo
 
   // Pair rows: count, scan (with overflow check), fill + sort.
   const uint32_t filter = c.use_filter ? 1U : 0U;
-  PairsPush vt{c.vertex_count, 0, 0, c.face_table, c.radius, c.edge_epsilon, c.vt_capacity, filter};
+  const uint32_t query = c.use_query ? 2U : 0U;
+  PairsPush vt{c.vertex_count, 0, 0, c.face_table, c.radius, c.edge_epsilon, c.vt_capacity, filter | query};
   PairsPush ee{c.edge_count, 1, 0, c.edge_table, c.radius, c.edge_epsilon, c.ee_capacity, filter};
-  const std::initializer_list<const Buffer *> vt_buffers = {
-      &x,           &cloth.faces,           &cloth.edges,  &c.face_bounds,       &c.edge_bounds,
-      &c.extents,   &c.face_bucket_offsets, &c.face_items, &c.filter_vt_offsets, &c.filter_vt_faces,
-      &c.vt_count,  &c.vt_offsets,          &c.vt_faces,   &c.vt_owner,          &c.face_slot_bounds,
-      &c.vt_scratch};
-  const std::initializer_list<const Buffer *> ee_buffers = {
-      &x,           &cloth.faces,           &cloth.edges,  &c.face_bounds,       &c.edge_bounds,
-      &c.extents,   &c.edge_bucket_offsets, &c.edge_items, &c.filter_ee_offsets, &c.filter_ee_others,
-      &c.ee_count,  &c.ee_offsets,          &c.ee_others,  &c.ee_owner,          &c.edge_slot_bounds,
-      &c.ee_scratch};
+  const std::initializer_list<const Buffer *> vt_buffers = {&x,
+                                                            &cloth.faces,
+                                                            &cloth.edges,
+                                                            &c.face_bounds,
+                                                            &c.edge_bounds,
+                                                            &c.extents,
+                                                            &c.face_bucket_offsets,
+                                                            &c.face_items,
+                                                            &c.filter_vt_offsets,
+                                                            &c.filter_vt_faces,
+                                                            &c.vt_count,
+                                                            &c.vt_offsets,
+                                                            &c.vt_faces,
+                                                            &c.vt_owner,
+                                                            &c.face_slot_bounds,
+                                                            &c.vt_scratch,
+                                                            &c.query_mask};
+  const std::initializer_list<const Buffer *> ee_buffers = {&x,
+                                                            &cloth.faces,
+                                                            &cloth.edges,
+                                                            &c.face_bounds,
+                                                            &c.edge_bounds,
+                                                            &c.extents,
+                                                            &c.edge_bucket_offsets,
+                                                            &c.edge_items,
+                                                            &c.filter_ee_offsets,
+                                                            &c.filter_ee_others,
+                                                            &c.ee_count,
+                                                            &c.ee_offsets,
+                                                            &c.ee_others,
+                                                            &c.ee_owner,
+                                                            &c.edge_slot_bounds,
+                                                            &c.ee_scratch,
+                                                            &c.query_mask};
   commands.dispatch_groups(*pairs, vt_buffers, &vt, sizeof(vt), c.vertex_count); // a workgroup per row
   commands.dispatch_groups(*pairs, ee_buffers, &ee, sizeof(ee), c.edge_count);
   commands.barrier();

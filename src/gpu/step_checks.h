@@ -1,8 +1,9 @@
 // GPU-vs-CPU checks of the whole solver step (GpuClothSolver against nedo::ClothSolver): a
 // two-layer sheet falls onto a sphere, so steps include collider contact, self-contact, DAT
-// truncation and snapshot refreshes. Each compared step starts both solvers from the CPU's exact
-// state ("teacher forcing", see docs/PLAN.md), because the dynamics amplify round-off over many
-// steps. A free-running GPU simulation is also checked for self-intersections.
+// truncation and snapshot refreshes; a soft (tet) ball drops onto a floor plane, adding the tet
+// gradient, the tet-graph network, surface-only contact queries and rest exclusions. Each compared step starts both
+// solvers from the CPU's exact state ("teacher forcing", see docs/PLAN.md), because the dynamics amplify round-off over
+// many steps. A free-running GPU simulation is also checked for self-intersections.
 #pragma once
 
 #include <cstdint>
@@ -23,7 +24,7 @@ std::vector<CheckResult> run_step_checks(const std::shared_ptr<Device> &device, 
 
 // The checks run_step_checks performs, one at a time (index < kStepCheckCount), so a caller can
 // report progress between them.
-constexpr uint32_t kStepCheckCount = 5;
+constexpr uint32_t kStepCheckCount = 8;
 CheckResult run_step_check(const std::shared_ptr<Device> &device, uint32_t index, uint32_t vertex_count, uint32_t seed,
                            const NetworkWeights &weights);
 

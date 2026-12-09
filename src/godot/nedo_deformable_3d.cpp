@@ -148,7 +148,14 @@ void NedoDeformable3D::rebuild_solver() {
   if (backend_ == BACKEND_GPU) {
     String error = "this body type has no GPU path yet";
     if (supports_gpu()) {
-      gpu_ = GpuClothBackend::create(model_, *weights_, physics, config_, render_to_sim_, error);
+      GpuClothBackend::RenderSource render;
+      render.render_to_sim = &render_to_sim_;
+      render.faces_clockwise = faces_clockwise_;
+      if (!embedded_surfaces_.empty()) {
+        render.embedding = &render_embedding_;
+        render.rest_normals = &render_rest_normals_;
+      }
+      gpu_ = GpuClothBackend::create(model_, *weights_, physics, config_, render, error);
     }
     if (!gpu_) {
       static bool warned = false; // once per run: every body falls back for the same reason
@@ -183,6 +190,7 @@ void NedoDeformable3D::release_gpu() {
     set_material_override(user_material_override_);
   }
   user_material_override_.unref();
+  override_hidden_ = false;
   if (gpu_render_mesh_ && render_mesh_.is_valid()) {
     render_mesh_->clear_surfaces();
     render_mesh_->set_custom_aabb(AABB());
@@ -481,30 +489,53 @@ void NedoDeformable3D::update_embedded_render() {
 }
 
 // GPU: the mesh keeps its rest-pose arrays; the material's vertex shader places every vertex from
-// the textures render_output writes. Only the material and the culling box change here.
+// the textures render_output writes. Only the materials and the culling box change here.
 void NedoDeformable3D::update_gpu_render() {
-  if (render_arrays_.is_empty()) {
+  const bool embedded = !embedded_surfaces_.empty();
+  if (!embedded && render_arrays_.is_empty()) {
     return;
   }
   if (render_mesh_.is_null()) {
     render_mesh_.instantiate();
   }
   if (!gpu_render_mesh_) {
-    Array arrays = render_arrays_.duplicate();
-    arrays[Mesh::ARRAY_TANGENT] = Variant(); // stale after deformation
     render_mesh_->clear_surfaces();
-    render_mesh_->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
+    for (const Array &source : embedded ? embedded_surfaces_ : std::vector<Array>{render_arrays_}) {
+      Array arrays = source.duplicate();
+      arrays[Mesh::ARRAY_TANGENT] = Variant(); // stale after deformation
+      render_mesh_->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
+    }
     gpu_render_mesh_ = true;
   }
-  // material_override wins over the surface material, so it is swapped for its GPU version while
+  // material_override wins over the surface materials, so it is swapped for its GPU version while
   // the GPU backend runs (and restored by release_gpu).
   const Ref<Material> override_material = get_material_override();
   if (override_material.is_valid() && !gpu_->is_gpu_material(override_material)) {
     user_material_override_ = override_material;
-  } else if (override_material.is_null()) {
+  } else if (override_material.is_null() && !override_hidden_) {
     user_material_override_.unref();
   }
-  if (user_material_override_.is_valid()) {
+  if (embedded) {
+    // Each surface reads its own range of the textures, so even an override becomes one material
+    // per surface (the override itself is hidden while the GPU backend runs).
+    if (user_material_override_.is_valid() && override_material.is_valid()) {
+      set_material_override(Ref<Material>());
+      override_hidden_ = true;
+    }
+    int64_t offset = 0;
+    for (size_t s = 0; s < embedded_surfaces_.size(); ++s) {
+      Ref<Material> source = user_material_override_;
+      if (source.is_null()) {
+        source = embedded_materials_[s].is_valid() ? embedded_materials_[s] : source_material();
+      }
+      const Ref<Material> material = gpu_->material_for(source, offset);
+      const auto surface = static_cast<int32_t>(s);
+      if (render_mesh_->surface_get_material(surface) != material) {
+        render_mesh_->surface_set_material(surface, material);
+      }
+      offset += PackedVector3Array(embedded_surfaces_[s][Mesh::ARRAY_VERTEX]).size();
+    }
+  } else if (user_material_override_.is_valid()) {
     const Ref<Material> material = gpu_->material_for(user_material_override_);
     if (get_material_override() != material) {
       set_material_override(material);
@@ -597,6 +628,49 @@ int NedoDeformable3D::count_self_intersections() const {
     return 0;
   }
   return static_cast<int>(nedo::count_intersections(simulated_positions(), model_.faces, model_.edges));
+}
+
+PackedVector3Array NedoDeformable3D::get_rendered_positions() const {
+  PackedVector3Array out;
+  if (gpu_) {
+    for (const nedo::Vec3 &p : gpu_->rendered_positions()) {
+      out.push_back(to_godot(p));
+    }
+    return out;
+  }
+  if (render_mesh_.is_null()) {
+    return out;
+  }
+  const Transform3D to_world = is_inside_tree() ? get_global_transform() : Transform3D();
+  for (int32_t s = 0; s < render_mesh_->get_surface_count(); ++s) {
+    const PackedVector3Array vertices = render_mesh_->surface_get_arrays(s)[Mesh::ARRAY_VERTEX];
+    for (const Vector3 &v : vertices) {
+      out.push_back(to_world.xform(v));
+    }
+  }
+  return out;
+}
+
+PackedVector3Array NedoDeformable3D::get_rendered_normals() const {
+  PackedVector3Array out;
+  if (gpu_) {
+    for (const nedo::Vec3 &n : gpu_->rendered_normals()) {
+      out.push_back(to_godot(n));
+    }
+    return out;
+  }
+  if (render_mesh_.is_null()) {
+    return out;
+  }
+  const Transform3D to_world = is_inside_tree() ? get_global_transform() : Transform3D();
+  const Basis normal_basis = to_world.basis.inverse().transposed();
+  for (int32_t s = 0; s < render_mesh_->get_surface_count(); ++s) {
+    const PackedVector3Array normals = render_mesh_->surface_get_arrays(s)[Mesh::ARRAY_NORMAL];
+    for (const Vector3 &n : normals) {
+      out.push_back(normal_basis.xform(n).normalized());
+    }
+  }
+  return out;
 }
 
 PackedStringArray NedoDeformable3D::_get_configuration_warnings() const {
@@ -762,6 +836,8 @@ void NedoDeformable3D::_bind_methods() {
   ClassDB::bind_method(D_METHOD("set_simulated_positions", "positions"), &NedoDeformable3D::set_simulated_positions);
   ClassDB::bind_method(D_METHOD("get_last_step_stats"), &NedoDeformable3D::get_last_step_stats);
   ClassDB::bind_method(D_METHOD("count_self_intersections"), &NedoDeformable3D::count_self_intersections);
+  ClassDB::bind_method(D_METHOD("get_rendered_positions"), &NedoDeformable3D::get_rendered_positions);
+  ClassDB::bind_method(D_METHOD("get_rendered_normals"), &NedoDeformable3D::get_rendered_normals);
   ClassDB::bind_method(D_METHOD("get_last_error"), &NedoDeformable3D::get_last_error);
 
   ADD_PROPERTY(PropertyInfo(Variant::BOOL, "simulating"), "set_simulating", "is_simulating");

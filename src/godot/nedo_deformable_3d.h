@@ -3,8 +3,8 @@
 //
 // It simulates in world space and renders the result through its own MeshInstance3D mesh: each
 // render vertex follows one simulated vertex (render_to_sim_), or, for an embedded mesh, the tet it
-// lies in (render_embedding_, CPU only for now). Subclasses build the model, the rest pose and the
-// render arrays (build_model) and own their material.
+// lies in (render_embedding_). Subclasses build the model, the rest pose and the render arrays
+// (build_model) and own their material.
 //
 // Backends: GPU (default) runs the whole step in compute shaders on the main RenderingDevice and
 // draws from textures in a vertex shader, with no readback; CPU runs src/core with
@@ -110,6 +110,11 @@ public:
   bool set_simulated_positions(const PackedVector3Array &positions);
   [[nodiscard]] Dictionary get_last_step_stats() const;
   [[nodiscard]] int count_self_intersections() const;
+  // What is drawn after the last tick, in world space, one entry per render vertex (every surface
+  // in order): positions and unit normals. On the GPU backend these are read back from the render
+  // textures (stalls); for tests and debugging.
+  [[nodiscard]] PackedVector3Array get_rendered_positions() const;
+  [[nodiscard]] PackedVector3Array get_rendered_normals() const;
   [[nodiscard]] String get_last_error() const { return last_error_; }
 
 protected:
@@ -207,6 +212,7 @@ private:
   std::unique_ptr<nedo::SolverState> handover_; // state carried over a rebuild
   std::vector<int32_t> pin_indices_;
   Ref<Material> user_material_override_; // replaced at runtime by its GPU version
+  bool override_hidden_ = false;         // embedded GPU mesh: the override is applied per surface
   bool gpu_render_mesh_ = false;         // render_mesh_ holds the static GPU-drawn surface
   Ref<ArrayMesh> render_mesh_;
   std::vector<nedo::Vec3> pin_targets_;

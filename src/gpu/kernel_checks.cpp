@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "cloth_energy.h"
+#include "cloth_solver.h"
 #include "colliders.h"
 #include "contact_buffers.h"
 #include "contact_detection.h"
@@ -21,6 +22,8 @@
 #include "network_buffers.h"
 #include "network_reference.h"
 #include "predict.h"
+#include "tet_meshes.h"
+#include "tet_model.h"
 
 namespace nedo::gpu {
 
@@ -797,6 +800,167 @@ CheckResult check_dat_rounds(Device &device, uint32_t vertex_count, std::mt19937
   return result;
 }
 
+// A tet ball of about `vertex_count` vertices (at least 4 cells across).
+Status make_check_ball(uint32_t vertex_count, ClothModel &model) {
+  const int resolution = std::clamp(static_cast<int>(std::cbrt(static_cast<double>(vertex_count))), 4, 24);
+  TetMesh mesh;
+  Status status = make_tet_ball(0.1F, resolution, mesh);
+  if (status.ok()) {
+    TetMaterial material;
+    material.young_modulus = 2.0e5F;
+    status = build_tet_model(mesh.vertices, mesh.tets, {}, material, model);
+  }
+  return status;
+}
+
+// Stable Neo-Hookean gradient (with inertia and body contact) of a tet ball squashed, sheared and
+// jittered so some tets invert, on the GPU vs the double-precision reference.
+CheckResult check_tet_gradient(Device &device, uint32_t vertex_count, std::mt19937 &rng) {
+  CheckResult result;
+  result.kernel = "cloth_gradient";
+  result.variant = "tets";
+  ClothModel model;
+  const Status status = make_check_ball(vertex_count, model);
+  if (!status.ok()) {
+    result.error = status.message();
+    return result;
+  }
+  const size_t n = model.vertex_count();
+  std::uniform_real_distribution<float> jitter(-0.006F, 0.006F);
+  std::uniform_real_distribution<float> drift(-1e-3F, 1e-3F);
+  std::vector<Vec3> x = model.rest;
+  for (Vec3 &p : x) {
+    p = Vec3{1.3F * p.x + 0.4F * p.y, 0.6F * p.y, p.z} + Vec3{jitter(rng), jitter(rng), jitter(rng)};
+  }
+  std::vector<Vec3> inertial = x;
+  std::vector<Vec3> current = x;
+  for (size_t v = 0; v < n; ++v) {
+    inertial[v] += Vec3{drift(rng), drift(rng), drift(rng)};
+    current[v] += Vec3{drift(rng), drift(rng), drift(rng)};
+  }
+  PhysicsParams params;
+  const BodyPlanes planes = random_contacts(x, 1, params, rng);
+  std::vector<Vec3> cpu;
+  cloth_gradient(model, params, x, inertial, current, &planes, cpu);
+  std::vector<Vec3d> reference;
+  cloth_gradient(model, params, widen(x), widen(inertial), widen(current), &planes, reference);
+
+  const ClothBuffers cloth = ClothBuffers::upload(device, model);
+  const Buffer b_x = Buffer::from_vec3(device, x);
+  const Buffer b_inertial = Buffer::from_vec3(device, inertial);
+  const Buffer b_current = Buffer::from_vec3(device, current);
+  const Buffer b_points = Buffer::from_vec3(device, planes.points);
+  const Buffer b_displacement = Buffer::from_vec3(device, planes.displacement);
+  const Buffer b_normals = Buffer::from_vec3(device, planes.normals);
+  const Buffer b_gradient(device, static_cast<uint32_t>(n * sizeof(Vec3)));
+  GradientInputs inputs{&b_x, &b_inertial, &b_current, {}};
+  inputs.body = {1, &b_points, &b_displacement, &b_normals};
+  result.gpu_ms = timed(device, result, [&](Commands &commands, godot::String &error) {
+    return cloth_gradient(device, commands, cloth, params, inputs, b_gradient, error);
+  });
+  if (result.error.empty()) {
+    result.max_error = max_abs_difference(b_gradient.download_vec3(n), reference);
+    for (const Vec3d &g : reference) {
+      result.max_reference = std::max({result.max_reference, std::fabs(g.x), std::fabs(g.y), std::fabs(g.z)});
+    }
+  }
+  result.variant += ", " + std::to_string(n) + " vertices, " + std::to_string(model.tets.size()) + " tets";
+  const double cpu_error = max_abs_difference(cpu, reference);
+  result.tolerance = std::max(kFloatErrorFactor * cpu_error, kRoundingTolerance * std::max(1.0, result.max_reference));
+  result.passed = result.error.empty() && result.max_error <= result.tolerance;
+  return result;
+}
+
+// Soft-body contact detection: two jittered tet boxes 3 mm apart (1 cm cells, so the 2 cm query
+// reaches interior vertices), surface-only queries and rest exclusions, GPU vs CPU. Passes when
+// both find the same pairs in the same order (apart from pairs within rounding of the radius) and
+// no interior vertex owns a pair.
+CheckResult check_tet_detection(Device &device, uint32_t vertex_count, std::mt19937 &rng) {
+  CheckResult result;
+  result.kernel = "detect_contacts";
+  result.variant = "tet surfaces";
+  const int cells = std::clamp(static_cast<int>(std::cbrt(static_cast<double>(vertex_count) / 2.0)), 3, 16);
+  TetMesh box;
+  Status status = make_tet_box(cells, 2, cells, 0.01F, box);
+  // Two boxes in one model: the second above the first, 3 mm gap.
+  std::vector<Vec3> rest = box.vertices;
+  std::vector<std::array<int32_t, 4>> tets = box.tets;
+  const auto offset = static_cast<int32_t>(rest.size());
+  for (const Vec3 &p : box.vertices) {
+    rest.push_back(p + Vec3{0.003F, 0.023F, 0.002F});
+  }
+  for (auto t : box.tets) {
+    for (int32_t &v : t) {
+      v += offset;
+    }
+    tets.push_back(t);
+  }
+  ClothModel model;
+  if (status.ok()) {
+    status = build_tet_model(rest, tets, {}, TetMaterial{}, model);
+  }
+  if (!status.ok()) {
+    result.error = status.message();
+    return result;
+  }
+  SolverConfig config;
+  config.filter_rings = 1;
+  config.rest_exclusion_radius = 0.0025F;
+  const PhysicsParams physics;
+  const ContactFilter filter = build_contact_filter(model, config, physics);
+  const std::vector<int32_t> queries = contact_query_vertices(model);
+  std::uniform_real_distribution<float> jitter(-0.001F, 0.001F);
+  std::vector<Vec3> x = model.rest;
+  for (Vec3 &p : x) {
+    p += Vec3{jitter(rng), jitter(rng), jitter(rng)};
+  }
+  DetectionInput in;
+  in.positions = &x;
+  in.faces = &model.faces;
+  in.edges = &model.edges;
+  in.filter = &filter;
+  in.query_vertices = &queries;
+  in.radius = 0.02F;
+  ContactPairs cpu;
+  detect_contacts(in, cpu);
+
+  const ClothBuffers cloth = ClothBuffers::upload(device, model);
+  ContactBuffers contacts = ContactBuffers::create(device, model, &filter, in.radius, in.edge_epsilon, 64, &queries);
+  const Buffer b_x = Buffer::from_vec3(device, x);
+  result.gpu_ms = timed(device, result, [&](Commands &commands, godot::String &error) {
+    return gpu::detect_contacts(device, commands, cloth, contacts, b_x, error);
+  });
+  if (!result.error.empty()) {
+    return result;
+  }
+  bool overflow = false;
+  const ContactPairs gpu = contacts.download_pairs(&overflow);
+  if (overflow) {
+    result.error = "pair capacity overflow";
+    return result;
+  }
+  const double slack = 1e-6;
+  result.max_error = static_cast<double>(
+      unexplained_mismatches(model, x, true, cpu.vt_vertex, cpu.vt_face, gpu.vt_vertex, gpu.vt_face, in.radius, slack) +
+      unexplained_mismatches(model, x, false, cpu.ee_a, cpu.ee_b, gpu.ee_a, gpu.ee_b, in.radius, slack));
+  for (const int32_t v : gpu.vt_vertex) {
+    if (!std::binary_search(queries.begin(), queries.end(), v)) {
+      result.max_error += 1.0;
+    }
+  }
+  result.max_reference = static_cast<double>(cpu.vt_count() + cpu.ee_count());
+  if (cpu.vt_count() == gpu.vt_count() && cpu.ee_count() == gpu.ee_count() &&
+      (cpu.vt_vertex != gpu.vt_vertex || cpu.vt_face != gpu.vt_face || cpu.ee_a != gpu.ee_a || cpu.ee_b != gpu.ee_b)) {
+    result.error = "same pairs in a different order";
+  }
+  result.variant += ", " + std::to_string(queries.size()) + " of " + std::to_string(model.vertex_count()) +
+                    " vertices queried, " + std::to_string(cpu.vt_count()) + " VT / " + std::to_string(cpu.ee_count()) +
+                    " EE pairs";
+  result.tolerance = 0.0;
+  result.passed = result.error.empty() && result.max_error == 0.0 && result.max_reference > 0.0;
+  return result;
+}
+
 } // namespace
 
 std::vector<CheckResult> run_kernel_checks(Device &device, uint32_t vertex_count, uint32_t seed,
@@ -811,7 +975,9 @@ std::vector<CheckResult> run_kernel_checks(Device &device, uint32_t vertex_count
   results.push_back(check_cloth_gradient(device, vertex_count, true, 0.0F, rng));
   results.push_back(check_cloth_gradient(device, vertex_count, true, 0.6F, rng));
   results.push_back(check_degenerate_gradient(device, rng));
+  results.push_back(check_tet_gradient(device, vertex_count, rng));
   results.push_back(check_detection(device, vertex_count, rng));
+  results.push_back(check_tet_detection(device, vertex_count, rng));
   results.push_back(check_contact_gradient(device, vertex_count, rng));
   results.push_back(check_dat(device, vertex_count, rng));
   results.push_back(check_dat_rounds(device, vertex_count, rng));

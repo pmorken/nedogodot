@@ -43,6 +43,15 @@ struct SolverConfig {
 // larger scale still applies it; only the stored history is capped.
 [[nodiscard]] float max_log_scale(const SolverConfig &config);
 
+// Vertices that take part in self-contact as VT queries: empty for cloth (every vertex), the sorted
+// vertices of the boundary faces for volumetric models (upstream SurfaceDetector).
+[[nodiscard]] std::vector<int32_t> contact_query_vertices(const ClothModel &model);
+
+// The self-contact filter of a solver: topological neighbours (config.filter_rings) and, for
+// volumetric models with rest_exclusion_radius > 0, every pair already that close at rest.
+[[nodiscard]] ContactFilter build_contact_filter(const ClothModel &model, const SolverConfig &config,
+                                                 const PhysicsParams &physics);
+
 // Fills `out` with the contact snapshot pairs for `positions`.
 using ContactDetector = std::function<void(const std::vector<Vec3> &positions, ContactPairs &out)>;
 

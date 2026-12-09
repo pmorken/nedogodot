@@ -21,48 +21,65 @@ float max_log_scale(const SolverConfig &config) {
       std::log(0.5 * static_cast<double>(config.dat.gamma) * static_cast<double>(config.dat.query_radius)));
 }
 
+std::vector<int32_t> contact_query_vertices(const ClothModel &model) {
+  std::vector<int32_t> out;
+  if (!model.is_volumetric()) {
+    return out;
+  }
+  std::vector<uint8_t> on_surface(model.vertex_count(), 0);
+  for (const auto &f : model.faces) {
+    for (const int32_t v : f) {
+      on_surface[static_cast<size_t>(v)] = 1;
+    }
+  }
+  for (size_t v = 0; v < on_surface.size(); ++v) {
+    if (on_surface[v] != 0) {
+      out.push_back(static_cast<int32_t>(v));
+    }
+  }
+  return out;
+}
+
+ContactFilter build_contact_filter(const ClothModel &model, const SolverConfig &config, const PhysicsParams &physics) {
+  ContactFilter filter = ContactFilter::build(model.faces, model.edges, model.vertex_count(), config.filter_rings);
+  if (model.is_volumetric() && config.rest_exclusion_radius > 0.0F) {
+    const std::vector<int32_t> queries = contact_query_vertices(model);
+    DetectionInput in;
+    in.positions = &model.rest;
+    in.faces = &model.faces;
+    in.edges = &model.edges;
+    in.filter = &filter;
+    in.query_vertices = &queries;
+    in.radius = config.rest_exclusion_radius;
+    in.edge_epsilon = physics.edge_epsilon;
+    ContactPairs at_rest;
+    detect_contacts(in, at_rest);
+    filter.exclude(at_rest);
+  }
+  return filter;
+}
+
 ClothSolver::ClothSolver(const ClothModel &model, const NetworkWeights &weights, PhysicsParams physics,
                          SolverConfig config)
     : model_(model), weights_(weights), physics_(physics), config_(config),
       graph_(MeshGraph::from_edges(model.network_edges(), model.vertex_count())), optimizer_(weights_),
-      dat_(config.dat),
-      filter_(ContactFilter::build(model.faces, model.edges, model.vertex_count(), config.filter_rings)) {
+      dat_(config.dat), filter_(build_contact_filter(model, config, physics)),
+      surface_vertices_(contact_query_vertices(model)) {
   for (size_t v = 0; v < model_.pinned.size(); ++v) {
     if (model_.pinned[v] != 0) {
       pin_indices_.push_back(static_cast<int32_t>(v));
     }
   }
-  if (model_.is_volumetric()) {
-    std::vector<uint8_t> on_surface(model_.vertex_count(), 0);
-    for (const auto &f : model_.faces) {
-      for (const int32_t v : f) {
-        on_surface[static_cast<size_t>(v)] = 1;
-      }
-    }
-    for (size_t v = 0; v < on_surface.size(); ++v) {
-      if (on_surface[v] != 0) {
-        surface_vertices_.push_back(static_cast<int32_t>(v));
-      }
-    }
-  }
-  const auto detection = [this](const std::vector<Vec3> &positions, float radius) {
+  detector_ = [this](const std::vector<Vec3> &positions, ContactPairs &out) {
     DetectionInput in;
     in.positions = &positions;
     in.faces = &model_.faces;
     in.edges = &model_.edges;
     in.filter = &filter_;
     in.query_vertices = contact_vertices();
-    in.radius = radius;
+    in.radius = config_.dat.query_radius;
     in.edge_epsilon = physics_.edge_epsilon;
-    return in;
-  };
-  if (model_.is_volumetric() && config_.rest_exclusion_radius > 0.0F) {
-    ContactPairs at_rest;
-    detect_contacts(detection(model_.rest, config_.rest_exclusion_radius), at_rest);
-    filter_.exclude(at_rest);
-  }
-  detector_ = [this, detection](const std::vector<Vec3> &positions, ContactPairs &out) {
-    detect_contacts(detection(positions, config_.dat.query_radius), out, parallel_);
+    detect_contacts(in, out, parallel_);
   };
   reset(model_.rest, std::vector<Vec3>(model_.vertex_count()));
 }
