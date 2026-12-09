@@ -14,6 +14,8 @@ using elements::bending;
 using elements::Stretching;
 using elements::stretching;
 using elements::stretching_coefficients;
+using elements::tet_elasticity;
+using elements::TetElasticity;
 
 namespace {
 
@@ -73,7 +75,9 @@ void cloth_gradient(const ClothModel &model, const PhysicsParams &params, const 
   double bulk = 0.0;
   double slope = 0.0;
   stretching_coefficients(model.material, bulk, slope);
-  for (size_t f = 0; f < model.faces.size(); ++f) {
+  // Volumetric models have no cloth elasticity (upstream Energy.has_cloth_elasticity).
+  const size_t stretch_faces = model.is_volumetric() ? 0 : model.faces.size();
+  for (size_t f = 0; f < stretch_faces; ++f) {
     const auto &face = model.faces[f];
     const auto i = static_cast<size_t>(face[0]);
     const auto j = static_cast<size_t>(face[1]);
@@ -111,6 +115,18 @@ void cloth_gradient(const ClothModel &model, const PhysicsParams &params, const 
           }
         });
   }
+
+  // Tet elasticity last, as upstream TetEnergy adds it to the base gradient.
+  for (size_t t = 0; t < model.tets.size(); ++t) {
+    const auto &tet = model.tets[t];
+    const TetElasticity<T> e =
+        tet_elasticity(x[static_cast<size_t>(tet[0])], x[static_cast<size_t>(tet[1])], x[static_cast<size_t>(tet[2])],
+                       x[static_cast<size_t>(tet[3])], model.tet_dm_inverse[t], T(model.tet_weight[t]), T(model.tet_mu),
+                       T(model.tet_lambda), false, true);
+    for (size_t c = 0; c < 4; ++c) {
+      gradient[static_cast<size_t>(tet[c])] += e.g[c];
+    }
+  }
 }
 
 template <typename T>
@@ -136,7 +152,8 @@ EnergyTerms cloth_energy(const ClothModel &model, const PhysicsParams &params, c
   double bulk = 0.0;
   double slope = 0.0;
   stretching_coefficients(model.material, bulk, slope);
-  for (size_t f = 0; f < model.faces.size(); ++f) {
+  const size_t stretch_faces = model.is_volumetric() ? 0 : model.faces.size();
+  for (size_t f = 0; f < stretch_faces; ++f) {
     const auto &face = model.faces[f];
     const auto i = static_cast<size_t>(face[0]);
     const Stretching<T> s =
@@ -164,6 +181,14 @@ EnergyTerms cloth_energy(const ClothModel &model, const PhysicsParams &params, c
             terms[kClothFriction] += static_cast<double>(ct.work);
           }
         });
+  }
+  for (size_t t = 0; t < model.tets.size(); ++t) {
+    const auto &tet = model.tets[t];
+    const TetElasticity<T> e =
+        tet_elasticity(x[static_cast<size_t>(tet[0])], x[static_cast<size_t>(tet[1])], x[static_cast<size_t>(tet[2])],
+                       x[static_cast<size_t>(tet[3])], model.tet_dm_inverse[t], T(model.tet_weight[t]), T(model.tet_mu),
+                       T(model.tet_lambda), true, false);
+    terms[kTetElasticity] += static_cast<double>(e.value);
   }
   return terms;
 }

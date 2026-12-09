@@ -323,6 +323,42 @@ demos), `rigs/soft_recover.tscn` (teapot recovering from flattened and randomize
 
 **Exit**: upstream squishy-ball and beam scenes behave the same, in real time on the GPU.
 
+**How upstream does it** (5f9e94f): a tet model reuses the cloth `Model`. Its faces are the
+boundary triangles (outward winding, zero area, so no cloth stretching) and it has no hinges; the
+network graph uses the tet edges. Stable Neo-Hookean energy with optional Lamé shift
+(lambda -> lambda + mu), per-tet stiffness scale and per-tet density. Contact detection runs on the
+surface vertices only, and pairs already within `rest_exclusion_radius` at rest are excluded.
+The beam scenes are procedural (Kuhn-split cuboid), so golden trajectories can match them exactly.
+The squishy-ball and teapot meshes are in upstream's example download, which the repo does not
+include; the rigs use generated meshes with the same configurations instead.
+
+**Chunks** (one checklist section each in `docs/manual-tests/phase3.md`)
+1. Core tet model and energy: `TetMaterial` (Young's modulus, Poisson ratio, density, Lamé shift),
+   `build_tet_model` (boundary faces, surface edges, graph edges, volumes, per-tet density and
+   stiffness scale), Stable Neo-Hookean energy and gradient in `cloth_gradient` / `cloth_energy`,
+   generated meshes (Kuhn-split box as upstream; a ball made by mapping a Kuhn-split cube onto it).
+   Golden data from upstream's `TetModelBuilder` and `TetEnergy`, finite differences, rest and
+   inversion tests. `rigs/tet_inspector.tscn` shows the generated meshes. *Done.*
+2. CPU solver for tets: tet-graph network edges, surface-only detection with rest exclusion, golden
+   step trajectories (upstream's beam scenes and a ball dropped on the ground with DAT), analytic
+   sag, inverted tets recovering.
+3. `NedoSoftBody3D` on the CPU: tet mesh resource with importers (TetGen `.node` / `.ele`, Gmsh
+   `.msh`, JSON) and generated shapes, material presets (including a gel), pins, colliders, the
+   surface as render mesh. `rigs/soft_drop.tscn`, `rigs/soft_beam.tscn`.
+4. Embedded render meshes: a voxel tet mesh built from any closed mesh, the original mesh skinned to
+   it with barycentric weights. `rigs/soft_recover.tscn` (shape recovering from flattened and
+   randomised states), a jelly rig.
+5. GPU port: tet gradient kernel, tet graph, surface-only detection and rest exclusion, skinned
+   rendering; tet variants in the solver checks.
+6. Performance and exit: stress rig for soft bodies, CPU / GPU side by side, benchmarks.
+
+**Findings so far**
+- *Ball meshes need a mirrored split:* snapping a voxel ball's surface onto the sphere, or mapping a
+  plain Kuhn-split cube onto it, flattens the tets whose four corners all end up on the surface
+  (at the cube's corners), and they get thinner as the mesh gets finer (volume ratio 170 at 24
+  cells). Mirroring the Kuhn split per octant keeps a vertex off the surface in every tet; tet
+  volumes then stay within a factor of 1.4 at any resolution.
+
 ## Phase 4: Colliders and interaction
 
 **Deliverables**: triangle-mesh colliders (static and animated, through `MeshInstance3D` or

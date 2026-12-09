@@ -112,7 +112,7 @@ TEST_CASE("cloth energy and gradient match upstream Warp kernels (golden)") {
 
     const EnergyTerms terms = cloth_energy(model, params, x, inertial, current, body_ptr);
     const auto &expected_terms = get(fx, "expected.terms").f32;
-    for (int t = 0; t < kTermCount; ++t) {
+    for (int t = 0; t < kTetElasticity; ++t) { // upstream's 8 cloth terms
       CAPTURE(t);
       CHECK(terms[static_cast<size_t>(t)] ==
             doctest::Approx(expected_terms.at(static_cast<size_t>(t))).epsilon(1e-4).scale(1e-6));

@@ -7,6 +7,8 @@
 //        + sum_i g * m_i * y_i                            gravity
 //        + body contact barrier + lagged friction         against per-vertex contact planes
 //        + cloth contact barrier + lagged friction        on VT / EE pairs of a contact snapshot
+//        + sum_t w_t * Psi_snh(F_t)                       volumetric models: Stable Neo-Hookean
+//                                                         (replaces stretching and bending)
 #pragma once
 
 #include <array>
@@ -49,6 +51,7 @@ enum EnergyTerm : int {
   kBodyFriction,
   kClothContact,
   kClothFriction,
+  kTetElasticity, // not one of upstream's 8 cloth terms (TetEnergy adds it on top)
   kTermCount
 };
 using EnergyTerms = std::array<double, kTermCount>;

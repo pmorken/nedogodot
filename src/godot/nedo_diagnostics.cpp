@@ -1,5 +1,6 @@
 #include "nedo_diagnostics.h"
 
+#include <algorithm>
 #include <chrono>
 #include <random>
 
@@ -12,6 +13,8 @@
 #include "mesh_builders.h"
 #include "network.h"
 #include "tensor_archive.h"
+#include "tet_meshes.h"
+#include "tet_model.h"
 #include "version.h"
 
 namespace godot {
@@ -54,6 +57,10 @@ void NedoDiagnostics::_bind_methods() {
                               &NedoDiagnostics::benchmark_network, DEFVAL(false));
   ClassDB::bind_static_method("NedoDiagnostics", D_METHOD("benchmark_cloth_gradient", "grid_size", "iterations"),
                               &NedoDiagnostics::benchmark_cloth_gradient);
+  ClassDB::bind_static_method("NedoDiagnostics",
+                              D_METHOD("make_tet_mesh", "shape", "resolution", "size", "young_modulus", "poisson_ratio",
+                                       "lame_shift", "squash"),
+                              &NedoDiagnostics::make_tet_mesh, DEFVAL(1.0e5), DEFVAL(0.4), DEFVAL(true), DEFVAL(0.0));
 }
 
 String NedoDiagnostics::get_version() { return String(nedo::kVersion); }
@@ -158,6 +165,105 @@ Dictionary NedoDiagnostics::benchmark_cloth_gradient(int grid_size, int iteratio
   result["vertices"] = static_cast<int64_t>(model.vertex_count());
   result["faces"] = static_cast<int64_t>(model.faces.size());
   result["ms_per_gradient"] = ms;
+  return result;
+}
+
+Dictionary NedoDiagnostics::make_tet_mesh(const String &shape, int resolution, double size, double young_modulus,
+                                          double poisson_ratio, bool lame_shift, double squash) {
+  if (resolution < 1 || resolution > 64 || !(size > 0.0) || !(squash >= 0.0 && squash <= 0.9)) {
+    return failure(nedo::Status::error("resolution must be in [1, 64], size positive and squash in [0, 0.9]"));
+  }
+  nedo::TetMesh mesh;
+  nedo::Status status;
+  if (shape == "box") {
+    status = nedo::make_tet_box(resolution, resolution, resolution, static_cast<float>(size / resolution), mesh);
+    for (nedo::Vec3 &v : mesh.vertices) { // centre it
+      v -= nedo::Vec3(static_cast<float>(size / 2.0));
+    }
+  } else if (shape == "ball") {
+    status = nedo::make_tet_ball(static_cast<float>(size / 2.0), resolution, mesh);
+  } else {
+    status = nedo::Status::error("shape must be \"box\" or \"ball\"");
+  }
+  if (!status.ok()) {
+    return failure(status);
+  }
+  nedo::TetMaterial material;
+  material.young_modulus = static_cast<float>(young_modulus);
+  material.poisson_ratio = static_cast<float>(poisson_ratio);
+  material.lame_shift = lame_shift;
+  nedo::ClothModel model;
+  status = nedo::build_tet_model(mesh.vertices, mesh.tets, {}, material, model);
+  if (!status.ok()) {
+    return failure(status);
+  }
+
+  float lowest = mesh.vertices.front().y;
+  for (const nedo::Vec3 &v : mesh.vertices) {
+    lowest = std::min(lowest, v.y);
+  }
+  std::vector<nedo::Vec3d> squashed;
+  squashed.reserve(mesh.vertices.size());
+  for (const nedo::Vec3 &v : mesh.vertices) {
+    squashed.emplace_back(v.x, lowest + (v.y - lowest) * (1.0 - squash), v.z);
+  }
+  nedo::PhysicsParams params;
+  params.gravity = 0.0F;
+  const nedo::EnergyTerms terms = nedo::cloth_energy(model, params, squashed, squashed, squashed, nullptr);
+  std::vector<nedo::Vec3d> gradient;
+  nedo::cloth_gradient(model, params, squashed, squashed, squashed, nullptr, gradient);
+  double max_force = 0.0;
+  for (const nedo::Vec3d &g : gradient) {
+    max_force = std::max(max_force, nedo::length(g));
+  }
+
+  Dictionary result;
+  result["ok"] = true;
+  result["error"] = String();
+  PackedVector3Array vertices;
+  PackedVector3Array squashed_out;
+  for (size_t v = 0; v < mesh.vertices.size(); ++v) {
+    vertices.push_back(Vector3(mesh.vertices[v].x, mesh.vertices[v].y, mesh.vertices[v].z));
+    squashed_out.push_back(Vector3(static_cast<float>(squashed[v].x), static_cast<float>(squashed[v].y),
+                                   static_cast<float>(squashed[v].z)));
+  }
+  PackedInt32Array tets;
+  for (const auto &t : model.tets) {
+    for (const int32_t v : t) {
+      tets.push_back(v);
+    }
+  }
+  PackedInt32Array faces;
+  std::vector<uint8_t> on_surface(model.vertex_count(), 0);
+  for (const auto &f : model.faces) {
+    for (const int32_t v : f) {
+      faces.push_back(v);
+      on_surface[static_cast<size_t>(v)] = 1;
+    }
+  }
+  double volume = 0.0;
+  double mass = 0.0;
+  for (const float v : model.tet_volume) {
+    volume += v;
+  }
+  for (const float m : model.vertex_mass) {
+    mass += m;
+  }
+  result["vertices"] = vertices;
+  result["tets"] = tets;
+  result["faces"] = faces;
+  result["surface_vertices"] = static_cast<int64_t>(std::count(on_surface.begin(), on_surface.end(), 1));
+  result["surface_edges"] = static_cast<int64_t>(model.edges.size());
+  result["graph_edges"] = static_cast<int64_t>(model.graph_edges.size());
+  result["volume"] = volume;
+  result["min_tet_volume"] = *std::min_element(model.tet_volume.begin(), model.tet_volume.end());
+  result["max_tet_volume"] = *std::max_element(model.tet_volume.begin(), model.tet_volume.end());
+  result["mass"] = mass;
+  result["mu"] = model.tet_mu;
+  result["lambda"] = model.tet_lambda;
+  result["squashed"] = squashed_out;
+  result["energy"] = terms[nedo::kTetElasticity];
+  result["max_force"] = max_force;
   return result;
 }
 

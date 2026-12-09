@@ -110,6 +110,51 @@ Bending<T> bending(const Vec3T<T> &x0, const Vec3T<T> &x1, const Vec3T<T> &x2, c
   return out;
 }
 
+template <typename T> struct TetElasticity {
+  T value{0};
+  std::array<Vec3T<T>, 4> g; // gradient w.r.t. the four corners
+};
+
+// Stable Neo-Hookean (upstream energy/tet.py) on F = [x1-x0, x2-x0, x3-x0] * Dm^-1, scaled by
+// `weight` (rest volume times stiffness scale):
+//   Psi = 0.5 mu (|F|^2 - 3) + 0.5 lambda (det F - 1 - mu / lambda)^2 - 0.5 mu^2 / lambda,
+// zero with zero gradient at rest, finite for inverted tets (det F < 0 pushes back).
+template <typename T>
+TetElasticity<T> tet_elasticity(const Vec3T<T> &x0, const Vec3T<T> &x1, const Vec3T<T> &x2, const Vec3T<T> &x3,
+                                const std::array<float, 9> &dm, T weight, T mu, T lambda, bool values, bool gradients) {
+  const Vec3T<T> e1 = x1 - x0;
+  const Vec3T<T> e2 = x2 - x0;
+  const Vec3T<T> e3 = x3 - x0;
+  auto d = [&dm](size_t r, size_t c) { return T(dm[r * 3 + c]); };
+  // Columns of F.
+  const Vec3T<T> f0 = e1 * d(0, 0) + e2 * d(1, 0) + e3 * d(2, 0);
+  const Vec3T<T> f1 = e1 * d(0, 1) + e2 * d(1, 1) + e3 * d(2, 1);
+  const Vec3T<T> f2 = e1 * d(0, 2) + e2 * d(1, 2) + e3 * d(2, 2);
+  // Columns of the cofactor matrix, d(det F)/dF.
+  const Vec3T<T> c0 = cross(f1, f2);
+  const Vec3T<T> c1 = cross(f2, f0);
+  const Vec3T<T> c2 = cross(f0, f1);
+  const T stretch = dot(f0, c0) - T(1) - mu / lambda;
+  TetElasticity<T> out;
+  if (values) {
+    const T invariant = dot(f0, f0) + dot(f1, f1) + dot(f2, f2);
+    out.value =
+        weight * (T(0.5) * mu * (invariant - T(3)) + T(0.5) * lambda * stretch * stretch - T(0.5) * mu * mu / lambda);
+  }
+  if (gradients) {
+    const T pressure = lambda * stretch;
+    // H = weight * P * Dm^-T, P = mu F + pressure * cof(F); its columns are the corner gradients.
+    const Vec3T<T> p0 = mu * f0 + pressure * c0;
+    const Vec3T<T> p1 = mu * f1 + pressure * c1;
+    const Vec3T<T> p2 = mu * f2 + pressure * c2;
+    const Vec3T<T> g1 = weight * (p0 * d(0, 0) + p1 * d(0, 1) + p2 * d(0, 2));
+    const Vec3T<T> g2 = weight * (p0 * d(1, 0) + p1 * d(1, 1) + p2 * d(1, 2));
+    const Vec3T<T> g3 = weight * (p0 * d(2, 0) + p1 * d(2, 1) + p2 * d(2, 2));
+    out.g = {-g1 - g2 - g3, g1, g2, g3};
+  }
+  return out;
+}
+
 // Upstream _stretching_coefficients: bulk and the slope of the C^1 extension below det = 1e-20.
 inline void stretching_coefficients(const ClothMaterial &m, double &bulk, double &slope) {
   bulk = static_cast<double>(m.tri_ka) + static_cast<double>(m.tri_ke);

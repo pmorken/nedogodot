@@ -579,6 +579,109 @@ def make_cloth_fixtures(out_dir: Path) -> None:
         nta.save(out_dir / f"cloth_energy_{name}.nta", tensors)
 
 
+# ----------------------------------------------------------------------------------------------
+# Volumetric (tet) fixtures
+# ----------------------------------------------------------------------------------------------
+
+
+def upstream_cuboid_tets():
+    """Upstream examples/scenes.py _cuboid_tets, compiled on its own (the module imports trimesh
+    and the scene loader, which the fixtures do not need)."""
+    import ast
+
+    source = (upstream.UPSTREAM_ROOT / "examples" / "scenes.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    function = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_cuboid_tets")
+    namespace = {"np": np}
+    exec(compile(ast.Module([function], []), "examples/scenes.py", "exec"), namespace)  # noqa: S102
+    return namespace["_cuboid_tets"]
+
+
+def build_tet_model(rest, tets, material_kwargs, tet_density=None, stiffness_scale=None):
+    model_module = upstream.module("model")
+    config_module = upstream.module("config")
+    builder = model_module.TetModelBuilder(
+        torch.from_numpy(rest), torch.from_numpy(tets), tet_density=tet_density, tet_stiffness_scale=stiffness_scale
+    )
+    material = config_module.TetMaterial(**material_kwargs)
+    return builder.build(material, config_module.PhysicsConfig()), config_module, material
+
+
+def make_tet_fixtures(out_dir: Path) -> None:
+    """TetModelBuilder outputs and Stable Neo-Hookean energy / gradient on a Kuhn-split box."""
+    wp.init()
+    tet_module = upstream.module("energy.tet")
+    cuboid = upstream_cuboid_tets()
+    rest64, tets = cuboid(4, 2, 3, 0.025)
+    rest = rest64.astype(np.float32)
+    tets = tets.astype(np.int64)
+
+    # Beam-like bands: alternating density and stiffness along x.
+    band = (np.floor(rest64[tets].mean(1)[:, 0] / 0.025) % 2).astype(np.int64)
+    density = torch.from_numpy(np.array([10.0, 1000.0], np.float32)[band])
+    stiffness = torch.from_numpy(np.array([1.0, 100.0], np.float32)[band])
+
+    nta.save(out_dir / "tet_box.nta", {"cells": [4, 2, 3], "cell_size": [0.025], "rest": rest, "tets": tets})
+
+    rng = np.random.default_rng(7)
+    for name, kwargs, overrides in (
+        ("shift", {"young_modulus": 1e5, "poisson_ratio": 0.4, "lame_shift": True}, (None, None)),
+        ("noshift", {"young_modulus": 1e4, "poisson_ratio": 0.3, "lame_shift": False}, (density, stiffness)),
+    ):
+        model, config_module, material = build_tet_model(rest, tets, kwargs, *overrides)
+        mu, lam = material.lame
+        weight = model.tet_volume if model.tet_stiffness_scale is None else model.tet_volume * model.tet_stiffness_scale
+
+        current = rest + rng.normal(0, 0.001, rest.shape).astype(np.float32)
+        inertial = current + rng.normal(0, 0.001, rest.shape).astype(np.float32)
+        x = inertial + rng.normal(0, 0.003, rest.shape).astype(np.float32)
+        # Push interior vertex (2, 1, 1) 1.6 cells along +x so the tets around it invert.
+        interior = (2 * 3 + 1) * 4 + 1
+        x[interior, 0] += np.float32(1.6 * 0.025)
+
+        gradient, terms = evaluate_cloth_energy(model, config_module, x, inertial, current)
+        x_wp = _wp(x, wp.vec3)
+        tets_wp = _wp(model.tets.numpy().astype(np.int32), wp.int32)
+        dm_wp = _wp(model.tet_dm_inverse.numpy(), wp.mat33)
+        weight_wp = _wp(weight.numpy())
+        values = wp.zeros(len(model.tets), dtype=float, device=DEVICE)
+        wp.launch(
+            tet_module._tet_energy, len(model.tets), [x_wp, tets_wp, dm_wp, weight_wp, mu, lam, values], device=DEVICE
+        )
+        tet_gradient = wp.array(gradient, dtype=wp.vec3, device=DEVICE)
+        wp.launch(
+            tet_module._tet_gradient,
+            len(model.tets),
+            [x_wp, tets_wp, dm_wp, weight_wp, mu, lam, tet_gradient],
+            device=DEVICE,
+        )
+        nta.save(
+            out_dir / f"tet_energy_{name}.nta",
+            {
+                "material": [kwargs["young_modulus"], kwargs["poisson_ratio"], float(kwargs["lame_shift"]), 1000.0],
+                "density": density.numpy() if overrides[0] is not None else np.zeros(0, np.float32),
+                "stiffness_scale": stiffness.numpy() if overrides[1] is not None else np.zeros(0, np.float32),
+                "physics": [model.config.dt, model.config.gravity],
+                "x": x,
+                "inertial": inertial,
+                "current": current,
+                "expected.lame": [mu, lam],
+                "expected.faces": model.faces,
+                "expected.face_tet": model.face_tet_ids,
+                "expected.edges": model.edges,
+                "expected.graph_edges": model.graph_edges,
+                "expected.tet_dm_inverse": model.tet_dm_inverse.reshape(-1, 9),
+                "expected.tet_volume": model.tet_volume,
+                "expected.tet_weight": weight,
+                "expected.vertex_mass": model.vertex_mass,
+                "expected.rest_edge_length": model.rest_edge_length,
+                "expected.gradient": tet_gradient.numpy(),
+                "expected.terms": terms,  # upstream's 8 cloth terms (stretching and bending are 0)
+                "expected.tet_energy": [float(values.numpy().astype(np.float64).sum())],
+            },
+        )
+
+
 def main() -> None:
     out_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else REPO_ROOT / "tests" / "fixtures"
     torch.manual_seed(0)
@@ -587,6 +690,7 @@ def main() -> None:
     make_contact_fixture(out_dir)
     make_dat_fixtures(out_dir)
     make_step_fixtures(out_dir)
+    make_tet_fixtures(out_dir)
     for path in sorted(out_dir.glob("*.nta")):
         print(f"{path.relative_to(REPO_ROOT)}  {path.stat().st_size} bytes")
 

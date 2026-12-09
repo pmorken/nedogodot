@@ -1,4 +1,6 @@
 // Cloth rest-state precomputation (upstream: nedo/model.py ModelBuilder, collision/topology.py).
+// The same model also carries volumetric bodies (tet_model.h): their faces are the boundary
+// triangles, with no cloth stretching or bending.
 #pragma once
 
 #include <array>
@@ -34,7 +36,22 @@ struct ClothModel {
   std::vector<uint8_t> pinned;
   ClothMaterial material;
 
+  // Volumetric models only (empty for cloth; upstream TetModelBuilder).
+  std::vector<std::array<int32_t, 4>> tets;
+  std::vector<std::array<float, 9>> tet_dm_inverse; // row-major 3x3 inverse rest edge matrix
+  std::vector<float> tet_volume;                    // rest volume
+  std::vector<float> tet_weight;                    // volume * stiffness scale (scales the energy)
+  std::vector<int32_t> face_tet;                    // tet owning each boundary face
+  std::vector<std::array<int32_t, 2>> graph_edges;  // network graph (tet edges); empty: `edges`
+  float tet_mu = 0.0F;                              // Lame parameters (lambda after the optional shift)
+  float tet_lambda = 0.0F;
+
   [[nodiscard]] size_t vertex_count() const { return rest.size(); }
+  [[nodiscard]] bool is_volumetric() const { return !tets.empty(); }
+  // Edges of the network's mesh graph.
+  [[nodiscard]] const std::vector<std::array<int32_t, 2>> &network_edges() const {
+    return graph_edges.empty() ? edges : graph_edges;
+  }
 };
 
 // Builds a cloth model. `pinned` may be empty (no pins) or have one entry per vertex.
