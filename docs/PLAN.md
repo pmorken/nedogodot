@@ -272,6 +272,39 @@ the CPU within its rounding sensitivity.
 - *Collapsed triangles are rounding-dominated by design* (upstream's C^1 extension has a slope of
   about 1e11), so the GPU check requires only finite output there; the CPU tests cover the branch.
 
+## Upstream sync: training-code release (5f9e94f)
+
+Upstream released its training code on 2026-12-08 (`train.py`, `nedo/train/`), with a second
+checkpoint. Branch `upstream-sync`:
+
+- The submodule moves from `df8f894` to `5f9e94f`. Apart from the training code, the only change to
+  what the port computes: with DAT, the log step size the optimizer history carries to the next
+  iteration is capped at `log(gamma * query_radius / 2)`, DAT's per-step motion budget ("prevents
+  runaway scale feedback"). The iteration that produced a larger scale still applies it. Ported to
+  the CPU solver (`max_log_scale` in `cloth_solver.h`), the GPU `network_scale` kernel and the
+  reference step composition; the regenerated step fixtures reach the cap. The other upstream
+  changes (per-term energy gradients, packed batches, normalised backward passes) serve training.
+- `nedo_2026-12-08.nedow`: the new checkpoint (same architecture, retrained weights). Rigs switch
+  weights with W; changing `NedoCloth3D.weights_path` now keeps the running simulation.
+  Compared on the energy the optimizer minimises (upstream's step composed on the CPU, 16 x 16
+  sheet, share of each step's reachable energy decrease left after K iterations, lower is better):
+
+  | Scene | K | 2026-12-05 | 2026-12-08 |
+  |-------|---|------------|------------|
+  | Hanging, two corners pinned, 40 steps | 5 | 0.021 | 0.015 |
+  | | 10 | 0.004 | 0.001 |
+  | Dropped onto the ground, 90 steps | 5 | 0.007 | 0.061 |
+  | | 10 | 0.017 | 0.075 |
+
+  Neither is better everywhere, so 2026-12-05 stays the default.
+- Training (for later phases): self-supervised, the loss is the incremental potential after an
+  optimizer iteration, so new energies (tets, damping, plasticity) can be trained or fine-tuned
+  against without simulated ground truth. Upstream trains with DAT off, on CUDA (Linux tested;
+  WSL2 on Windows), about 50 minutes and 10 GB on an RTX 4090. Its garment data uses SMPL
+  (non-commercial); soft-body training scenes would not need it.
+
+**Manual tests**: `docs/manual-tests/upstream-sync.md`.
+
 ## Phase 3: Volumetric soft bodies
 
 **Deliverables**
@@ -315,8 +348,9 @@ animation texture for low-end playback.
 
 ## Out of scope
 
-Training (upstream hasn't released it; the pretrained weights generalize), tearing/plasticity/fracture
-(not in upstream's released code), two-way coupling into Jolt rigid bodies (maybe later).
+Training our own weights (upstream released its training code on 2026-12-08; see "Upstream sync";
+fine-tuning may become useful for new materials), tearing/plasticity/fracture (not in upstream's
+code), two-way coupling into Jolt rigid bodies (maybe later).
 
 ## Licensing
 

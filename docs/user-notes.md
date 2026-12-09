@@ -56,3 +56,11 @@ there; nothing is copied back to the CPU. That is where the speed comes from.
   no delayed (asynchronous) position readback yet; step statistics and the culling box already arrive
   that way, a frame or two late, and positions could follow the same pattern if a use needs it.
 - On the CPU backend these calls are cheap.
+
+## Choosing the pretrained weights
+
+Two upstream checkpoints ship in `addons/nedogodot/weights/`: `nedo_2026-12-05.nedow` (the default)
+and `nedo_2026-12-08.nedow`. Set `NedoCloth3D.weights_path` to choose; changing it while the cloth
+runs keeps the simulation going. In measurements neither is better everywhere: 2026-12-08 settles
+freely hanging cloth a little faster, 2026-12-05 handles cloth landing on colliders better (see
+`docs/PLAN.md`, "Upstream sync"). In the rigs, W switches every cloth between them.

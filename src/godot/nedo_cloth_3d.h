@@ -134,6 +134,9 @@ private:
   void update_render_mesh();
   void update_gpu_render();
   void release_gpu();
+  // Before a rebuild that keeps the mesh (backend or weights change): carry the running
+  // simulation over to the rebuilt solver.
+  void keep_state_for_rebuild();
   [[nodiscard]] std::vector<nedo::Vec3> simulated_positions() const;
   nedo::SolverConfig *live_config();
   nedo::PhysicsParams *live_physics();
@@ -160,7 +163,7 @@ private:
   std::shared_ptr<const nedo::NetworkWeights> weights_;
   std::unique_ptr<nedo::ClothSolver> solver_;
   std::unique_ptr<GpuClothBackend> gpu_;
-  std::unique_ptr<nedo::SolverState> handover_; // state carried over when the backend changes
+  std::unique_ptr<nedo::SolverState> handover_; // state carried over when the backend or weights change
   std::vector<int32_t> pin_indices_;
   Ref<Material> user_material_override_; // replaced at runtime by its GPU version
   bool gpu_render_mesh_ = false;         // render_mesh_ holds the static GPU-drawn surface

@@ -153,6 +153,30 @@ func test_properties_round_trip() -> void:
 	cloth.free()
 
 
+func test_weights_switch_keeps_state() -> void:
+	const OLD := "res://addons/nedogodot/weights/nedo_2026-12-05.nedow"
+	const NEW := "res://addons/nedogodot/weights/nedo_2026-12-08.nedow"
+	var a := _make_sheet(0.4, 8)
+	var b := _make_sheet(0.4, 8)
+	add_to_tree(a)
+	add_to_tree(b)
+	a.simulate_steps(10)
+	b.simulate_steps(10)
+	var before := b.get_simulated_positions()
+	b.weights_path = NEW
+	b.simulate_steps(0)  # rebuilds with the new weights without stepping
+	check_eq(b.get_last_error(), "", "the 2026-12-08 weights load")
+	check_eq(b.get_simulated_positions(), before, "positions carried over to the new weights")
+	a.simulate_steps(5)
+	b.simulate_steps(5)
+	check(
+		a.get_simulated_positions() != b.get_simulated_positions(),
+		"different weights should move the cloth differently"
+	)
+	b.weights_path = OLD
+	check_eq(b.weights_path, OLD, "weights path round-trips")
+
+
 func test_gpu_backend_falls_back_without_rendering_device() -> void:
 	var cloth := _make_sheet(0.4, 4)
 	add_to_tree(cloth)

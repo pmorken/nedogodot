@@ -26,7 +26,7 @@ func _process(_delta: float) -> void:
 	var lines := PackedStringArray()
 	lines.append(
 		(
-			"FPS %d   (Esc: back to launcher, R: restart, B: GPU / CPU)"
+			"FPS %d   (Esc: back to launcher, R: restart, B: GPU / CPU, W: weights)"
 			% Engine.get_frames_per_second()
 		)
 	)
@@ -52,10 +52,11 @@ func _process(_delta: float) -> void:
 			lines
 			. append(
 				(
-					"%s [%s]: %d verts | %d substeps x %d iters | %s"
+					"%s [%s, %s]: %d verts | %d substeps x %d iters | %s"
 					% [
 						cloth.name,
 						s.get("backend", "CPU"),
+						cloth.weights_path.get_file().get_basename().trim_prefix("nedo_"),
 						cloth.get_simulated_vertex_count(),
 						s.get("substeps", 0),
 						s.get("iterations", 0),

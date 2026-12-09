@@ -265,11 +265,14 @@ void NedoCloth3D::set_backend(Backend backend) {
     return;
   }
   backend_ = backend;
+  keep_state_for_rebuild();
+  mark_dirty();
+}
+
+void NedoCloth3D::keep_state_for_rebuild() {
   if (!dirty_ && (solver_ || gpu_)) {
-    // Carry the simulation over to the new backend.
     handover_ = std::make_unique<nedo::SolverState>(gpu_ ? gpu_->solver().state() : solver_->state());
   }
-  mark_dirty();
 }
 
 nedo::SolverConfig *NedoCloth3D::live_config() {
@@ -629,7 +632,11 @@ void NedoCloth3D::set_cloth_mesh(const Ref<Mesh> &mesh) {
 }
 
 void NedoCloth3D::set_weights_path(const String &path) {
+  if (path == weights_path_) {
+    return;
+  }
   weights_path_ = path;
+  keep_state_for_rebuild(); // the optimizer history works with any weights
   mark_dirty();
 }
 
