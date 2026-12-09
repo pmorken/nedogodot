@@ -211,6 +211,21 @@ ContactFilter::Rows ContactFilter::rows(size_t vertex_count) const {
   return out;
 }
 
+void ContactFilter::exclude(const ContactPairs &pairs) {
+  const auto nf = static_cast<int64_t>(face_count);
+  const auto ne = static_cast<int64_t>(edge_count);
+  for (size_t i = 0; i < pairs.vt_count(); ++i) {
+    vt_keys.push_back(static_cast<int64_t>(pairs.vt_vertex[i]) * nf + pairs.vt_face[i]);
+  }
+  for (size_t i = 0; i < pairs.ee_count(); ++i) {
+    const int64_t lo = std::min(pairs.ee_a[i], pairs.ee_b[i]);
+    const int64_t hi = std::max(pairs.ee_a[i], pairs.ee_b[i]);
+    ee_keys.push_back(lo * ne + hi);
+  }
+  sort_unique(vt_keys);
+  sort_unique(ee_keys);
+}
+
 ContactFilter ContactFilter::build(const std::vector<std::array<int32_t, 3>> &faces,
                                    const std::vector<std::array<int32_t, 2>> &edges, size_t vertex_count, int rings) {
   ContactFilter filter;
@@ -296,10 +311,12 @@ void detect_contacts(const DetectionInput &input, ContactPairs &out, const Paral
     face_extent = std::max(face_extent, face_boxes[f].extent());
   }
   std::vector<std::vector<int32_t>> vt_rows(x.size());
+  const size_t queries = input.query_vertices != nullptr ? input.query_vertices->size() : x.size();
   if (!faces.empty()) {
     const CenterGrid grid(face_boxes, (input.radius + 0.5F * face_extent) * 1.001F + 1e-6F);
-    parallel.for_range(x.size(), [&](size_t begin, size_t end) {
-      for (size_t v = begin; v < end; ++v) {
+    parallel.for_range(queries, [&](size_t begin, size_t end) {
+      for (size_t q = begin; q < end; ++q) {
+        const size_t v = input.query_vertices != nullptr ? static_cast<size_t>((*input.query_vertices)[q]) : q;
         const Aabb point{x[v], x[v]};
         auto &row = vt_rows[v];
         grid.for_each_near(x[v], [&](int32_t f) {
@@ -344,10 +361,18 @@ void detect_contacts(const DetectionInput &input, ContactPairs &out, const Paral
 
 void detect_contacts_brute_force(const DetectionInput &input, ContactPairs &out) {
   out.clear();
-  const auto vertices = static_cast<int32_t>(input.positions->size());
   const auto faces = static_cast<int32_t>(input.faces->size());
   const auto edges = static_cast<int32_t>(input.edges->size());
-  for (int32_t v = 0; v < vertices; ++v) {
+  std::vector<int32_t> all;
+  if (input.query_vertices == nullptr) {
+    all.resize(input.positions->size());
+    for (size_t v = 0; v < all.size(); ++v) {
+      all[v] = static_cast<int32_t>(v);
+    }
+  }
+  std::vector<int32_t> queries = input.query_vertices != nullptr ? *input.query_vertices : all;
+  std::sort(queries.begin(), queries.end());
+  for (const int32_t v : queries) {
     for (int32_t f = 0; f < faces; ++f) {
       if (vt_hit(input, v, f)) {
         out.vt_vertex.push_back(v);

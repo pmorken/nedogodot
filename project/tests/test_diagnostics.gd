@@ -92,3 +92,38 @@ func test_tet_mesh_rejects_bad_arguments() -> void:
 	check(not NedoDiagnostics.make_tet_mesh("cone", 4, 0.3)["ok"], "unknown shape accepted")
 	check(not NedoDiagnostics.make_tet_mesh("box", 0, 0.3)["ok"], "resolution 0 accepted")
 	check(not NedoDiagnostics.make_tet_mesh("ball", 4, 0.3, 1e5, 0.5)["ok"], "Poisson 0.5 accepted")
+
+
+func test_tet_demo_scenes_run() -> void:
+	for scene in [
+		"beam_stiffness", "beam_mass", "ball_drop", "flat_recover", "jitter_recover", "hanging"
+	]:
+		var demo := NedoTetDemo.new()
+		check(demo.setup(scene, 4), "%s: %s" % [scene, demo.get_last_error()])
+		var r: Dictionary = demo.step(10)
+		check(r["positions"].size() == demo.get_info()["vertices"], "%s: positions" % scene)
+		check(demo.get_faces().size() % 3 == 0 and demo.get_faces().size() > 0, "%s: faces" % scene)
+		check_eq(r["intersections"], 0, "%s intersections" % scene)
+		for p in r["positions"]:
+			if not (is_finite(p.x) and is_finite(p.y) and is_finite(p.z)):
+				check(false, "%s: non-finite position" % scene)
+				break
+	check(not NedoTetDemo.new().setup("teapot", 4), "unknown scene accepted")
+
+
+func test_tet_demo_flattened_ball_recovers() -> void:
+	var demo := NedoTetDemo.new()
+	demo.setup("flat_recover", 4)
+	var r: Dictionary = demo.step(240)  # 2 s
+	check_eq(r["inverted"], 0, "inverted tets after 2 s")
+	check(r["min_volume_ratio"] > 0.9, "smallest tet volume ratio %f" % r["min_volume_ratio"])
+
+
+func test_tet_demo_hanging_column_matches_theory() -> void:
+	var demo := NedoTetDemo.new()
+	demo.setup("hanging", 4)
+	var r: Dictionary = demo.step(240)  # 2 s
+	check(
+		absf(r["stretch_mm"] / r["analytic_mm"] - 1.0) < 0.05,
+		"stretch %f mm vs %f mm" % [r["stretch_mm"], r["analytic_mm"]]
+	)

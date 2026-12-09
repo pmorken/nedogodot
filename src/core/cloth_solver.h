@@ -32,6 +32,9 @@ struct SolverConfig {
   DatParams dat;              // query radius (snapshot distance) and gamma
   int filter_rings = 2;       // topological neighbourhood excluded from self-contact
   float damping_rate = 0.0F;  // velocity damping per second: v *= exp(-rate * dt)
+  // Volumetric models: surface pairs closer than this at rest never become contacts (concave
+  // regions that touch at rest). 0 disables (upstream SolverConfig.rest_exclusion_radius).
+  float rest_exclusion_radius = 0.0F;
 };
 
 // Upper bound on the log step size the optimizer history carries to the next iteration: with DAT,
@@ -94,6 +97,11 @@ public:
   [[nodiscard]] const History &history() const { return history_; }
   [[nodiscard]] const std::vector<int32_t> &pin_indices() const { return pin_indices_; }
   [[nodiscard]] const ContactSnapshot &snapshot() const { return snapshot_; }
+  // Vertices that take part in self-contact: all for cloth, the surface for volumetric models.
+  [[nodiscard]] const std::vector<int32_t> *contact_vertices() const {
+    return model_.is_volumetric() ? &surface_vertices_ : nullptr;
+  }
+  [[nodiscard]] const ContactFilter &contact_filter() const { return filter_; }
 
   PhysicsParams &physics() { return physics_; }
   SolverConfig &config() { return config_; }
@@ -113,6 +121,7 @@ private:
   LearnedOptimizer optimizer_;
   Dat dat_;
   ContactFilter filter_;
+  std::vector<int32_t> surface_vertices_; // volumetric models: sorted vertices of the boundary faces
   ContactDetector detector_;
   Parallel parallel_;
   std::vector<int32_t> pin_indices_;

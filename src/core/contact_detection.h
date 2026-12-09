@@ -49,6 +49,9 @@ struct ContactFilter {
   };
   [[nodiscard]] Rows rows(size_t vertex_count) const;
 
+  // Adds every pair in `pairs` to the exclusions (upstream SurfaceDetector._add_rest_exclusions).
+  void exclude(const ContactPairs &pairs);
+
   // rings = 1 excludes only pairs sharing a vertex; rings = 2 also excludes 1-ring neighbours, etc.
   static ContactFilter build(const std::vector<std::array<int32_t, 3>> &faces,
                              const std::vector<std::array<int32_t, 2>> &edges, size_t vertex_count, int rings);
@@ -59,6 +62,9 @@ struct DetectionInput {
   const std::vector<std::array<int32_t, 3>> *faces = nullptr;
   const std::vector<std::array<int32_t, 2>> *edges = nullptr;
   const ContactFilter *filter = nullptr; // optional
+  // Vertices queried against faces (VT); null queries every vertex. Volumetric models query only
+  // their surface vertices (upstream SurfaceDetector).
+  const std::vector<int32_t> *query_vertices = nullptr;
   float radius = 0.02F;
   float edge_epsilon = 1e-5F; // squared-length threshold for degenerate edges
 };

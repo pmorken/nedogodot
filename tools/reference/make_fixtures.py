@@ -682,6 +682,214 @@ def make_tet_fixtures(out_dir: Path) -> None:
         )
 
 
+def load_network():
+    network_module = upstream.module("nn.network")
+    raw = torch.load(CHECKPOINT, map_location="cpu", weights_only=True)
+    cfg = raw["config"]["network"]
+    net = network_module.LearnedOptimizer(cfg["width"], cfg["depth"], cfg["initial_scale"])
+    net.load_state_dict(raw["network"])
+    return net.eval(), cfg
+
+
+def run_reference_steps(solver, x, velocity, steps, pin_targets, initial_scale):
+    """Steps a ReferenceSolver; returns the trajectory and the full state before each step."""
+    state = {"positions": x.copy(), "velocity": velocity.copy()}
+    trajectory = []
+    pre = {key: [] for key in ("positions", "velocity", "previous_velocity", "g", "u", "log_scale", "snapshot")}
+    for _ in range(steps):
+        history = solver.history
+        pre["positions"].append(state["positions"].copy())
+        pre["velocity"].append(state["velocity"].copy())
+        pre["previous_velocity"].append(state.get("previous_velocity", state["velocity"]).copy())
+        pre["g"].append(np.zeros_like(x) if history is None else history.last_gradient[0].numpy())
+        pre["u"].append(np.zeros_like(x) if history is None else history.last_update[0].numpy())
+        pre["log_scale"].append(
+            np.full(3, np.log(initial_scale), np.float32) if history is None else history.log_scale[0, 0]
+        )
+        pre["snapshot"].append(x.copy() if solver.snapshot is None else solver.snapshot[0].copy())
+        solver.step(state, pin_targets=pin_targets)
+        trajectory.append(state["positions"].copy())
+    return state, trajectory, pre
+
+
+def ulp_perturbed(x: np.ndarray, rng) -> np.ndarray:
+    """Every coordinate moved by one float32 ulp in a random direction."""
+    direction = np.where(rng.random(x.shape) < 0.5, -np.inf, np.inf).astype(np.float32)
+    return np.nextafter(x.astype(np.float32), direction)
+
+
+def step_sensitivity(make_solver, x, velocity, pre, trajectory, final, pin_targets, rng, samples=3):
+    """How far the reference itself moves when its start positions move by one ulp: per step from
+    the pre-step state (teacher-forced), per step of a free run, and for the final log scale; the
+    largest over a few random perturbations. These scale the C++ tolerances, since stiff,
+    unconverged scenes amplify rounding."""
+    state_module = upstream.module("state")
+    steps = len(trajectory)
+    forced = np.zeros(steps, np.float32)
+    free = np.zeros(steps, np.float32)
+    log_scale = 0.0
+    for _ in range(samples):
+        for s in range(steps):
+            solver = make_solver()
+            solver.history = state_module.History(
+                torch.from_numpy(pre["g"][s])[None],
+                torch.from_numpy(pre["u"][s])[None],
+                torch.from_numpy(np.asarray(pre["log_scale"][s], np.float32))[None, None],
+            )
+            if solver.config.dat:
+                solver.take_snapshot(np.asarray(pre["snapshot"][s], np.float32))
+            state = {
+                "positions": ulp_perturbed(pre["positions"][s], rng),
+                "velocity": pre["velocity"][s].copy(),
+                "previous_velocity": pre["previous_velocity"][s].copy(),
+            }
+            solver.step(state, pin_targets=pin_targets)
+            forced[s] = max(forced[s], float(np.abs(state["positions"] - trajectory[s]).max()))
+        solver = make_solver()
+        _, perturbed, _ = run_reference_steps(solver, ulp_perturbed(x, rng), velocity, steps, pin_targets, 1e-4)
+        for s in range(steps):
+            free[s] = max(free[s], float(np.abs(perturbed[s] - trajectory[s]).max()))
+        log_scale = max(log_scale, float(np.abs(solver.history.log_scale[0, 0].numpy() - final).max()))
+    return forced, free, log_scale
+
+
+def make_tet_step_fixtures(out_dir: Path) -> None:
+    """Volumetric solver steps: upstream's two beam scenes (examples/scenes.py _layered_beam_scene
+    with the beam-*-ratio configs, DAT off) and a tilted tet box dropped on the ground with DAT
+    and an all-candidate surface pair set (the squishy-ball configuration)."""
+    import reference_step
+
+    wp.init()
+    net, cfg = load_network()
+    config_module = upstream.module("config")
+    model_module = upstream.module("model")
+    cuboid = upstream_cuboid_tets()
+
+    def beam(vertical, band_young=None, band_densities=None, young=1e4):
+        nx, ny, nz, cell, bands = 16, 2, 2, 0.025, 8
+        rest_np, tets_np = cuboid(nx, ny, nz, cell)
+        dist = rest_np[:, 0].copy()
+        pin = dist < 1e-8
+        tet_band = np.floor(dist[tets_np].mean(1) / (nx * cell / bands)).astype(np.int64) % 2
+        if vertical:
+            rest_np = rest_np[:, [1, 0, 2]].copy()
+            rest_np[:, 1] *= -1.0
+        density = None
+        stiffness = None
+        if band_densities is not None:
+            density = torch.from_numpy(np.asarray(band_densities, np.float32)[tet_band])
+        if band_young is not None:
+            youngs = np.asarray(band_young, np.float64)
+            stiffness = torch.from_numpy((youngs[tet_band] / young).astype(np.float32))
+        material = {"density": 1000.0, "young_modulus": young, "poisson_ratio": 0.3, "lame_shift": False}
+        physics = {"dt": 1 / 120, "gravity": 9.81, "damping_rate": 8.0}
+        physics |= {"body_contact_stiffness": 0.0, "cloth_contact_stiffness": 0.0}
+        return rest_np.astype(np.float32), tets_np.astype(np.int64), pin, material, physics, density, stiffness
+
+    cases = {}
+    rest, tets, pin, material, physics, density, stiffness = beam(False, band_young=[1e4, 1e6])
+    cases["beam_stiffness"] = (rest, tets, pin, material, physics, density, stiffness, None, 12)
+    rest, tets, pin, material, physics, density, stiffness = beam(True, band_densities=[10.0, 1000.0], young=1e5)
+    cases["beam_mass"] = (rest, tets, pin, material, physics, density, stiffness, None, 12)
+
+    # A 3 x 3 x 3-cell box (6 cm), tilted, falling at 0.5 m/s onto the ground at y = 0.
+    rest64, box_tets = cuboid(3, 3, 3, 0.02)
+    angle_x, angle_z = np.radians(20.0), np.radians(35.0)
+    rx = np.array([[1, 0, 0], [0, np.cos(angle_x), -np.sin(angle_x)], [0, np.sin(angle_x), np.cos(angle_x)]])
+    rz = np.array([[np.cos(angle_z), -np.sin(angle_z), 0], [np.sin(angle_z), np.cos(angle_z), 0], [0, 0, 1]])
+    box = (rest64 - 0.03) @ (rz @ rx).T
+    box[:, 1] += 0.003 - box[:, 1].min()
+    material = {"density": 1000.0, "young_modulus": 1e5, "poisson_ratio": 0.4, "lame_shift": True}
+    cases["tet_drop"] = (box.astype(np.float32), box_tets.astype(np.int64), None, material, {}, None, None, 0.0, 8)
+
+    for name, (rest, tets, pin, material, physics, density, stiffness, ground_y, steps) in cases.items():
+        pinned = None if pin is None else torch.from_numpy(pin)
+        builder = model_module.TetModelBuilder(
+            torch.from_numpy(rest),
+            torch.from_numpy(tets),
+            pinned=pinned,
+            tet_density=density,
+            tet_stiffness_scale=stiffness,
+        )
+        model = builder.build(config_module.TetMaterial(**material), config_module.PhysicsConfig(**physics))
+        x = model.rest.numpy().copy()
+        velocity = np.zeros_like(x)
+        body = None
+        if ground_y is not None:
+            points = x[:, None, :].copy()
+            points[:, 0, 1] = ground_y
+            normals = np.zeros_like(points)
+            normals[:, 0, 1] = 1.0
+            body = (points, np.zeros_like(points), normals)
+            velocity[:, 1] = -0.5
+            surface = np.unique(model.faces.numpy())
+            vt, ee = all_candidate_pairs(model.faces.numpy(), model.edges.numpy(), len(x))
+            vt = vt[np.isin(vt[:, 0], surface)]
+            pairs = reference_step.Pairs(vt, ee)
+            config = reference_step.StepConfig(
+                iterations=15, query_radius=0.005, gamma=0.85, initialization="adaptive", reuse_contacts=True
+            )
+        else:
+            vt = ee = np.zeros((0, 2), np.int32)
+            pairs = reference_step.Pairs(vt, ee)
+            config = reference_step.StepConfig(iterations=15, initialization="adaptive", dat=False)
+
+        def make_solver(model=model, pairs=pairs, config=config, body=body):
+            return reference_step.ReferenceSolver(model, net, lambda _p: pairs, config, body=body)
+
+        solver = make_solver()
+        pin_targets = None if pin is None else x[pin]
+        state, trajectory, pre = run_reference_steps(solver, x, velocity, steps, pin_targets, cfg["initial_scale"])
+        final_log_scale = solver.history.log_scale[0, 0].numpy()
+        forced, free, log_sensitivity = step_sensitivity(
+            make_solver, x, velocity, pre, trajectory, final_log_scale, pin_targets, np.random.default_rng(5)
+        )
+        phys = model.config
+        tensors = {
+            "rest": rest,
+            "tets": tets,
+            "pinned": np.zeros(len(rest), np.int32) if pin is None else pin.astype(np.int32),
+            "material": [
+                material["young_modulus"],
+                material["poisson_ratio"],
+                float(material["lame_shift"]),
+                material["density"],
+            ],
+            "density": np.zeros(0, np.float32) if density is None else density.numpy(),
+            "stiffness_scale": np.zeros(0, np.float32) if stiffness is None else stiffness.numpy(),
+            "physics": [
+                phys.dt,
+                phys.gravity,
+                phys.damping_rate,
+                phys.body_contact_stiffness,
+                phys.cloth_contact_stiffness,
+            ],
+            "x": x,
+            "velocity": velocity,
+            "vt": vt,
+            "ee": ee,
+            "config": [
+                config.iterations,
+                INIT_CODES[config.initialization],
+                int(config.reuse_contacts),
+                int(config.dat),
+            ],
+            "dat": [config.query_radius, config.gamma],
+            "expected.positions": np.stack(trajectory),
+            "expected.velocity": state["velocity"],
+            "expected.log_scale": final_log_scale,
+            "sensitivity.forced": forced,
+            "sensitivity.free": free,
+            "sensitivity.log_scale": [log_sensitivity],
+            **{f"pre.{key}": np.stack([np.asarray(v, np.float32) for v in values]) for key, values in pre.items()},
+        }
+        if body is not None:
+            tensors["body.points"], tensors["body.displacement"], tensors["body.normals"] = body
+        nta.save(out_dir / f"step_{name}.nta", tensors)
+        print(f"step_{name}: 1-ulp sensitivity per step (forced) {np.array2string(forced, precision=2)}")
+        print(f"step_{name}: 1-ulp sensitivity per step (free)   {np.array2string(free, precision=2)}")
+
+
 def main() -> None:
     out_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else REPO_ROOT / "tests" / "fixtures"
     torch.manual_seed(0)
@@ -691,6 +899,7 @@ def main() -> None:
     make_dat_fixtures(out_dir)
     make_step_fixtures(out_dir)
     make_tet_fixtures(out_dir)
+    make_tet_step_fixtures(out_dir)
     for path in sorted(out_dir.glob("*.nta")):
         print(f"{path.relative_to(REPO_ROOT)}  {path.stat().st_size} bytes")
 

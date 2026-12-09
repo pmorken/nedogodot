@@ -39,6 +39,7 @@ class StepConfig:
     gamma: float = 0.85
     initialization: str = "adaptive"
     reuse_contacts: bool = True
+    dat: bool = True  # False: upstream's DAT-less path (needs cloth contact stiffness 0)
 
 
 class ReferenceSolver:
@@ -53,8 +54,12 @@ class ReferenceSolver:
         self.dat = upstream.module("collision.dat")
         self.network_module = upstream.module("nn.network")
         self.state_module = upstream.module("state")
+        self.tet = upstream.module("energy.tet") if model.tets is not None else None
+        if not config.dat and model.config.cloth_contact_stiffness != 0.0:
+            raise ValueError("the DAT-less reference path needs cloth_contact_stiffness = 0")
         loops = torch.arange(len(model.rest)).expand(2, -1)
-        edges = torch.cat((model.edges.T, model.edges.T.flip(0), loops), dim=1)
+        graph_edges = model.edges if model.graph_edges is None else model.graph_edges
+        edges = torch.cat((graph_edges.T, graph_edges.T.flip(0), loops), dim=1)
         self.graph = self.network_module.MeshGraph.build(edges, len(model.rest))
         self.pin_indices = model.pinned.nonzero().flatten().numpy()
         self.faces = _wp(model.faces.numpy().astype(np.int32), wp.int32)
@@ -82,14 +87,15 @@ class ReferenceSolver:
             + [points, displacement, normals, phys.body_contact_radius, phys.body_contact_stiffness]
             + [material.friction, epsilon, grad],
         )
-        wp.launch(
-            k.elasticity_gradient,
-            max(len(model.faces), len(model.bending_indices)),
-            device=DEVICE,
-            inputs=[x_wp, self.faces, _wp(model.dm_inverse), _wp(model.face_area)]
-            + [_wp(model.bending_indices.int(), wp.int32), _wp(model.bending_weight), material.tri_ke, bulk, slope]
-            + [grad],
-        )
+        if model.tets is None:  # Energy.has_cloth_elasticity
+            wp.launch(
+                k.elasticity_gradient,
+                max(len(model.faces), len(model.bending_indices)),
+                device=DEVICE,
+                inputs=[x_wp, self.faces, _wp(model.dm_inverse), _wp(model.face_area)]
+                + [_wp(model.bending_indices.int(), wp.int32), _wp(model.bending_weight), material.tri_ke, bulk, slope]
+                + [grad],
+            )
         if phys.cloth_contact_stiffness != 0.0 and (len(pairs.vt) or len(pairs.ee)):
             face_spheres = wp.zeros(len(model.faces), dtype=wp.vec4, device=DEVICE)
             edge_spheres = wp.zeros(len(model.edges), dtype=wp.vec4, device=DEVICE)
@@ -120,6 +126,18 @@ class ReferenceSolver:
                     inputs=[x_wp, current_wp, self.edges, edge_spheres, a, b, radius, stiffness, friction, epsilon]
                     + [1e-5, no_counts, len(pairs.ee), grad],
                 )
+        if self.tet is not None:  # TetEnergy.gradient adds the tet term after the base gradient
+            mu, lam = model.tet_material.lame
+            weight = model.tet_volume
+            if model.tet_stiffness_scale is not None:
+                weight = weight * model.tet_stiffness_scale
+            wp.launch(
+                self.tet._tet_gradient,
+                len(model.tets),
+                device=DEVICE,
+                inputs=[x_wp, _wp(model.tets.numpy().astype(np.int32), wp.int32), _wp(model.tet_dm_inverse, wp.mat33)]
+                + [_wp(weight), mu, lam, grad],
+            )
         return grad.numpy()
 
     # -- DAT ------------------------------------------------------------------------------------
@@ -201,17 +219,22 @@ class ReferenceSolver:
         if previous_velocity is None:
             previous_velocity = velocity.copy()
         inertial, target = self.predict(positions, velocity, previous_velocity, pin_targets)
-        if not self.config.reuse_contacts or self.snapshot is None:
-            self.take_snapshot(positions)
-        if target is not inertial:
-            candidate = positions.copy()
-            for _ in range(8):
-                candidate, refresh = self.project(target, candidate)
-                if not refresh:
-                    break
-                self.take_snapshot(candidate)
+        if not self.config.dat:
+            # Solver.prepare without DAT and with zero cloth contact stiffness: no pairs.
+            self.snapshot = (positions.copy(), Pairs(np.zeros((0, 2), np.int32), np.zeros((0, 2), np.int32)))
+            candidate = target.copy()
         else:
-            candidate = self.truncate(inertial, positions)
+            if not self.config.reuse_contacts or self.snapshot is None:
+                self.take_snapshot(positions)
+            if target is not inertial:
+                candidate = positions.copy()
+                for _ in range(8):
+                    candidate, refresh = self.project(target, candidate)
+                    if not refresh:
+                        break
+                    self.take_snapshot(candidate)
+            else:
+                candidate = self.truncate(inertial, positions)
         if self.history is None:
             self.history = self.network.initial_history(torch.from_numpy(positions)[None])
 
@@ -227,13 +250,14 @@ class ReferenceSolver:
             proposal = candidate + update[0].numpy()
             if len(self.pin_indices):
                 proposal[self.pin_indices] = pin_targets
-            proposal = self.truncate(proposal, candidate)
+            if self.config.dat:
+                proposal = self.truncate(proposal, candidate)
             # Solver.clamp_log_scale: with DAT the stored log scale is capped at DAT's step budget.
-            max_log_scale = math.log(0.5 * self.config.gamma * self.config.query_radius)
+            log_scale = history.log_scale
+            if self.config.dat:
+                log_scale = log_scale.clamp_max(math.log(0.5 * self.config.gamma * self.config.query_radius))
             self.history = self.state_module.History(
-                history.last_gradient,
-                torch.from_numpy(proposal - candidate)[None],
-                history.log_scale.clamp_max(max_log_scale),
+                history.last_gradient, torch.from_numpy(proposal - candidate)[None], log_scale
             )
             candidate = proposal
 

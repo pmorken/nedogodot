@@ -340,8 +340,9 @@ include; the rigs use generated meshes with the same configurations instead.
    Golden data from upstream's `TetModelBuilder` and `TetEnergy`, finite differences, rest and
    inversion tests. `rigs/tet_inspector.tscn` shows the generated meshes. *Done.*
 2. CPU solver for tets: tet-graph network edges, surface-only detection with rest exclusion, golden
-   step trajectories (upstream's beam scenes and a ball dropped on the ground with DAT), analytic
-   sag, inverted tets recovering.
+   step trajectories (upstream's beam scenes and a tet box dropped on the ground with DAT), analytic
+   stretch of a hanging column, flattened and inverted tets recovering. `NedoTetDemo` and
+   `rigs/soft_lab.tscn` run preset scenes before the node exists. *Done.*
 3. `NedoSoftBody3D` on the CPU: tet mesh resource with importers (TetGen `.node` / `.ele`, Gmsh
    `.msh`, JSON) and generated shapes, material presets (including a gel), pins, colliders, the
    surface as render mesh. `rigs/soft_drop.tscn`, `rigs/soft_beam.tscn`.
@@ -358,6 +359,19 @@ include; the rigs use generated meshes with the same configurations instead.
   (at the cube's corners), and they get thinner as the mesh gets finer (volume ratio 170 at 24
   cells). Mirroring the Kuhn split per octant keeps a vertex off the surface in every tet; tet
   volumes then stay within a factor of 1.4 at any resolution.
+- *Golden steps of stiff scenes need a measured tolerance:* upstream's stiffness-ratio beam (bands of
+  10 kPa and 1 MPa, 15 iterations) is far from converged, so a 1-ulp change of the start positions
+  moves upstream's own first step by about 40 um and a free run by 0.7 mm after 12 steps. The tet
+  fixtures record that 1-ulp sensitivity (the largest of three perturbations) per step; the C++
+  must match within 4x it, as the GPU solver checks do.
+- *Without the Lame shift, Stable Neo-Hookean is softer than its Young's modulus:* it linearises to
+  Lame parameters (mu, lambda - mu), so with lame_shift = false (upstream's beam and teapot configs)
+  the small-strain modulus is about 0.9 E at Poisson 0.3. A hanging column matches
+  rho g L^2 / (2 E) to 0.1% with the shift and the softer modulus to 2% without.
+- *Stable Neo-Hookean has a minimum at F = 0:* near a fully collapsed tet the energy behaves like
+  mu / 2 |F|^2 (the cofactor term is cubic), so a body whose vertices are scattered over its bounds
+  (upstream's teapot-random start) can collapse into a point and stay there. Upstream's own step
+  does the same on a scattered box; strongly jittered (partly inverted) and flattened bodies recover.
 
 ## Phase 4: Colliders and interaction
 

@@ -24,22 +24,45 @@ float max_log_scale(const SolverConfig &config) {
 ClothSolver::ClothSolver(const ClothModel &model, const NetworkWeights &weights, PhysicsParams physics,
                          SolverConfig config)
     : model_(model), weights_(weights), physics_(physics), config_(config),
-      graph_(MeshGraph::from_edges(model.edges, model.vertex_count())), optimizer_(weights_), dat_(config.dat),
+      graph_(MeshGraph::from_edges(model.network_edges(), model.vertex_count())), optimizer_(weights_),
+      dat_(config.dat),
       filter_(ContactFilter::build(model.faces, model.edges, model.vertex_count(), config.filter_rings)) {
   for (size_t v = 0; v < model_.pinned.size(); ++v) {
     if (model_.pinned[v] != 0) {
       pin_indices_.push_back(static_cast<int32_t>(v));
     }
   }
-  detector_ = [this](const std::vector<Vec3> &positions, ContactPairs &out) {
+  if (model_.is_volumetric()) {
+    std::vector<uint8_t> on_surface(model_.vertex_count(), 0);
+    for (const auto &f : model_.faces) {
+      for (const int32_t v : f) {
+        on_surface[static_cast<size_t>(v)] = 1;
+      }
+    }
+    for (size_t v = 0; v < on_surface.size(); ++v) {
+      if (on_surface[v] != 0) {
+        surface_vertices_.push_back(static_cast<int32_t>(v));
+      }
+    }
+  }
+  const auto detection = [this](const std::vector<Vec3> &positions, float radius) {
     DetectionInput in;
     in.positions = &positions;
     in.faces = &model_.faces;
     in.edges = &model_.edges;
     in.filter = &filter_;
-    in.radius = config_.dat.query_radius;
+    in.query_vertices = contact_vertices();
+    in.radius = radius;
     in.edge_epsilon = physics_.edge_epsilon;
-    detect_contacts(in, out, parallel_);
+    return in;
+  };
+  if (model_.is_volumetric() && config_.rest_exclusion_radius > 0.0F) {
+    ContactPairs at_rest;
+    detect_contacts(detection(model_.rest, config_.rest_exclusion_radius), at_rest);
+    filter_.exclude(at_rest);
+  }
+  detector_ = [this, detection](const std::vector<Vec3> &positions, ContactPairs &out) {
+    detect_contacts(detection(positions, config_.dat.query_radius), out, parallel_);
   };
   reset(model_.rest, std::vector<Vec3>(model_.vertex_count()));
 }
