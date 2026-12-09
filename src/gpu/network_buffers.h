@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 #include "gpu_device.h"
@@ -59,6 +60,8 @@ struct NetworkState {
   Buffer norm_a;        // float[N * W]
   Buffer norm_b;        // float[N * W]
   Buffer direction;     // vec3[N]
+  // Cap on the stored log step size (max_log_scale in cloth_solver.h); +inf leaves it unbounded.
+  float max_log_scale = std::numeric_limits<float>::infinity();
 
   // Fresh history (History::zeros): zero last gradient / update, log_scale = log(initial_scale).
   static NetworkState create(Device &device, const Network &network, uint32_t vertex_count);

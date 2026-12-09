@@ -1,6 +1,7 @@
 #include "kernel_checks.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <iterator>
@@ -362,7 +363,7 @@ CheckResult check_network(Device &device, const NetworkWeights &weights, uint32_
                           std::mt19937 &rng) {
   CheckResult result;
   result.kernel = "network";
-  result.variant = warm ? "warm history" : "fresh history";
+  result.variant = warm ? "warm history, capped" : "fresh history";
   const int side = std::max(2, static_cast<int>(std::ceil(std::sqrt(static_cast<double>(vertex_count)))));
   ClothModel model;
   const Status status = make_grid_cloth(side, 0.5F, ClothMaterial{}, model);
@@ -409,6 +410,20 @@ CheckResult check_network(Device &device, const NetworkWeights &weights, uint32_
   }
   NetworkState state = NetworkState::create(device, network, static_cast<uint32_t>(n));
   state.set_history(history);
+  // Warm: cap the stored log step at its middle axis, so one axis is capped and one is not
+  // (Solver.max_log_scale). The update must still use the uncapped step.
+  Vec3d want_log = reference.log_scale;
+  Vec3 cpu_log = cpu_next.log_scale;
+  if (warm) {
+    std::array<double, 3> sorted{want_log.x, want_log.y, want_log.z};
+    std::sort(sorted.begin(), sorted.end());
+    state.max_log_scale = static_cast<float>(sorted[1]);
+    const double cap = state.max_log_scale;
+    want_log = {std::min(want_log.x, cap), std::min(want_log.y, cap), std::min(want_log.z, cap)};
+    for (int k = 0; k < 3; ++k) {
+      cpu_log[k] = std::min(cpu_log[k], state.max_log_scale);
+    }
+  }
   std::vector<int32_t> pinned_ints(pinned.begin(), pinned.end());
   const Buffer b_gradient = Buffer::from_vec3(device, gradient);
   const Buffer b_pinned = Buffer::from_ints(device, pinned_ints);
@@ -434,8 +449,8 @@ CheckResult check_network(Device &device, const NetworkWeights &weights, uint32_
   // The history left on the GPU: the masked gradient exactly, the update as returned, and a
   // log step within the same float tolerance as the CPU's.
   const History gpu_next = state.history();
-  const double log_error = max_abs_difference({gpu_next.log_scale}, {reference.log_scale});
-  const double cpu_log_error = max_abs_difference({cpu_next.log_scale}, {reference.log_scale});
+  const double log_error = max_abs_difference({gpu_next.log_scale}, {want_log});
+  const double cpu_log_error = max_abs_difference({cpu_log}, {want_log});
   if (log_error > std::max(kFloatErrorFactor * cpu_log_error, 1e-6)) {
     result.passed = false;
     result.error = "log_scale error " + std::to_string(log_error);

@@ -228,8 +228,12 @@ class ReferenceSolver:
             if len(self.pin_indices):
                 proposal[self.pin_indices] = pin_targets
             proposal = self.truncate(proposal, candidate)
+            # Solver.clamp_log_scale: with DAT the stored log scale is capped at DAT's step budget.
+            max_log_scale = math.log(0.5 * self.config.gamma * self.config.query_radius)
             self.history = self.state_module.History(
-                history.last_gradient, torch.from_numpy(proposal - candidate)[None], history.log_scale
+                history.last_gradient,
+                torch.from_numpy(proposal - candidate)[None],
+                history.log_scale.clamp_max(max_log_scale),
             )
             candidate = proposal
 

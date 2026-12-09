@@ -34,6 +34,12 @@ struct SolverConfig {
   float damping_rate = 0.0F;  // velocity damping per second: v *= exp(-rate * dt)
 };
 
+// Upper bound on the log step size the optimizer history carries to the next iteration: with DAT,
+// log(gamma * query_radius / 2), DAT's per-step motion budget, so the learned scale cannot run away
+// (upstream Solver.max_log_scale); unbounded (+inf) without DAT. The iteration that produced a
+// larger scale still applies it; only the stored history is capped.
+[[nodiscard]] float max_log_scale(const SolverConfig &config);
+
 // Fills `out` with the contact snapshot pairs for `positions`.
 using ContactDetector = std::function<void(const std::vector<Vec3> &positions, ContactPairs &out)>;
 

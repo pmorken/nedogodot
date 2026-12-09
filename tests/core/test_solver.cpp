@@ -1,5 +1,7 @@
 #include "cloth_solver.h"
 
+#include <cmath>
+
 #include "test_support.h"
 #include "thread_executor.h"
 
@@ -132,6 +134,15 @@ TEST_CASE("solver steps match the upstream-composed reference (golden)") {
       }
     }
   }
+}
+
+TEST_CASE("the stored log step is capped at DAT's budget only with self-collision") {
+  nedo::SolverConfig config;
+  config.dat.query_radius = 0.02F;
+  config.dat.gamma = 0.85F;
+  CHECK(nedo::max_log_scale(config) == doctest::Approx(std::log(0.5 * 0.85 * 0.02)).epsilon(1e-6));
+  config.self_collision = false;
+  CHECK(std::isinf(nedo::max_log_scale(config)));
 }
 
 TEST_CASE("solver state round-trips through state() / set_state()") {

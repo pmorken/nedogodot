@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace nedo {
 
@@ -10,6 +11,15 @@ namespace {
 constexpr int kMaxInitialProjections = 8; // upstream Solver.prepare
 
 } // namespace
+
+float max_log_scale(const SolverConfig &config) {
+  if (!config.self_collision) {
+    return std::numeric_limits<float>::infinity();
+  }
+  // Upstream computes this in double (math.log) and hands it to float32 kernels.
+  return static_cast<float>(
+      std::log(0.5 * static_cast<double>(config.dat.gamma) * static_cast<double>(config.dat.query_radius)));
+}
 
 ClothSolver::ClothSolver(const ClothModel &model, const NetworkWeights &weights, PhysicsParams physics,
                          SolverConfig config)
@@ -174,6 +184,10 @@ StepStats ClothSolver::step(const StepControl &control) {
     // History keeps the network's raw gradient and log scale, but the *applied* update.
     for (size_t i = 0; i < n; ++i) {
       next.last_update[i] = projected[i] - candidate[i];
+    }
+    const float cap = max_log_scale(config_);
+    for (int k = 0; k < 3; ++k) {
+      next.log_scale[k] = std::min(next.log_scale[k], cap);
     }
     history_ = next;
     candidate.swap(projected);

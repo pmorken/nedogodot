@@ -447,6 +447,7 @@ bool GpuClothSolver::record_step(Commands &commands, bool separate_target, const
   inputs.body = body;
   inputs.contacts = self_collision ? contacts_.get() : nullptr;
   const CountPush propose_push{n_, 0, {0, 0}};
+  network_state_->max_log_scale = max_log_scale(config_);
   for (int it = 0; it < config_.iterations; ++it) {
     if (!cloth_gradient(d, commands, *cloth_, physics_, inputs, gradient_, error)) {
       return false;

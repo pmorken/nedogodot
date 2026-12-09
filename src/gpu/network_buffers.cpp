@@ -71,7 +71,8 @@ struct ScalePush {
   uint32_t width;
   LinearOffsets scale0;
   LinearOffsets scale1;
-  uint32_t pad[2];
+  float max_log_scale;
+  uint32_t pad;
 };
 static_assert(sizeof(ScalePush) == 32, "must match network_scale.glsl");
 
@@ -228,7 +229,7 @@ bool network_forward(Device &device, Commands &commands, const Network &network,
     commands.barrier();
   }
 
-  const ScalePush scale_push{n, w, network.scale0, network.scale1, {0, 0}};
+  const ScalePush scale_push{n, w, network.scale0, network.scale1, state.max_log_scale, 0};
   if (enabled(NetworkStage::Scale)) {
     commands.dispatch_groups(*scale, {&network.weights, normed, &state.scale_state}, &scale_push, sizeof(scale_push),
                              1);

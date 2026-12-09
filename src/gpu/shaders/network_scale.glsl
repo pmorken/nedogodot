@@ -2,7 +2,9 @@
 // Global step-size controller, one workgroup: the vertex mean of the output-normalised hidden state
 // (the head's per-tile sums added in tile order; the CPU sums vertices one by one, so results differ
 // by rounding), Linear -> SiLU -> Linear(3), then
-//   log_scale = max(log_scale + 2 tanh(c / 2) - 1, -20),  step = exp(log_scale).
+//   log_scale = max(log_scale + 2 tanh(c / 2) - 1, -20),  step = exp(log_scale),
+// and stores min(log_scale, max_log_scale) for the next iteration (the step uses the uncapped one;
+// upstream Solver.max_log_scale).
 // The tile-shaped layer macros are reused with only row 0 meaningful (other rows are zero).
 //
 // scale_state (in/out): [log_scale.xyz, step.xyz, unused, unused]
@@ -23,8 +25,8 @@ layout(push_constant, std430) uniform Params {
 	uint scale0_b;
 	uint scale1_w;
 	uint scale1_b;
+	float max_log_scale;
 	uint pad0;
-	uint pad1;
 }
 params;
 
@@ -56,7 +58,7 @@ void main() {
 	if (tid < 3u) {
 		float c = 2.0 * tanh(controller[tid] / 2.0) - 1.0;
 		float log_scale = max(scale_state[tid] + c, NET_MIN_LOG_SCALE);
-		scale_state[tid] = log_scale;
+		scale_state[tid] = min(log_scale, params.max_log_scale);
 		scale_state[3u + tid] = exp(log_scale);
 	}
 }
