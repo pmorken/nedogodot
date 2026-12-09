@@ -75,7 +75,8 @@ void detect_contacts(const DetectionInput &input, ContactPairs &out, const Paral
 // O(n^2) reference used by tests.
 void detect_contacts_brute_force(const DetectionInput &input, ContactPairs &out);
 
-// Counts (edge, triangle) pairs that intersect (sharing no vertex). Zero means intersection-free.
+// Counts (edge, triangle) pairs that cross strictly (sharing no vertex): touching or grazing
+// within float precision is not counted. Zero means intersection-free.
 size_t count_intersections(const std::vector<Vec3> &positions, const std::vector<std::array<int32_t, 3>> &faces,
                            const std::vector<std::array<int32_t, 2>> &edges);
 

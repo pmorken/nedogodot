@@ -64,3 +64,25 @@ and `nedo_2026-12-08.nedow`. Set `NedoCloth3D.weights_path` to choose; changing 
 runs keeps the simulation going. In measurements neither is better everywhere: 2026-12-08 settles
 freely hanging cloth a little faster, 2026-12-05 handles cloth landing on colliders better (see
 `docs/PLAN.md`, "Upstream sync"). In the rigs, W switches every cloth between them.
+
+## Soft bodies (NedoSoftBody3D)
+
+- **Shape:** a generated box or ball (`shape`, `size` / `radius`, `resolution`), or a `NedoTetMesh`.
+  To use your own model, tetrahedralise it (TetGen, fTetWild or Gmsh can) and set the mesh's
+  `source_file` in the inspector to the `.msh` (Gmsh, ASCII format 2 or 4), `.node` / `.ele`
+  (TetGen) or `.json` file: the data is copied into the resource, so the file is not needed at
+  runtime. `NedoTetMesh.load_file()` reads a file from script instead; files read at runtime must
+  be included in an export (add `*.msh, *.node, *.ele` to the export's non-resource filter).
+- **Material:** presets set Young's modulus, Poisson's ratio and density: Gel (15 kPa), Soft rubber
+  (100 kPa, upstream's squishy ball), Rubber (1 MPa), Foam (50 kPa, light). Editing a value
+  switches to Custom. `lame_shift` (on by default, as upstream's squishy ball) makes the body as
+  stiff as its Young's modulus; off, it is about 10% softer (upstream's beam demos).
+- **Per tet / per vertex:** `NedoTetMesh.tet_density` and `tet_stiffness_scale` vary the material
+  inside one body (the banded beams in `rigs/soft_beam.tscn`); `vertex_colors` paints the surface
+  for a material with vertex colours as albedo.
+- **Contact:** the floor and other colliders push with `collider_stiffness` per vertex (10000 by
+  default for soft bodies); heavy or coarse bodies press further in, so raise it if they sink.
+- **Cost:** soft bodies run on the CPU until the GPU port (Phase 3 chunk 5): a 343-vertex ball
+  takes about 8 ms per step, 40 ms per frame at 5 substeps. Keep `resolution` low, or raise
+  `time_step` (1/120 s halves the substeps; fine without self-contact).
+

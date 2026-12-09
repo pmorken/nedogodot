@@ -1,0 +1,179 @@
+extends NedoTestCase
+## Integration tests for NedoSoftBody3D and NedoTetMesh (CPU backend; the GPU path is chunk 5).
+
+const ASSETS := "res://rigs/assets/tet/"
+
+
+func _make_ball(radius: float, resolution: int, height: float) -> NedoSoftBody3D:
+	var body := NedoSoftBody3D.new()
+	body.shape = NedoSoftBody3D.SHAPE_BALL
+	body.radius = radius
+	body.resolution = resolution
+	body.position = Vector3(0, height, 0)
+	return body
+
+
+func _add_floor() -> void:
+	var floor_body := StaticBody3D.new()
+	var shape := CollisionShape3D.new()
+	shape.shape = WorldBoundaryShape3D.new()
+	floor_body.add_child(shape)
+	add_to_tree(floor_body)
+
+
+func test_generated_shapes_build() -> void:
+	var ball := _make_ball(0.1, 4, 0.5)
+	add_to_tree(ball)
+	check(ball.simulate_steps(1), "ball: %s" % ball.get_last_error())
+	check_eq(ball.get_simulated_vertex_count(), 125, "4-cell ball vertices")
+	check_eq(ball.get_tet_count(), 384, "4-cell ball tets")
+	var box := NedoSoftBody3D.new()
+	box.shape = NedoSoftBody3D.SHAPE_BOX
+	box.size = Vector3(0.4, 0.1, 0.2)
+	box.resolution = 8
+	add_to_tree(box)
+	check(box.simulate_steps(1), "box: %s" % box.get_last_error())
+	check_eq(box.get_simulated_vertex_count(), 9 * 3 * 5, "8 x 2 x 4-cell box vertices")
+	check(box.mesh != null and box.mesh.get_surface_count() == 1, "the box renders its surface")
+
+
+func test_ball_falls_onto_the_floor_and_rests_on_it() -> void:
+	_add_floor()
+	var ball := _make_ball(0.1, 4, 0.2)
+	add_to_tree(ball)
+	for i in 6:  # 1.2 s at 1/300 s per step
+		check(ball.simulate_steps(60), ball.get_last_error())
+	var lowest := INF
+	var highest := -INF
+	for p in ball.get_simulated_positions():
+		lowest = minf(lowest, p.y)
+		highest = maxf(highest, p.y)
+	check(lowest > -0.001, "ball sank into the floor: lowest %f" % lowest)
+	check(lowest < 0.01, "ball should rest on the floor: lowest %f" % lowest)
+	check(highest > 0.15, "ball collapsed: height %f" % highest)
+	check_eq(ball.count_inverted_tets(), 0, "inverted tets")
+	check_eq(ball.count_self_intersections(), 0, "self-intersections")
+
+
+func test_pinned_vertices_hold_and_follow_the_node() -> void:
+	var box := NedoSoftBody3D.new()
+	box.shape = NedoSoftBody3D.SHAPE_BOX
+	box.size = Vector3(0.3, 0.05, 0.05)
+	box.resolution = 6
+	box.self_collision = false
+	add_to_tree(box)
+	var pinned := box.pin_vertices_in_box(AABB(Vector3(-0.16, -0.1, -0.1), Vector3(0.02, 0.2, 0.2)))
+	check_eq(pinned, 4, "the -x end face has 2 x 2 vertices")
+	box.simulate_steps(60)
+	var rest := box.get_generated_tet_mesh().vertices
+	var positions := box.get_simulated_positions()
+	for i in box.pinned_vertices:
+		check(positions[i].distance_to(rest[i]) < 1e-5, "pinned vertex %d moved" % i)
+	var tip_sag := 0.0
+	for i in rest.size():
+		if rest[i].x > 0.14:
+			tip_sag = maxf(tip_sag, rest[i].y - positions[i].y)
+	check(tip_sag > 0.001, "the free end should sag under gravity (%f m)" % tip_sag)
+	box.position = Vector3(0, 1, 0)
+	box.simulate_steps(10)
+	positions = box.get_simulated_positions()
+	check(
+		(
+			positions[box.pinned_vertices[0]].distance_to(
+				rest[box.pinned_vertices[0]] + Vector3(0, 1, 0)
+			)
+			< 1e-4
+		),
+		"pins follow the node"
+	)
+
+
+func test_material_presets_and_live_changes() -> void:
+	var ball := _make_ball(0.1, 4, 0.5)
+	check_eq(ball.material_preset, NedoSoftBody3D.PRESET_SOFT_RUBBER, "default preset")
+	check_eq(ball.young_modulus, 1.0e5, "soft rubber E")
+	ball.material_preset = NedoSoftBody3D.PRESET_GEL
+	check_eq(ball.young_modulus, 1.5e4, "gel E")
+	check(is_equal_approx(ball.poisson_ratio, 0.45), "gel Poisson %f" % ball.poisson_ratio)
+	ball.young_modulus = 2.0e4
+	check_eq(ball.material_preset, NedoSoftBody3D.PRESET_CUSTOM, "editing E switches to Custom")
+	add_to_tree(ball)
+	ball.simulate_steps(30)
+	var before := ball.get_simulated_positions()
+	ball.young_modulus = 3.0e5
+	ball.simulate_steps(0)
+	check_eq(ball.get_simulated_positions(), before, "a material change keeps the simulation")
+
+
+func test_gpu_backend_falls_back_to_cpu_for_now() -> void:
+	var ball := _make_ball(0.1, 2, 0.5)
+	check_eq(ball.backend, NedoDeformable3D.BACKEND_CPU, "soft bodies default to the CPU backend")
+	ball.backend = NedoDeformable3D.BACKEND_GPU
+	add_to_tree(ball)
+	check(ball.simulate_steps(1), ball.get_last_error())
+	check_eq(ball.get_active_backend(), NedoDeformable3D.BACKEND_CPU, "GPU falls back to the CPU")
+
+
+func test_tet_mesh_files_load() -> void:
+	var msh := NedoTetMesh.load_file(ASSETS + "torus.msh")
+	var tetgen := NedoTetMesh.load_file(ASSETS + "torus.node")
+	var json := NedoTetMesh.load_file(ASSETS + "bracket.json")
+	check(msh != null and tetgen != null and json != null, "example files load")
+	if msh == null or tetgen == null or json == null:
+		return
+	check_eq(msh.get_tet_count(), 1920, "torus.msh tets")
+	check_eq(tetgen.get_tet_count(), msh.get_tet_count(), "TetGen and Gmsh torus agree")
+	check_eq(tetgen.get_vertex_count(), msh.get_vertex_count(), "TetGen and Gmsh vertices agree")
+	check_eq(json.get_tet_count(), 336, "bracket.json tets")
+	for mesh in [msh, tetgen, json]:
+		check_eq(mesh.validate(), "", "imported meshes are valid")
+	var body := NedoSoftBody3D.new()
+	body.shape = NedoSoftBody3D.SHAPE_TET_MESH
+	body.tet_mesh = json
+	add_to_tree(body)
+	check(body.simulate_steps(3), body.get_last_error())
+	check_eq(body.get_simulated_vertex_count(), json.get_vertex_count(), "body uses the tet mesh")
+	# Voxel meshes are full of exactly touching (not crossing) primitives; tilted, rounding must not
+	# make them count as intersections.
+	var tilted := NedoSoftBody3D.new()
+	tilted.shape = NedoSoftBody3D.SHAPE_TET_MESH
+	tilted.tet_mesh = msh
+	tilted.transform = Transform3D(Basis.from_euler(Vector3(0.35, 0.0, 0.61)), Vector3(0, 0.55, 0))
+	add_to_tree(tilted)
+	check(tilted.simulate_steps(0), tilted.get_last_error())
+	check_eq(tilted.count_self_intersections(), 0, "tilted torus at rest")
+
+
+func test_tet_mesh_errors_are_reported() -> void:
+	var mesh := NedoTetMesh.new()
+	mesh.read_file("res://does/not/exist.msh")
+	check(mesh.get_last_error() != "", "missing file reported")
+	mesh.vertices = PackedVector3Array([Vector3.ZERO, Vector3.RIGHT, Vector3.UP, Vector3.BACK])
+	mesh.tets = PackedInt32Array([0, 1, 2, 7])
+	check(mesh.validate() != "", "out-of-range index reported")
+	mesh.tets = PackedInt32Array([0, 1, 2, 3])
+	check_eq(mesh.validate(), "", "a single tet is valid")
+	mesh.vertex_colors = PackedColorArray([Color.RED])
+	check(mesh.validate() != "", "wrong vertex colour count reported")
+	var body := NedoSoftBody3D.new()
+	body.shape = NedoSoftBody3D.SHAPE_TET_MESH
+	add_to_tree(body)
+	check(not body.simulate_steps(1), "a body without a tet mesh does not run")
+	check(
+		body.get_last_error().contains("tet_mesh"),
+		"error names tet_mesh: %s" % body.get_last_error()
+	)
+
+
+func test_tet_mesh_generators() -> void:
+	var box := NedoTetMesh.create_box(Vector3(0.4, 0.1, 0.2), 8)
+	var lo := Vector3.INF
+	var hi := -Vector3.INF
+	for p in box.vertices:
+		lo = lo.min(p)
+		hi = hi.max(p)
+	check(lo.is_equal_approx(Vector3(-0.2, -0.05, -0.1)), "box min %s" % lo)
+	check(hi.is_equal_approx(Vector3(0.2, 0.05, 0.1)), "box max %s" % hi)
+	var ball := NedoTetMesh.create_ball(0.1, 3)  # rounds up to 4
+	check_eq(ball.get_vertex_count(), 125, "ball resolution rounds up to even")
+	check(ball.get_surface_faces().size() == 12 * 16 * 3, "ball surface faces")

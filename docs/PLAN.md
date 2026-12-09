@@ -345,7 +345,11 @@ include; the rigs use generated meshes with the same configurations instead.
    `rigs/soft_lab.tscn` run preset scenes before the node exists. *Done.*
 3. `NedoSoftBody3D` on the CPU: tet mesh resource with importers (TetGen `.node` / `.ele`, Gmsh
    `.msh`, JSON) and generated shapes, material presets (including a gel), pins, colliders, the
-   surface as render mesh. `rigs/soft_drop.tscn`, `rigs/soft_beam.tscn`.
+   surface as render mesh. `rigs/soft_drop.tscn`, `rigs/soft_beam.tscn`. The node shares its base
+   class `NedoDeformable3D` (backends, pins, colliders, ticking, stats, rendering) with
+   `NedoCloth3D`; `NedoTetMesh` also carries per-tet density and stiffness and per-vertex colours;
+   bodies gained `time_step`, `collider_stiffness` and `contact_stiffness`. Example meshes from
+   `tools/examples/make_tet_examples.py` (`project/rigs/assets/tet`). *Done.*
 4. Embedded render meshes: a voxel tet mesh built from any closed mesh, the original mesh skinned to
    it with barycentric weights. `rigs/soft_recover.tscn` (shape recovering from flattened and
    randomised states), a jelly rig.
@@ -372,6 +376,15 @@ include; the rigs use generated meshes with the same configurations instead.
   mu / 2 |F|^2 (the cofactor term is cubic), so a body whose vertices are scattered over its bounds
   (upstream's teapot-random start) can collapse into a point and stay there. Upstream's own step
   does the same on a scattered box; strongly jittered (partly inverted) and flattened bodies recover.
+- *Heavy bodies need a stiffer collider contact:* collider contact is a per-vertex penalty, and
+  upstream's stiffness of 1000 (fine for cloth) lets a 4 kg ball resting on a few vertices sink
+  3-5 mm into the floor. `NedoSoftBody3D` defaults to 10000 (within 0.5 mm); self-contact keeps
+  upstream's 1000.
+- *The intersection counter must ignore touching:* a voxel mesh (the example torus) is full of
+  primitives that touch exactly without crossing. Tilted, rounding made the old closed
+  edge-through-triangle test count 2 "intersections" at rest, depending on the order of the cross
+  products. `count_intersections` now counts only strict crossings beyond float precision (a 1 um
+  penetration at 1 m still counts).
 
 ## Phase 4: Colliders and interaction
 

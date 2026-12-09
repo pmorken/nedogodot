@@ -1,0 +1,14 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://rigs/soft_drop.gd" id="1"]
+
+[sub_resource type="StandardMaterial3D" id="body_mat"]
+albedo_color = Color(0.95, 0.6, 0.35, 1)
+roughness = 0.6
+
+[node name="SoftDrop" type="Node3D"]
+script = ExtResource("1")
+
+[node name="Body" type="NedoSoftBody3D" parent="."]
+transform = Transform3D(0.8191520, 0.5735764, 0.0000000, -0.5389855, 0.7697511, 0.3420201, 0.1961747, -0.2801665, 0.9396926, 0, 0.55, 0)
+surface_material = SubResource("body_mat")

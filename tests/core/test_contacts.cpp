@@ -159,6 +159,20 @@ TEST_CASE("count_intersections detects crossing triangles and nothing else") {
     x[i].y += 1.0F; // lift the second triangle clear
   }
   CHECK(count_intersections(x, faces, edges) == 0);
+  // Touching (an endpoint exactly on the triangle) and grazing within float precision are not
+  // intersections; a crossing 1 mm deep is.
+  for (size_t i = 3; i < 6; ++i) {
+    x[i].y -= 1.5F; // second triangle from y = -1 to y = 0: its top edge lies in the first's plane
+  }
+  CHECK(count_intersections(x, faces, edges) == 0);
+  for (size_t i = 3; i < 6; ++i) {
+    x[i].y += 1e-9F;
+  }
+  CHECK(count_intersections(x, faces, edges) == 0);
+  for (size_t i = 3; i < 6; ++i) {
+    x[i].y += 1e-3F;
+  }
+  CHECK(count_intersections(x, faces, edges) > 0);
 
   std::vector<Vec3> sheet;
   const ClothModel model = crumpled_sheet(10, 0.0F, 1, sheet);

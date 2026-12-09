@@ -40,3 +40,24 @@ the scene; the HUD shows counts, timing, contacts, intersections and inverted te
 | 16 | Press 6 (hanging). | A 20 cm column pinned at the top stretches slightly and settles; after about 2 s the HUD reads a bottom stretch of about 9.8 mm against theory 9.81 mm. | ✅ |
 | 17 | Press P, wait, press P. | The simulation freezes and resumes; the real-time percentage is not dragged down by the pause. | ✅ |
 | 18 | Run `python tools/check.py`. | Every step ok (the unit step includes golden steps of upstream's beam scenes and a tet drop). | ✅ |
+
+## Chunk 3: NedoSoftBody3D and NedoTetMesh (`rigs/soft_drop.tscn`, `rigs/soft_beam.tscn`)
+
+Soft bodies run on the CPU for now (`backend` defaults to CPU; the GPU path is chunk 5). The HUD
+lists every body, with a line for tets, inverted tets and material.
+
+| # | Step | Expected | Pass? |
+|---|------|----------|-------|
+| 19 | In the editor, open `rigs/soft_drop.tscn` and select **Body**. | The viewport shows a tilted orange ball at 55 cm. The inspector shows a NedoSoftBody3D section with Shape (shape Ball, radius 0.15, resolution 6, surface material), Material (preset Soft Rubber, E 100000, Poisson 0.4, density 1000, lame shift on, friction), and below them the shared Solver / Contact / Pins groups (time step 0.0033, collider stiffness 10000). | |
+| 20 | Still in the editor, set Shape to Box, change size and resolution, then back to Ball and resolution 4. | The viewport preview follows each change (a box, then a coarser ball); only the properties of the current shape are shown (size for Box, radius for Ball). Revert the scene without saving. | |
+| 21 | Run the scene (F6) or open **Soft Drop** from the launcher. | The ball falls, bounces and comes to rest on the floor without visibly sinking into it. HUD: Body [CPU, ...], 343 verts, 1296 tets, inverted 0, intersections 0; about 20-25 FPS on the CPU. | |
+| 22 | Press 1, then Space; then 3 and Space. | 30 kPa: the ball squashes deeply on impact and wobbles; 300 kPa: it barely deforms and bounces higher. The HUD's E follows (30 / 300 kPa); inverted tets stay 0. | |
+| 23 | Press 4 (Gel), then Space. | E 15 kPa, Poisson 0.45: a jelly ball that sags visibly while resting and jiggles; it does not collapse or invert. | |
+| 24 | Press Tab four times, waiting for each shape to land: box, torus (.msh), torus (.node / .ele), bracket (.json). | Each drops and rests on the floor. The two tori behave the same (1920 tets each: the same mesh from two file formats). The L-shaped bracket lands without its inner corner folding into itself. Intersections 0, inverted 0 throughout. | |
+| 25 | Press B. | The HUD stays [CPU]; the Output shows once that the GPU backend is unavailable for this body type (expected until chunk 5). | |
+| 26 | Open **Soft Beam**. | Two banded beams (yellow and red): left, a cantilever pinned to a grey support droops at its soft yellow bands; right, a beam hangs from a support, its heavy red bands stretching the light yellow ones. Both settle within about 3 s at full frame rate (2 substeps, time step 1/120 s); intersections 0, inverted 0. | |
+| 27 | Press [ twice (band stiffness ratio 1), then ] three times (1000). | Ratio 1: the cantilever is uniformly soft and droops in a smooth curve. Ratio 1000: the stiff red bands stay straight and it bends only at the yellow bands, like a chain. | |
+| 28 | In the FileSystem dock, right-click `rigs/assets/tet` > New Resource > NedoTetMesh, save it, and set its Source File to `torus.msh`. | The resource's vertices (600) and tets (7680 indices) fill in. Assign it to a new NedoSoftBody3D (shape Tet Mesh) in a test scene: the torus shows in the viewport. Discard the test files afterwards. | |
+| 29 | Open **Cloth Drop Sphere** and the other cloth rigs briefly. | Cloth behaves as before (the shared base class was extracted from NedoCloth3D); the HUD looks as before. | |
+| 30 | Run `python tools/check.py`. | Every step ok. | |
+

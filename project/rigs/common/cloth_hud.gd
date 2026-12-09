@@ -1,6 +1,6 @@
 class_name NedoClothHud
 extends CanvasLayer
-## On-screen stats for every NedoCloth3D in the scene, plus the rig's key help.
+## On-screen stats for every NedoCloth3D and NedoSoftBody3D in the scene, plus the rig's key help.
 ## Self-intersections are recounted every `intersection_interval` frames (it is not free).
 
 @export var help_text := ""
@@ -30,8 +30,8 @@ func _process(_delta: float) -> void:
 			% Engine.get_frames_per_second()
 		)
 	)
-	for node in get_tree().root.find_children("*", "NedoCloth3D", true, false):
-		var cloth := node as NedoCloth3D
+	for node in get_tree().root.find_children("*", "NedoDeformable3D", true, false):
+		var cloth := node as NedoDeformable3D
 		var id := cloth.get_instance_id()
 		if _frame % intersection_interval == 0 or not _intersections.has(id):
 			_intersections[id] = cloth.count_self_intersections()
@@ -81,6 +81,23 @@ func _process(_delta: float) -> void:
 				)
 			)
 		)
+		var soft := cloth as NedoSoftBody3D
+		if soft != null:
+			(
+				lines
+				. append(
+					(
+						"    %d tets, inverted %d | E %.0f kPa, Poisson %.2f, %.0f kg/m3"
+						% [
+							soft.get_tet_count(),
+							soft.count_inverted_tets(),
+							soft.young_modulus / 1000.0,
+							soft.poisson_ratio,
+							soft.density,
+						]
+					)
+				)
+			)
 	lines.append("max self-intersections seen: %d (must stay 0)" % _max_intersections)
 	if not help_text.is_empty():
 		lines.append(help_text)

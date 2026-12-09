@@ -151,21 +151,37 @@ double orient(const Vec3d &a, const Vec3d &b, const Vec3d &c, const Vec3d &d) {
   return dot(cross(b - a, c - a), d - a);
 }
 
+// Strict crossing of segment pq through triangle abc: both endpoints clearly on opposite sides of
+// the plane and the crossing clearly inside the triangle. Touching or grazing configurations
+// within float precision of the inputs are not counted: on regular meshes (voxel staircases) such
+// exact coincidences are common and their sign would only reflect rounding.
 bool segment_hits_triangle(const Vec3 &p, const Vec3 &q, const Vec3 &a, const Vec3 &b, const Vec3 &c) {
   const Vec3d P(p);
   const Vec3d Q(q);
   const Vec3d A(a);
   const Vec3d B(b);
   const Vec3d C(c);
+  // Orientation values are 6 x signed volumes, cubic in length: a float32 input error of e (relative)
+  // on coordinates of size `extent` changes them by about e * extent * size^2.
+  double extent = 0.0;
+  double size = 0.0;
+  for (const Vec3d *v : {&P, &Q, &A, &B, &C}) {
+    extent = std::max({extent, std::fabs(v->x), std::fabs(v->y), std::fabs(v->z)});
+  }
+  for (const Vec3d &d : {Q - P, B - A, C - A, C - B}) {
+    size = std::max(size, length(d));
+  }
+  const double eps = 1e-6 * extent * size * size;
   const double sp = orient(A, B, C, P);
   const double sq = orient(A, B, C, Q);
-  if ((sp > 0.0 && sq > 0.0) || (sp < 0.0 && sq < 0.0) || (sp == 0.0 && sq == 0.0)) {
-    return false; // both on one side, or coplanar (not counted)
+  const bool crosses_plane = (sp > eps && sq < -eps) || (sp < -eps && sq > eps);
+  if (!crosses_plane) {
+    return false;
   }
   const double s1 = orient(P, Q, A, B);
   const double s2 = orient(P, Q, B, C);
   const double s3 = orient(P, Q, C, A);
-  return (s1 >= 0.0 && s2 >= 0.0 && s3 >= 0.0) || (s1 <= 0.0 && s2 <= 0.0 && s3 <= 0.0);
+  return (s1 > eps && s2 > eps && s3 > eps) || (s1 < -eps && s2 < -eps && s3 < -eps);
 }
 
 } // namespace
