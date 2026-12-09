@@ -207,7 +207,7 @@ GPU matches CPU within tolerance.
    sphere takes 6.3-7.7 ms of GPU time per tick at 5 iterations x 5 substeps (exit criterion met);
    two stacked 3K layers that keep re-detecting take about 16-17.5 ms per frame.
 
-**Status**: complete pending the chunk 6 manual tests. Exit criterion: a 3,025-vertex sheet draped on a
+**Status**: complete. Manual checklist signed off 2026-12-09 (`docs/manual-tests/phase2.md`). Exit criterion: a 3,025-vertex sheet draped on a
 sphere runs at 6.3-7.7 ms of GPU time per tick (5 iterations x 5 substeps); the solver checks match
 the CPU within its rounding sensitivity.
 
