@@ -68,13 +68,13 @@ fitted onto the surface, and the mesh is drawn embedded in them. Still CPU only.
 
 | # | Step | Expected | Pass? |
 |---|------|----------|-------|
-| 31 | In the editor: Scene > New Scene > Other Node > NedoSoftBody3D. Set Shape to Mesh and Source Mesh to New TorusMesh. | The viewport shows an orange torus. The Shape group shows source mesh, resolution, fit surface and show tets (no size, radius or tet mesh). | |
-| 32 | Turn Show Tets on, then off. Then open the TorusMesh and change its inner radius. | On: a lumpy voxel version of the torus (the tets); off: the smooth torus again. The preview follows the radius change. Close the scene without saving. | |
-| 33 | Open **Soft Recover**. | Four gel bodies (orange torus, blue capsule lying down, green sphere, pink prism) drop, bounce softly and rest on the floor. They look like the original meshes (smooth shading; the prism keeps sharp edges), not like voxels. HUD: inverted 0, intersections 0 for all; roughly 10-20 FPS on the CPU. | |
-| 34 | Press F. | Each body is squashed flat and wide, then springs back to its shape within about a second, with a small hop; they stay apart. | |
-| 35 | Press J (several times, waiting in between). | Each body is twisted and warped, then untwists back to its shape. Inverted 0 and intersections 0 throughout. | |
-| 36 | Press T, F, then T again. | T shows the tets (blocky, roughly fitting each shape) and the motion carries on without a jump; the second T returns to the meshes. | |
-| 37 | Open **Soft Jelly**, press Space a few times. | Three translucent puddings on a plate: red 5 kPa, orange 15 kPa (Gel), green 50 kPa. Each push makes them wobble: red widest and slowest, green least and fastest; they settle after a few seconds and their bases stay on the plate. | |
-| 38 | Press S, watch, press S again. | Continuous shaking: the puddings sway and jiggle; highlights slide over the moving surfaces and the edge between top and side stays sharp. S again: they settle. T shows the tets, R resets. | |
-| 39 | Run `python tools/check.py` (editor closed). | Every step ok. | |
+| 31 | In the editor: Scene > New Scene > Other Node > NedoSoftBody3D. Set Shape to Mesh and Source Mesh to New TorusMesh. | The viewport shows an orange torus. The Shape group shows source mesh, resolution, fit surface and show tets (no size, radius or tet mesh). | ✅ |
+| 32 | Turn Show Tets on, then off. Then open the TorusMesh and change its inner radius. | On: a lumpy voxel version of the torus (the tets); off: the smooth torus again. The preview follows the radius change. Close the scene without saving. | ✅ |
+| 33 | Open **Soft Recover**. | Four gel bodies (orange torus, blue capsule lying down, green sphere, pink prism) drop, bounce softly and rest on the floor. They look like the original meshes (smooth shading; the prism keeps sharp edges), not like voxels. HUD: inverted 0, intersections 0 for all; roughly 10-20 FPS on the CPU. | ✅ |
+| 34 | Press F. | Each body is squashed flat and wide, then springs back to its shape within about a second, with a small hop; they stay apart. | ✅ |
+| 35 | Press J (several times, waiting in between). | Each body is twisted and warped, then untwists back to its shape. Inverted 0 and intersections 0 throughout. | ✅ |
+| 36 | Press T, F, then T again. | T shows the tets (blocky, roughly fitting each shape) and the motion carries on without a jump; the second T returns to the meshes. | ✅ |
+| 37 | Open **Soft Jelly**, press Space a few times. | Three translucent puddings on a plate: red 5 kPa, orange 15 kPa (Gel), green 50 kPa. Each push makes them wobble: red widest and slowest, green least and fastest; they settle after a few seconds and their bases stay on the plate. | ✅ |
+| 38 | Press S, watch, press S again. | Continuous shaking: the puddings sway and jiggle; highlights slide over the moving surfaces and the edge between top and side stays sharp. S again: they settle. T shows the tets, R resets. | ✅ |
+| 39 | Run `python tools/check.py` (editor closed). | Every step ok. | ✅ |
 
