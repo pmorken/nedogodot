@@ -177,3 +177,150 @@ func test_tet_mesh_generators() -> void:
 	var ball := NedoTetMesh.create_ball(0.1, 3)  # rounds up to 4
 	check_eq(ball.get_vertex_count(), 125, "ball resolution rounds up to even")
 	check(ball.get_surface_faces().size() == 12 * 16 * 3, "ball surface faces")
+
+
+func _render_vertices(body: NedoSoftBody3D) -> PackedVector3Array:
+	var out := PackedVector3Array()
+	for s in body.mesh.get_surface_count():
+		out.append_array(body.mesh.surface_get_arrays(s)[Mesh.ARRAY_VERTEX])
+	return out
+
+
+func test_mesh_shape_embeds_the_mesh_and_draws_it() -> void:
+	var sphere := SphereMesh.new()
+	sphere.radius = 0.1
+	sphere.height = 0.2
+	var body := NedoSoftBody3D.new()
+	body.shape = NedoSoftBody3D.SHAPE_MESH
+	body.source_mesh = sphere
+	body.resolution = 5
+	body.gravity_scale = 0.0
+	add_to_tree(body)
+	check(body.simulate_steps(1), body.get_last_error())
+	check(body.get_tet_count() > 0, "voxelised into tets")
+	var source: PackedVector3Array = sphere.get_mesh_arrays()[Mesh.ARRAY_VERTEX]
+	var drawn := _render_vertices(body)
+	check_eq(drawn.size(), source.size(), "draws the source mesh's vertices")
+	var worst := 0.0
+	for i in mini(drawn.size(), source.size()):
+		worst = maxf(worst, drawn[i].distance_to(source[i]))
+	check(worst < 1e-3, "at rest the drawn mesh is the source mesh (off by %f)" % worst)
+	var normals: PackedVector3Array = body.mesh.surface_get_arrays(0)[Mesh.ARRAY_NORMAL]
+	var source_normals: PackedVector3Array = sphere.get_mesh_arrays()[Mesh.ARRAY_NORMAL]
+	check(normals[3].dot(source_normals[3]) > 0.999, "rest normals kept")
+	# The fitted tets are within a fraction of a cell of the surface: few vertices extrapolate.
+	check(body.get_embedding_outside_count() < source.size(), "embedding")
+	body.fit_surface = false
+	check(body.simulate_steps(1), body.get_last_error())
+	check_eq(body.get_embedding_outside_count(), 0, "unfitted voxels enclose every vertex")
+
+
+func test_mesh_shape_rests_on_the_floor() -> void:
+	_add_floor()
+	var torus := TorusMesh.new()
+	torus.inner_radius = 0.06
+	torus.outer_radius = 0.14
+	var body := NedoSoftBody3D.new()
+	body.shape = NedoSoftBody3D.SHAPE_MESH
+	body.source_mesh = torus
+	body.position = Vector3(0, 0.15, 0)
+	add_to_tree(body)
+	for i in 5:  # 1 s
+		check(body.simulate_steps(60), body.get_last_error())
+	body.simulate_steps(0)
+	var lowest := INF
+	for p in _render_vertices(body):
+		lowest = minf(lowest, (body.global_transform * p).y)
+	check(
+		lowest > -0.008 and lowest < 0.01, "the drawn torus rests on the floor: lowest %f" % lowest
+	)
+	check_eq(body.count_inverted_tets(), 0, "inverted tets")
+	check_eq(body.count_self_intersections(), 0, "self-intersections")
+
+
+func test_mesh_shape_keeps_surfaces_and_materials() -> void:
+	var red := StandardMaterial3D.new()
+	var blue := StandardMaterial3D.new()
+	var mesh := ArrayMesh.new()
+	var top := BoxMesh.new()
+	top.size = Vector3(0.2, 0.1, 0.2)
+	var arrays := top.get_mesh_arrays()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	var shifted: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+	for i in shifted.size():
+		shifted[i] += Vector3(0, -0.1, 0)
+	arrays[Mesh.ARRAY_VERTEX] = shifted
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	mesh.surface_set_material(0, red)
+	mesh.surface_set_material(1, blue)
+	var body := NedoSoftBody3D.new()
+	body.shape = NedoSoftBody3D.SHAPE_MESH
+	body.source_mesh = mesh
+	body.resolution = 4
+	add_to_tree(body)
+	check(body.simulate_steps(2), body.get_last_error())
+	check_eq(body.mesh.get_surface_count(), 2, "both surfaces drawn")
+	check(body.mesh.surface_get_material(0) == red, "surface 0 keeps its material")
+	check(body.mesh.surface_get_material(1) == blue, "surface 1 keeps its material")
+	var override := StandardMaterial3D.new()
+	body.surface_material = override
+	body.simulate_steps(1)
+	check(body.mesh.surface_get_material(1) == override, "surface_material overrides every surface")
+
+
+func test_show_tets_and_set_positions_keep_the_simulation() -> void:
+	var body := NedoSoftBody3D.new()
+	body.shape = NedoSoftBody3D.SHAPE_MESH
+	body.source_mesh = CapsuleMesh.new()
+	body.resolution = 4
+	body.position = Vector3(0, 1, 0)
+	add_to_tree(body)
+	check(body.simulate_steps(20), body.get_last_error())
+	var before := body.get_simulated_positions()
+	var drawn_mesh := body.mesh.get_surface_count()
+	body.show_tets = true
+	body.simulate_steps(0)
+	check_eq(body.get_simulated_positions(), before, "show_tets keeps the state")
+	check(body.mesh.get_surface_count() == 1 and drawn_mesh == 1, "tets drawn as one surface")
+	var moved := before.duplicate()
+	for i in moved.size():
+		moved[i] += Vector3(0, 0.5, 0)
+	check(body.set_simulated_positions(moved), body.get_last_error())
+	check_eq(body.get_simulated_positions(), moved, "set_simulated_positions")
+	check(
+		not body.set_simulated_positions(PackedVector3Array([Vector3.ZERO])), "wrong count rejected"
+	)
+
+
+func test_tet_mesh_from_mesh() -> void:
+	var box := BoxMesh.new()
+	box.size = Vector3(0.4, 0.2, 0.2)
+	var tets := NedoTetMesh.create_from_mesh(box, 4)
+	check(tets != null, "created")
+	if tets == null:
+		return
+	check_eq(tets.get_tet_count(), 4 * 2 * 2 * 6, "4 x 2 x 2 cells")
+	check_eq(tets.validate(), "", "valid")
+	var sphere := SphereMesh.new()
+	var body := NedoSoftBody3D.new()
+	body.shape = NedoSoftBody3D.SHAPE_MESH
+	body.source_mesh = sphere
+	body.resolution = 4
+	add_to_tree(body)
+	var extent := func() -> float:
+		var hi := 0.0
+		for p in body.get_generated_tet_mesh().vertices:
+			hi = maxf(hi, p.x)
+		return hi
+	var before: float = extent.call()
+	sphere.radius = 1.0  # edited in place: the body follows the mesh's changed signal
+	sphere.height = 2.0
+	check(
+		extent.call() > before * 1.5,
+		"tets follow the edited mesh (%f -> %f)" % [before, extent.call()]
+	)
+	var empty := NedoSoftBody3D.new()
+	empty.shape = NedoSoftBody3D.SHAPE_MESH
+	add_to_tree(empty)
+	check(not empty.simulate_steps(1), "no source mesh")
+	check(empty.get_last_error().contains("source_mesh"), empty.get_last_error())

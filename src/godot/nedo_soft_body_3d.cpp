@@ -125,9 +125,23 @@ bool NedoSoftBody3D::local_mesh(nedo::TetMesh &mesh, nedo::TetOverrides &overrid
   case SHAPE_TET_MESH:
     source = tet_mesh_;
     break;
+  case SHAPE_MESH:
+    if (source_mesh_.is_valid()) {
+      std::vector<nedo::Vec3> positions;
+      std::vector<std::array<int32_t, 3>> triangles;
+      if (!NedoTetMesh::mesh_triangles(source_mesh_, positions, triangles, error)) {
+        error = "source_mesh: " + error;
+        return false;
+      }
+      if (voxel_cache_.is_null()) {
+        voxel_cache_ = NedoTetMesh::create_from_mesh(source_mesh_, resolution_, fit_surface_);
+      }
+      source = voxel_cache_;
+    }
+    break;
   }
   if (source.is_null()) {
-    error = "no tet mesh";
+    error = shape_ == SHAPE_MESH ? "no source mesh" : "no tet mesh";
     return false;
   }
   const String problem = source->validate();
@@ -172,9 +186,73 @@ bool NedoSoftBody3D::build_model() {
     last_error_ = "NedoSoftBody3D: " + String::utf8(status.message().c_str());
     return false;
   }
-  render_arrays_ = surface_arrays(model_, rest_local_, colors, render_to_sim_);
   faces_clockwise_ = false; // tet boundaries: counter-clockwise seen from outside
+  clear_embedding();
+  if (shape_ == SHAPE_MESH && !show_tets_) {
+    render_arrays_ = Array();
+    render_to_sim_.clear();
+    return embed_source_mesh(mesh, xform);
+  }
+  render_arrays_ = surface_arrays(model_, rest_local_, colors, render_to_sim_);
   return true;
+}
+
+void NedoSoftBody3D::clear_embedding() {
+  embedded_surfaces_.clear();
+  embedded_materials_.clear();
+  render_embedding_ = nedo::TetEmbedding{};
+  render_rest_normals_.clear();
+  render_rest_tangents_.clear();
+}
+
+bool NedoSoftBody3D::embed_source_mesh(const nedo::TetMesh &mesh, const Transform3D &xform) {
+  std::vector<nedo::Vec3> points;
+  std::vector<nedo::Vec3> normals;
+  std::vector<nedo::Vec3> tangents;
+  bool has_normals = true;
+  bool has_tangents = true;
+  const Basis normal_basis = xform.basis.inverse().transposed();
+  for (int32_t s = 0; s < source_mesh_->get_surface_count(); ++s) {
+    const Array arrays = source_mesh_->surface_get_arrays(s);
+    const PackedVector3Array vertices = arrays[Mesh::ARRAY_VERTEX];
+    const PackedVector3Array vertex_normals = arrays[Mesh::ARRAY_NORMAL];
+    const PackedFloat32Array vertex_tangents = arrays[Mesh::ARRAY_TANGENT];
+    has_normals = has_normals && vertex_normals.size() == vertices.size();
+    has_tangents = has_tangents && vertex_tangents.size() == vertices.size() * 4;
+    for (int64_t i = 0; i < vertices.size(); ++i) {
+      points.push_back(to_nedo(vertices[i]));
+      if (has_normals) {
+        normals.push_back(to_nedo(normal_basis.xform(vertex_normals[i])));
+      }
+      if (has_tangents) {
+        tangents.push_back(to_nedo(xform.basis.xform(
+            Vector3(vertex_tangents[i * 4], vertex_tangents[i * 4 + 1], vertex_tangents[i * 4 + 2]))));
+      }
+    }
+    embedded_surfaces_.push_back(arrays);
+    embedded_materials_.push_back(embedded_surface_material(s));
+  }
+  const nedo::Status status = nedo::embed_points(mesh, points, render_embedding_);
+  if (!status.ok()) {
+    last_error_ = "NedoSoftBody3D: " + String::utf8(status.message().c_str());
+    clear_embedding();
+    return false;
+  }
+  if (has_normals) {
+    render_rest_normals_ = std::move(normals);
+  }
+  if (has_tangents) {
+    render_rest_tangents_ = std::move(tangents);
+  }
+  return true;
+}
+
+Ref<Material> NedoSoftBody3D::embedded_surface_material(int surface) const {
+  if (surface_material_.is_valid()) {
+    return surface_material_;
+  }
+  const Ref<Material> own = source_mesh_->surface_get_material(surface);
+  return own.is_valid() ? own : source_material();
 }
 
 void NedoSoftBody3D::apply_material_to_model() {
@@ -191,6 +269,9 @@ String NedoSoftBody3D::source_error() const {
   if (shape_ == SHAPE_TET_MESH && (tet_mesh_.is_null() || tet_mesh_->get_tet_count() == 0)) {
     return "Set tet_mesh (a NedoTetMesh, e.g. loaded from a .msh, .node / .ele or .json file) or choose a "
            "generated shape.";
+  }
+  if (shape_ == SHAPE_MESH && (source_mesh_.is_null() || source_mesh_->get_surface_count() == 0)) {
+    return "Set source_mesh (a closed Mesh: it is voxelised into tets and drawn embedded in them).";
   }
   return {};
 }
@@ -237,12 +318,19 @@ void NedoSoftBody3D::update_editor_preview() {
     set_mesh(Ref<Mesh>());
     return;
   }
-  std::vector<int32_t> render_to_sim;
   Ref<ArrayMesh> preview;
   preview.instantiate();
-  preview->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES,
-                                   surface_arrays(model, mesh.vertices, colors, render_to_sim));
-  preview->surface_set_material(0, source_material());
+  if (shape_ == SHAPE_MESH && !show_tets_) {
+    for (int32_t s = 0; s < source_mesh_->get_surface_count(); ++s) {
+      preview->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, source_mesh_->surface_get_arrays(s));
+      preview->surface_set_material(s, embedded_surface_material(s));
+    }
+  } else {
+    std::vector<int32_t> render_to_sim;
+    preview->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES,
+                                     surface_arrays(model, mesh.vertices, colors, render_to_sim));
+    preview->surface_set_material(0, source_material());
+  }
   set_mesh(preview);
 }
 
@@ -277,6 +365,7 @@ int NedoSoftBody3D::count_inverted_tets() const {
 // ------------------------------------------------------------------------------------------------
 
 void NedoSoftBody3D::source_changed() {
+  voxel_cache_.unref();
   mark_dirty();
   update_editor_preview();
   update_configuration_warnings();
@@ -309,8 +398,37 @@ void NedoSoftBody3D::set_tet_mesh(const Ref<NedoTetMesh> &mesh) {
   source_changed();
 }
 
+void NedoSoftBody3D::set_source_mesh(const Ref<Mesh> &mesh) {
+  const Callable on_changed = callable_mp(this, &NedoSoftBody3D::source_changed);
+  if (source_mesh_.is_valid() && source_mesh_->is_connected("changed", on_changed)) {
+    source_mesh_->disconnect("changed", on_changed);
+  }
+  source_mesh_ = mesh;
+  if (source_mesh_.is_valid()) {
+    source_mesh_->connect("changed", on_changed); // e.g. a PrimitiveMesh edited in the inspector
+  }
+  source_changed();
+}
+
+void NedoSoftBody3D::set_fit_surface(bool enabled) {
+  fit_surface_ = enabled;
+  source_changed();
+}
+
+void NedoSoftBody3D::set_show_tets(bool enabled) {
+  show_tets_ = enabled;
+  if (is_running()) {
+    keep_state_for_rebuild(); // same tets: only the rendering changes
+  }
+  mark_dirty();
+  update_editor_preview();
+}
+
 void NedoSoftBody3D::set_surface_material(const Ref<Material> &material) {
   surface_material_ = material;
+  for (size_t s = 0; s < embedded_materials_.size(); ++s) {
+    embedded_materials_[s] = embedded_surface_material(static_cast<int>(s));
+  }
   update_editor_preview();
 }
 
@@ -374,7 +492,8 @@ void NedoSoftBody3D::set_rest_exclusion_radius(float v) {
 void NedoSoftBody3D::_validate_property(PropertyInfo &property) const {
   const String name = property.name;
   if ((name == "size" && shape_ != SHAPE_BOX) || (name == "radius" && shape_ != SHAPE_BALL) ||
-      (name == "resolution" && shape_ == SHAPE_TET_MESH) || (name == "tet_mesh" && shape_ != SHAPE_TET_MESH)) {
+      (name == "resolution" && shape_ == SHAPE_TET_MESH) || (name == "tet_mesh" && shape_ != SHAPE_TET_MESH) ||
+      ((name == "source_mesh" || name == "fit_surface" || name == "show_tets") && shape_ != SHAPE_MESH)) {
     property.usage = PROPERTY_USAGE_NO_EDITOR;
   }
 }
@@ -390,6 +509,12 @@ void NedoSoftBody3D::_bind_methods() {
   ClassDB::bind_method(D_METHOD("get_resolution"), &NedoSoftBody3D::get_resolution);
   ClassDB::bind_method(D_METHOD("set_tet_mesh", "mesh"), &NedoSoftBody3D::set_tet_mesh);
   ClassDB::bind_method(D_METHOD("get_tet_mesh"), &NedoSoftBody3D::get_tet_mesh);
+  ClassDB::bind_method(D_METHOD("set_source_mesh", "mesh"), &NedoSoftBody3D::set_source_mesh);
+  ClassDB::bind_method(D_METHOD("get_source_mesh"), &NedoSoftBody3D::get_source_mesh);
+  ClassDB::bind_method(D_METHOD("set_fit_surface", "enabled"), &NedoSoftBody3D::set_fit_surface);
+  ClassDB::bind_method(D_METHOD("get_fit_surface"), &NedoSoftBody3D::get_fit_surface);
+  ClassDB::bind_method(D_METHOD("set_show_tets", "enabled"), &NedoSoftBody3D::set_show_tets);
+  ClassDB::bind_method(D_METHOD("get_show_tets"), &NedoSoftBody3D::get_show_tets);
   ClassDB::bind_method(D_METHOD("set_surface_material", "material"), &NedoSoftBody3D::set_surface_material);
   ClassDB::bind_method(D_METHOD("get_surface_material"), &NedoSoftBody3D::get_surface_material);
   ClassDB::bind_method(D_METHOD("set_material_preset", "preset"), &NedoSoftBody3D::set_material_preset);
@@ -411,10 +536,12 @@ void NedoSoftBody3D::_bind_methods() {
   ClassDB::bind_method(D_METHOD("get_generated_tet_mesh"), &NedoSoftBody3D::get_generated_tet_mesh);
   ClassDB::bind_method(D_METHOD("get_tet_count"), &NedoSoftBody3D::get_tet_count);
   ClassDB::bind_method(D_METHOD("count_inverted_tets"), &NedoSoftBody3D::count_inverted_tets);
+  ClassDB::bind_method(D_METHOD("get_embedding_outside_count"), &NedoSoftBody3D::get_embedding_outside_count);
 
   BIND_ENUM_CONSTANT(SHAPE_BOX);
   BIND_ENUM_CONSTANT(SHAPE_BALL);
   BIND_ENUM_CONSTANT(SHAPE_TET_MESH);
+  BIND_ENUM_CONSTANT(SHAPE_MESH);
   BIND_ENUM_CONSTANT(PRESET_CUSTOM);
   BIND_ENUM_CONSTANT(PRESET_GEL);
   BIND_ENUM_CONSTANT(PRESET_SOFT_RUBBER);
@@ -422,7 +549,8 @@ void NedoSoftBody3D::_bind_methods() {
   BIND_ENUM_CONSTANT(PRESET_FOAM);
 
   ADD_GROUP("Shape", "");
-  ADD_PROPERTY(PropertyInfo(Variant::INT, "shape", PROPERTY_HINT_ENUM, "Box,Ball,Tet Mesh"), "set_shape", "get_shape");
+  ADD_PROPERTY(PropertyInfo(Variant::INT, "shape", PROPERTY_HINT_ENUM, "Box,Ball,Tet Mesh,Mesh"), "set_shape",
+               "get_shape");
   ADD_PROPERTY(PropertyInfo(Variant::VECTOR3, "size", PROPERTY_HINT_NONE, "suffix:m"), "set_size", "get_size");
   ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "radius", PROPERTY_HINT_RANGE, "0.001,5,0.001,or_greater,suffix:m"),
                "set_radius", "get_radius");
@@ -430,6 +558,10 @@ void NedoSoftBody3D::_bind_methods() {
                "get_resolution");
   ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "tet_mesh", PROPERTY_HINT_RESOURCE_TYPE, "NedoTetMesh"), "set_tet_mesh",
                "get_tet_mesh");
+  ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "source_mesh", PROPERTY_HINT_RESOURCE_TYPE, "Mesh"), "set_source_mesh",
+               "get_source_mesh");
+  ADD_PROPERTY(PropertyInfo(Variant::BOOL, "fit_surface"), "set_fit_surface", "get_fit_surface");
+  ADD_PROPERTY(PropertyInfo(Variant::BOOL, "show_tets"), "set_show_tets", "get_show_tets");
   ADD_PROPERTY(
       PropertyInfo(Variant::OBJECT, "surface_material", PROPERTY_HINT_RESOURCE_TYPE, "BaseMaterial3D,ShaderMaterial"),
       "set_surface_material", "get_surface_material");

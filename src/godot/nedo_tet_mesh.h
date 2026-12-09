@@ -8,6 +8,7 @@
 // inspector loads the file into the resource, so the saved resource no longer needs it.
 #pragma once
 
+#include <godot_cpp/classes/mesh.hpp>
 #include <godot_cpp/classes/resource.hpp>
 #include <godot_cpp/variant/packed_color_array.hpp>
 #include <godot_cpp/variant/packed_float32_array.hpp>
@@ -51,6 +52,15 @@ public:
   static Ref<NedoTetMesh> create_ball(float radius, int resolution);
   // Loads a .node / .ele, .msh or .json file; null (with an error printed) on failure.
   static Ref<NedoTetMesh> load_file(const String &path);
+  // Voxels enclosing a closed triangle mesh (all its surfaces), `resolution` cells along its
+  // longest side: the tet mesh NedoSoftBody3D's Mesh shape embeds the mesh in. With `fit`, the
+  // boundary vertices are pulled onto the surface (as far as the tets stay well shaped).
+  static Ref<NedoTetMesh> create_from_mesh(const Ref<Mesh> &mesh, int resolution, bool fit = true);
+
+  // The triangles of every surface of `mesh`, the surfaces' vertices concatenated in order;
+  // false (with `error`) when the mesh is empty or has a non-triangle surface.
+  static bool mesh_triangles(const Ref<Mesh> &mesh, std::vector<nedo::Vec3> &positions,
+                             std::vector<std::array<int32_t, 3>> &triangles, String &error);
 
   // For C++ callers.
   [[nodiscard]] nedo::TetMesh to_core() const;

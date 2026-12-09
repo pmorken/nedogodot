@@ -3,11 +3,13 @@
 #include <algorithm>
 #include <cmath>
 
+#include <godot_cpp/classes/array_mesh.hpp>
 #include <godot_cpp/classes/file_access.hpp>
 #include <godot_cpp/classes/json.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
+#include "tet_embedding.h"
 #include "tet_io.h"
 #include "tet_model.h"
 
@@ -268,6 +270,63 @@ Ref<NedoTetMesh> NedoTetMesh::create_ball(float radius, int resolution) {
   return out;
 }
 
+bool NedoTetMesh::mesh_triangles(const Ref<Mesh> &mesh, std::vector<nedo::Vec3> &positions,
+                                 std::vector<std::array<int32_t, 3>> &triangles, String &error) {
+  positions.clear();
+  triangles.clear();
+  if (mesh.is_null() || mesh->get_surface_count() == 0) {
+    error = "the mesh has no surfaces";
+    return false;
+  }
+  const auto *array_mesh = Object::cast_to<ArrayMesh>(mesh.ptr());
+  for (int32_t s = 0; s < mesh->get_surface_count(); ++s) {
+    if (array_mesh != nullptr && array_mesh->surface_get_primitive_type(s) != Mesh::PRIMITIVE_TRIANGLES) {
+      error = vformat("surface %d is not made of triangles", s);
+      return false;
+    }
+    const Array arrays = mesh->surface_get_arrays(s);
+    const PackedVector3Array vertices = arrays[Mesh::ARRAY_VERTEX];
+    const PackedInt32Array indices = arrays[Mesh::ARRAY_INDEX];
+    const auto base = static_cast<int32_t>(positions.size());
+    for (const Vector3 &v : vertices) {
+      positions.emplace_back(static_cast<float>(v.x), static_cast<float>(v.y), static_cast<float>(v.z));
+    }
+    const int64_t corners = indices.is_empty() ? vertices.size() : indices.size();
+    for (int64_t c = 0; c + 2 < corners; c += 3) {
+      const auto corner = [&](int64_t i) { return base + (indices.is_empty() ? static_cast<int32_t>(i) : indices[i]); };
+      triangles.push_back({corner(c), corner(c + 1), corner(c + 2)});
+    }
+  }
+  if (triangles.empty()) {
+    error = "the mesh has no triangles";
+    return false;
+  }
+  return true;
+}
+
+Ref<NedoTetMesh> NedoTetMesh::create_from_mesh(const Ref<Mesh> &mesh, int resolution, bool fit) {
+  std::vector<nedo::Vec3> positions;
+  std::vector<std::array<int32_t, 3>> triangles;
+  String error;
+  if (!mesh_triangles(mesh, positions, triangles, error)) {
+    UtilityFunctions::push_error("NedoTetMesh.create_from_mesh: " + error);
+    return {};
+  }
+  nedo::TetMesh tets;
+  const nedo::Status status = nedo::make_tet_voxels(positions, triangles, resolution, tets);
+  if (!status.ok()) {
+    UtilityFunctions::push_error("NedoTetMesh.create_from_mesh: " + to_godot_string(status.message()));
+    return {};
+  }
+  if (fit) {
+    nedo::fit_to_surface(tets, positions, triangles);
+  }
+  Ref<NedoTetMesh> out;
+  out.instantiate();
+  out->from_core(tets);
+  return out;
+}
+
 Ref<NedoTetMesh> NedoTetMesh::load_file(const String &path) {
   Ref<NedoTetMesh> out;
   out.instantiate();
@@ -301,6 +360,8 @@ void NedoTetMesh::_bind_methods() {
   ClassDB::bind_static_method("NedoTetMesh", D_METHOD("create_ball", "radius", "resolution"),
                               &NedoTetMesh::create_ball);
   ClassDB::bind_static_method("NedoTetMesh", D_METHOD("load_file", "path"), &NedoTetMesh::load_file);
+  ClassDB::bind_static_method("NedoTetMesh", D_METHOD("create_from_mesh", "mesh", "resolution", "fit"),
+                              &NedoTetMesh::create_from_mesh, DEFVAL(true));
 
   // The source file is loaded when set (editor) and is not saved: the data is, so loading a scene
   // never re-reads the file and the file is not needed at runtime.

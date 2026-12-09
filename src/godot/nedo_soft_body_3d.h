@@ -3,13 +3,17 @@
 // (NedoDeformable3D); the GPU backend for soft bodies arrives in Phase 3 chunk 5, so `backend`
 // defaults to CPU and GPU falls back to the CPU for now.
 //
-// The body is a generated box or ball, or any NedoTetMesh (imported from TetGen, Gmsh or JSON).
-// It renders its boundary surface with `surface_material`. `pinned_vertices` index the tet
-// mesh's vertices. Material presets set Young's modulus, Poisson's ratio and density; editing one
+// The body is a generated box or ball, any NedoTetMesh (imported from TetGen, Gmsh or JSON), or
+// a closed Mesh: voxelised into tets (`resolution` cells along its longest side) that the mesh is
+// embedded in and drawn with (each vertex follows its tet). Box, ball and tet mesh render their
+// boundary surface with `surface_material`; a Mesh keeps its own surface materials unless
+// `surface_material` is set, and `show_tets` draws its tets instead. `pinned_vertices` index the
+// tet mesh's vertices. Material presets set Young's modulus, Poisson's ratio and density; editing one
 // of them switches the preset to Custom.
 #pragma once
 
 #include <godot_cpp/classes/material.hpp>
+#include <godot_cpp/classes/mesh.hpp>
 
 #include "nedo_deformable_3d.h"
 #include "nedo_tet_mesh.h"
@@ -25,6 +29,7 @@ public:
     SHAPE_BOX = 0,
     SHAPE_BALL = 1,
     SHAPE_TET_MESH = 2,
+    SHAPE_MESH = 3,
   };
   enum MaterialPreset {
     PRESET_CUSTOM = 0,
@@ -47,6 +52,12 @@ public:
   [[nodiscard]] int get_resolution() const { return resolution_; }
   void set_tet_mesh(const Ref<NedoTetMesh> &mesh);
   [[nodiscard]] Ref<NedoTetMesh> get_tet_mesh() const { return tet_mesh_; }
+  void set_source_mesh(const Ref<Mesh> &mesh);
+  [[nodiscard]] Ref<Mesh> get_source_mesh() const { return source_mesh_; }
+  void set_fit_surface(bool enabled);
+  [[nodiscard]] bool get_fit_surface() const { return fit_surface_; }
+  void set_show_tets(bool enabled);
+  [[nodiscard]] bool get_show_tets() const { return show_tets_; }
   void set_surface_material(const Ref<Material> &material);
   [[nodiscard]] Ref<Material> get_surface_material() const { return surface_material_; }
 
@@ -72,6 +83,9 @@ public:
   [[nodiscard]] int get_tet_count() const { return static_cast<int>(model_.tets.size()); }
   // Tets with negative volume right now.
   [[nodiscard]] int count_inverted_tets() const;
+  // Mesh shape: vertices of source_mesh outside every tet (they extrapolate). Without
+  // fit_surface 0; with it, those on convex parts just outside the fitted boundary.
+  [[nodiscard]] int get_embedding_outside_count() const { return static_cast<int>(render_embedding_.outside); }
 
 protected:
   static void _bind_methods();
@@ -91,12 +105,20 @@ private:
                   PackedColorArray *colors = nullptr) const;
   void material_edited();
   void source_changed();
+  // Mesh shape: embeds source_mesh's surfaces in `mesh` (node-local) for rendering.
+  bool embed_source_mesh(const nedo::TetMesh &mesh, const Transform3D &xform);
+  void clear_embedding();
+  [[nodiscard]] Ref<Material> embedded_surface_material(int surface) const;
 
   Shape shape_ = SHAPE_BALL;
   Vector3 size_{0.3F, 0.3F, 0.3F};
   float radius_ = 0.15F;
   int resolution_ = 6;
   Ref<NedoTetMesh> tet_mesh_;
+  Ref<Mesh> source_mesh_;
+  bool fit_surface_ = true;
+  bool show_tets_ = false;
+  mutable Ref<NedoTetMesh> voxel_cache_; // Mesh shape: voxelised source_mesh (cleared on changes)
   Ref<Material> surface_material_;
   mutable Ref<Material> default_material_; // when surface_material is not set
   MaterialPreset preset_ = PRESET_SOFT_RUBBER;

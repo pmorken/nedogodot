@@ -352,7 +352,12 @@ include; the rigs use generated meshes with the same configurations instead.
    `tools/examples/make_tet_examples.py` (`project/rigs/assets/tet`). *Done.*
 4. Embedded render meshes: a voxel tet mesh built from any closed mesh, the original mesh skinned to
    it with barycentric weights. `rigs/soft_recover.tscn` (shape recovering from flattened and
-   randomised states), a jelly rig.
+   randomised states), a jelly rig. `NedoSoftBody3D` shape Mesh (`source_mesh`, `fit_surface`,
+   `show_tets`), `NedoTetMesh.create_from_mesh`, `set_simulated_positions` on every body; core in
+   `src/core/tet_embedding` and `make_tet_voxels`. Normals and tangents follow the volume-weighted
+   deformation gradient around each tet vertex (cofactor for normals), so the mesh keeps its own
+   normals and hard edges; every surface keeps its material. Rigs `soft_recover.tscn` and
+   `soft_jelly.tscn`. *Done.*
 5. GPU port: tet gradient kernel, tet graph, surface-only detection and rest exclusion, skinned
    rendering; tet variants in the solver checks.
 6. Performance and exit: stress rig for soft bodies, CPU / GPU side by side, benchmarks.
@@ -385,6 +390,22 @@ include; the rigs use generated meshes with the same configurations instead.
   edge-through-triangle test count 2 "intersections" at rest, depending on the order of the cross
   products. `count_intersections` now counts only strict crossings beyond float precision (a 1 um
   penetration at 1 m still counts).
+- *Voxel cages need fitting:* a voxel cage sticks out of the mesh by up to a cell, and it is what
+  collides, so a resolution-6 torus rested 25 mm above the floor. `fit_to_surface` pulls the
+  boundary vertices towards the nearest surface point as far as no tet drops below a quarter of
+  its volume (4 passes; on a sphere the mean gap falls from 0.64 to 0.17 cells, the rest at the
+  staircase corners); the torus then rests within 3 mm. Surface points on convex parts end up just
+  outside the fitted cage and extrapolate, which is exact at rest and for any affine motion.
+- *A cell's surface on a grid plane is covered by its neighbour:* sampling the surface into cells
+  added a spurious outer layer wherever a face lies on a grid plane (any box); a sample already on
+  the boundary of an inside cell is now not marked.
+- *Squashed bodies launch:* flattening a 100 kPa body to 30% of its height stores enough energy
+  to throw it a metre on release (correct, but into the next body: bodies do not collide with
+  each other yet, each being its own simulation). The recover rig flattens keeping the volume,
+  uses gel and damping 10 (under 15 cm of travel).
+- *Random jitter breaks fitted cages:* jittering every vertex by 40% of a cell can make the thin
+  tets of a fitted cage cross at the start, which no solver undoes; the rig twists and warps with
+  a one-to-one map instead.
 
 ## Phase 4: Colliders and interaction
 

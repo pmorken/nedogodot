@@ -67,6 +67,15 @@ freely hanging cloth a little faster, 2026-12-05 handles cloth landing on collid
 
 ## Soft bodies (NedoSoftBody3D)
 
+- **Any closed mesh (shape Mesh):** set `source_mesh` to a Mesh (imported model, PrimitiveMesh...).
+  It is voxelised into tets (`resolution` cells along its longest side) and drawn embedded in them:
+  every vertex follows its tet, normals and tangents turn with the deformation, and each surface
+  keeps its material (unless `surface_material` is set). The mesh must be closed (UV seams are
+  fine) and made of triangles. `fit_surface` (on) pulls the tets' boundary onto the surface, so
+  the body touches the floor where the mesh does; `show_tets` draws the tets instead (handy to
+  choose `resolution`). Details thinner than a cell are carried by the cell around them. Pins
+  (`pin_vertices_in_box`) select tet vertices. `NedoTetMesh.create_from_mesh()` makes the same
+  tet mesh for saving or editing.
 - **Shape:** a generated box or ball (`shape`, `size` / `radius`, `resolution`), or a `NedoTetMesh`.
   To use your own model, tetrahedralise it (TetGen, fTetWild or Gmsh can) and set the mesh's
   `source_file` in the inspector to the `.msh` (Gmsh, ASCII format 2 or 4), `.node` / `.ele`
@@ -85,4 +94,9 @@ freely hanging cloth a little faster, 2026-12-05 handles cloth landing on collid
 - **Cost:** soft bodies run on the CPU until the GPU port (Phase 3 chunk 5): a 343-vertex ball
   takes about 8 ms per step, 40 ms per frame at 5 substeps. Keep `resolution` low, or raise
   `time_step` (1/120 s halves the substeps; fine without self-contact).
+- **Bodies do not collide with each other yet** (each is its own simulation); they collide with
+  colliders and with themselves.
+- **Resetting the shape from script:** `set_simulated_positions()` moves every simulated vertex
+  (world space) and stops it; the body then recovers its rest shape. Keep the surface from
+  crossing itself in the new positions: a crossing that exists at the start stays.
 

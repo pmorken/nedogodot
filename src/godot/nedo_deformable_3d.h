@@ -2,8 +2,9 @@
 // NedoSoftBody3D). Not instantiable.
 //
 // It simulates in world space and renders the result through its own MeshInstance3D mesh: each
-// render vertex follows one simulated vertex (render_to_sim_). Subclasses build the model, the rest
-// pose and the render arrays (build_model) and own their material.
+// render vertex follows one simulated vertex (render_to_sim_), or, for an embedded mesh, the tet it
+// lies in (render_embedding_, CPU only for now). Subclasses build the model, the rest pose and the
+// render arrays (build_model) and own their material.
 //
 // Backends: GPU (default) runs the whole step in compute shaders on the main RenderingDevice and
 // draws from textures in a vertex shader, with no readback; CPU runs src/core with
@@ -27,6 +28,7 @@
 #include <godot_cpp/variant/packed_vector3_array.hpp>
 
 #include "cloth_solver.h"
+#include "tet_embedding.h"
 
 namespace godot {
 
@@ -102,6 +104,10 @@ public:
   [[nodiscard]] int get_simulated_vertex_count() const;
   [[nodiscard]] int get_simulated_face_count() const;
   [[nodiscard]] PackedVector3Array get_simulated_positions() const; // world space (GPU: reads back, stalls)
+  // Moves the simulated vertices to `positions` (world space, one per simulated vertex) at zero
+  // velocity; the optimizer history and contact snapshot start over. Pinned vertices return to
+  // their pins on the next step. False if the body is not ready or the count differs.
+  bool set_simulated_positions(const PackedVector3Array &positions);
   [[nodiscard]] Dictionary get_last_step_stats() const;
   [[nodiscard]] int count_self_intersections() const;
   [[nodiscard]] String get_last_error() const { return last_error_; }
@@ -155,6 +161,15 @@ protected:
   // Winding of model_.faces: Godot's clockwise front faces (cloth meshes) or counter-clockwise
   // seen from outside (tet boundaries). Decides the sign of the rendered normals.
   bool faces_clockwise_ = true;
+  // Embedded rendering, used instead of render_arrays_ when embedded_surfaces_ is not empty: the
+  // surfaces of a source mesh (node-local rest arrays, a material each; null: source_material())
+  // whose vertices, all surfaces in order, are skinned to the tets by render_embedding_. Rest
+  // normals and tangents are in the world rest frame of model_ (empty: not deformed).
+  std::vector<Array> embedded_surfaces_;
+  std::vector<Ref<Material>> embedded_materials_;
+  nedo::TetEmbedding render_embedding_;
+  std::vector<nedo::Vec3> render_rest_normals_;
+  std::vector<nedo::Vec3> render_rest_tangents_;
 
   String last_error_;
 
@@ -172,6 +187,7 @@ private:
   void step_once();
   void finish_tick(double ms, int substeps);
   void update_render_mesh();
+  void update_embedded_render();
   void update_gpu_render();
   void release_gpu();
   [[nodiscard]] std::vector<nedo::Vec3> simulated_positions() const;

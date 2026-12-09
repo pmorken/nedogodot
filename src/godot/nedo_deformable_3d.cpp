@@ -374,6 +374,10 @@ void NedoDeformable3D::update_render_mesh() {
     update_gpu_render();
     return;
   }
+  if (solver_ && !embedded_surfaces_.empty()) {
+    update_embedded_render();
+    return;
+  }
   if (!solver_ || render_arrays_.is_empty()) {
     return;
   }
@@ -414,6 +418,63 @@ void NedoDeformable3D::update_render_mesh() {
   render_mesh_->clear_surfaces();
   render_mesh_->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
   render_mesh_->surface_set_material(0, source_material());
+  if (get_mesh() != render_mesh_) {
+    set_mesh(render_mesh_);
+  }
+}
+
+// Embedded mesh (CPU): every vertex at its weighted tet corners; normals and tangents turned by
+// the local deformation gradient.
+void NedoDeformable3D::update_embedded_render() {
+  const std::vector<nedo::Vec3> &world = solver_->positions();
+  std::vector<nedo::Mat3Columns> vertex_f;
+  if (!render_rest_normals_.empty() || !render_rest_tangents_.empty()) {
+    nedo::vertex_deformation(model_, world, vertex_f);
+  }
+  std::vector<nedo::Vec3> positions;
+  std::vector<nedo::Vec3> normals;
+  std::vector<nedo::Vec3> tangents;
+  nedo::skin_points(render_embedding_, world, vertex_f, render_rest_normals_, render_rest_tangents_, positions, normals,
+                    tangents);
+  const Transform3D to_local = is_inside_tree() ? get_global_transform().affine_inverse() : Transform3D();
+  const Basis normal_basis = to_local.basis.inverse().transposed();
+
+  if (render_mesh_.is_null()) {
+    render_mesh_.instantiate();
+  }
+  render_mesh_->clear_surfaces();
+  size_t offset = 0;
+  for (size_t s = 0; s < embedded_surfaces_.size(); ++s) {
+    Array arrays = embedded_surfaces_[s].duplicate();
+    PackedVector3Array vertices = arrays[Mesh::ARRAY_VERTEX];
+    const int64_t count = vertices.size();
+    for (int64_t i = 0; i < count; ++i) {
+      vertices.set(i, to_local.xform(to_godot(positions[offset + static_cast<size_t>(i)])));
+    }
+    arrays[Mesh::ARRAY_VERTEX] = vertices;
+    if (!normals.empty()) {
+      PackedVector3Array vertex_normals;
+      vertex_normals.resize(count);
+      for (int64_t i = 0; i < count; ++i) {
+        vertex_normals.set(i, normal_basis.xform(to_godot(normals[offset + static_cast<size_t>(i)])).normalized());
+      }
+      arrays[Mesh::ARRAY_NORMAL] = vertex_normals;
+    }
+    PackedFloat32Array vertex_tangents = arrays[Mesh::ARRAY_TANGENT];
+    if (!tangents.empty() && vertex_tangents.size() == count * 4) {
+      for (int64_t i = 0; i < count; ++i) {
+        const Vector3 t = to_local.basis.xform(to_godot(tangents[offset + static_cast<size_t>(i)])).normalized();
+        vertex_tangents.set(i * 4, static_cast<float>(t.x));
+        vertex_tangents.set(i * 4 + 1, static_cast<float>(t.y));
+        vertex_tangents.set(i * 4 + 2, static_cast<float>(t.z));
+      }
+      arrays[Mesh::ARRAY_TANGENT] = vertex_tangents;
+    }
+    render_mesh_->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
+    const Ref<Material> material = embedded_materials_[s];
+    render_mesh_->surface_set_material(static_cast<int32_t>(s), material.is_valid() ? material : source_material());
+    offset += static_cast<size_t>(count);
+  }
   if (get_mesh() != render_mesh_) {
     set_mesh(render_mesh_);
   }
@@ -503,6 +564,30 @@ PackedVector3Array NedoDeformable3D::get_simulated_positions() const {
     out.push_back(to_godot(p));
   }
   return out;
+}
+
+bool NedoDeformable3D::set_simulated_positions(const PackedVector3Array &positions) {
+  if (!ensure_ready()) {
+    return false;
+  }
+  if (static_cast<size_t>(positions.size()) != model_.vertex_count()) {
+    last_error_ = vformat("%s: set_simulated_positions needs %d positions, got %d", get_class(),
+                          static_cast<int64_t>(model_.vertex_count()), positions.size());
+    return false;
+  }
+  nedo::SolverState state;
+  state.positions.reserve(model_.vertex_count());
+  for (const Vector3 &p : positions) {
+    state.positions.push_back(to_nedo(p));
+  }
+  state.velocity.assign(model_.vertex_count(), nedo::Vec3());
+  if (gpu_) {
+    gpu_->solver().set_state(state);
+  } else {
+    solver_->set_state(state);
+  }
+  update_render_mesh();
+  return true;
 }
 
 Dictionary NedoDeformable3D::get_last_step_stats() const { return last_stats_; }
@@ -674,6 +759,7 @@ void NedoDeformable3D::_bind_methods() {
   ClassDB::bind_method(D_METHOD("get_simulated_vertex_count"), &NedoDeformable3D::get_simulated_vertex_count);
   ClassDB::bind_method(D_METHOD("get_simulated_face_count"), &NedoDeformable3D::get_simulated_face_count);
   ClassDB::bind_method(D_METHOD("get_simulated_positions"), &NedoDeformable3D::get_simulated_positions);
+  ClassDB::bind_method(D_METHOD("set_simulated_positions", "positions"), &NedoDeformable3D::set_simulated_positions);
   ClassDB::bind_method(D_METHOD("get_last_step_stats"), &NedoDeformable3D::get_last_step_stats);
   ClassDB::bind_method(D_METHOD("count_self_intersections"), &NedoDeformable3D::count_self_intersections);
   ClassDB::bind_method(D_METHOD("get_last_error"), &NedoDeformable3D::get_last_error);
