@@ -303,7 +303,7 @@ checkpoint. Branch `upstream-sync`:
   WSL2 on Windows), about 50 minutes and 10 GB on an RTX 4090. Its garment data uses SMPL
   (non-commercial); soft-body training scenes would not need it.
 
-**Manual tests**: `docs/manual-tests/upstream-sync.md`.
+**Status**: complete. Manual checklist signed off 2026-12-09 (`docs/manual-tests/upstream-sync.md`).
 
 ## Phase 3: Volumetric soft bodies
 
