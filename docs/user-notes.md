@@ -158,9 +158,10 @@ freely hanging cloth a little faster, 2026-12-05 handles cloth landing on collid
   2 ms of CPU; several bodies add up. On the CPU (or without a RenderingDevice) the same bodies
   take 27-47 ms per tick. To save time, raise `time_step` (1/120 s halves the substeps; fine
   without self-contact) or lower `iterations`.
-- **Bodies do not collide with each other yet** (each is its own simulation); they collide with
-  colliders and with themselves.
+- **Bodies collide with each other only when they share a solver** (see "Bodies share one solver"
+  above); they always collide with colliders and with themselves.
 - **Resetting the shape from script:** `set_simulated_positions()` moves every simulated vertex
   (world space) and stops it; the body then recovers its rest shape. Keep the surface from
-  crossing itself in the new positions: a crossing that exists at the start stays.
+  crossing itself in the new positions, and keep the body out of the other bodies of its solver: a
+  crossing that exists at the start stays, and intersecting bodies stay stuck in each other.
 

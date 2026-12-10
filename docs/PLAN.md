@@ -643,6 +643,12 @@ a second way to say the same thing; it can come later if per-scene solver settin
   chunk 1). The cloth-on-soft-body rig uses one ring on the balls and copies it to the sheet.
 - *Shared solvers are per world:* the rig smoke test used to add every rig to one tree at once,
   so bodies of different rigs overlapped and shared solvers; it now frees each rig after its check.
+- *Teleporting a body into another of its solver jams both:* Soft Recover (written when every soft
+  body had its own solver) flattens its bodies with `set_simulated_positions`, spreading each 1.8x
+  sideways; since Phase 3 chunk 6 they share one solver, and at 0.44 m apart a flattened body landed
+  inside its neighbour. Intersecting bodies cannot separate (DAT keeps them as they are), so they
+  stopped recovering, later flattens compounded, and the fourth tore them apart. The rig now spaces
+  them 0.7 m apart; positions set by script must not put a body inside another of its solver.
 
 **Open questions**
 - Mesh colliders with many triangles (terrain, level geometry): a BVH per collider is fine for

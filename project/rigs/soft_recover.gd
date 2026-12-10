@@ -2,8 +2,9 @@ extends NedoRig
 ## Phase 3 rig: Godot primitive meshes (torus, capsule, sphere, prism) as gel NedoSoftBody3D Mesh
 ## shapes: each is voxelised into tets and drawn embedded in them. F flattens every body onto the
 ## floor (keeping its volume), J twists and warps it (smoothly, so the surface never crosses itself); they spring back
-## to their shape. T shows the tets instead of the meshes. Bodies do not collide with each other
-## (each is its own simulation), so they stand apart.
+## to their shape. T shows the tets instead of the meshes. The bodies share one solver, so they
+## would collide: they stand far enough apart that a flattened body does not reach its neighbour
+## (flattening one into another would leave them intersecting, and they could not recover).
 
 const HELP := "F: flatten | J: twist | T: show tets / meshes | Space: drop again"
 const COLORS := [
@@ -18,7 +19,7 @@ func _ready() -> void:
 	_rng.seed = 7
 	NedoRigUtil.add_environment(self)
 	NedoRigUtil.add_floor(self)
-	NedoRigUtil.add_camera(self, Vector3(0, 0.12, 0), 1.5)
+	NedoRigUtil.add_camera(self, Vector3(0, 0.12, 0), 2.1)
 	NedoRigUtil.add_hud(self, HELP)
 
 	var torus := TorusMesh.new()
@@ -45,7 +46,8 @@ func _ready() -> void:
 		body.material_preset = NedoSoftBody3D.PRESET_GEL
 		body.damping = 10.0
 		body.surface_material = NedoRigUtil.solid_material(COLORS[i])
-		body.position = Vector3(-0.66 + 0.44 * i, 0.25, 0)
+		# 0.7 m apart: flattened, the torus and the capsule spread to about 0.55 m.
+		body.position = Vector3(-1.05 + 0.7 * i, 0.25, 0)
 		if i == 1:
 			body.rotation = Vector3(0, 0, PI / 2)  # the capsule lies down
 		add_child(body)
