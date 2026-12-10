@@ -66,6 +66,9 @@ automatically, and the whole group costs about as much as one body.
   `self_contact_filter_rings` of each other, and on a coarse mesh (a 4-cell ball) two rings cover
   much of it. Shared bodies can pile up and crush each other, which can fold such a body into itself
   for a moment. Use `self_contact_filter_rings = 1` or a finer mesh for bodies that get stacked.
+- **Coarse bodies resting on each other:** contact concentrates on single surface vertices of a
+  coarse mesh and can keep a few of its tets inverted (a 4-cell ball in a pile, even when barely
+  squashed). Resolution 6 or finer avoids it; more iterations only reduce it.
 - `get_last_step_stats()` reports the group: `group_bodies`, `group_vertices`, `group_id`; the
   times and contact counts in it are the whole group's.
 

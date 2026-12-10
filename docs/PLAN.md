@@ -464,6 +464,12 @@ criterion: upstream's squishy ball takes about 8.6 ms of GPU time per tick and e
   with resolution-6 balls. Pairs within `self_contact_filter_rings` are never contacts, and at 4
   cells two rings cover a large part of a ball. Separate bodies are never crushed (they pass
   through each other), so sharing makes this reachable. The stress rig uses one ring.
+- *Coarse balls resting on each other keep a few inverted tets:* in the same 64-ball pile with one
+  ring, up to 12 tets stay inverted (29 of 40 samples over 20 s), in balls squashed to only 67-95%
+  of their height. Contact between balls rests on single surface vertices of a 4-cell ball, and a
+  vertex pushed in turns its thin surface tet inside out. A 10x stiffer material does not help
+  (10 inverted), 30 iterations halve it (6), resolution 6 removes it (1, briefly, on impact). Not
+  a solver fault: use finer meshes for bodies that rest on each other.
 - *Phase 3 exit:* upstream's squishy ball (729 vertices, 15 iterations, 5 substeps) takes about
   8.6 ms of GPU time per tick in Soft Drop and the two beams (dt 1/120 s, 2 substeps) about 2 ms
   each, so both run in real time at 60 Hz on the dev GPU.
