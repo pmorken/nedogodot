@@ -30,3 +30,6 @@ project/.godot/
 
 # Renamed copies MSVC leaves when the editor holds the extension DLL open
 project/addons/nedogodot/bin/~*
+
+# Scratch scenes for manual tests (docs/manual-tests)
+project/scratch/
