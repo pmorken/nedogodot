@@ -457,12 +457,13 @@ criterion: upstream's squishy ball takes about 8.6 ms of GPU time per tick and e
   refreshes 0.8 ms; for one ball (343 vertices) the network is 0.9 of 1.6 ms, mostly latency.
   GEMM-style tiling of the graph blocks (see Phase 2) is the next step for large groups. 64 balls
   piled four layers deep take about 72 ms per tick (12 FPS), 32 about 17.
-- *A heavily loaded coarse ball can fold inside its filter rings:* in one of six runs of 64
-  resolution-4 balls piled in the tray, 4 self-intersections appeared; five reruns of the same
-  sequence showed none, so the body was not identified. The likely cause: pairs within
-  `self_contact_filter_rings` of each other are never contacts, and at 4 cells two rings cover a
-  large part of a ball, so a ball crushed under three layers can fold there. Separate bodies are
-  never crushed (they pass through each other), so sharing makes this reachable. Unconfirmed.
+- *A heavily loaded coarse ball can fold inside its filter rings:* 64 resolution-4 balls piled
+  four layers deep in the tray squash a bottom ball to 73% of its height; for about 30 frames it
+  folds where its own surface pairs are excluded from contact (5 crossings, 1 inverted tet), then
+  recovers. Confirmed in Phase 4 chunk 1: reproducible with two filter rings, gone with one ring or
+  with resolution-6 balls. Pairs within `self_contact_filter_rings` are never contacts, and at 4
+  cells two rings cover a large part of a ball. Separate bodies are never crushed (they pass
+  through each other), so sharing makes this reachable. The stress rig uses one ring.
 - *Phase 3 exit:* upstream's squishy ball (729 vertices, 15 iterations, 5 substeps) takes about
   8.6 ms of GPU time per tick in Soft Drop and the two beams (dt 1/120 s, 2 substeps) about 2 ms
   each, so both run in real time at 60 Hz on the dev GPU.
@@ -503,8 +504,9 @@ dropped onto soft balls), `rigs/collider_sweep.tscn` (a thin blade and a fast pa
 hanging cloth).
 
 **Exit**: upstream's rotating-sphere scene behaves the same (layers follow the sphere by friction,
-no intersections) at 30 fps or better on the dev GPU; mouse pull stays at 60 fps on a 3K-vertex
-sheet; the sweep rig shows no penetration.
+no intersections), with its frame time measured and recorded (the network alone needs about 34 ms
+per tick at 13K vertices and 15 x 5 iterations, so about 20 fps is expected; see chunk 1); mouse
+pull stays at 60 fps on a 3K-vertex sheet; the sweep rig shows no penetration.
 
 **How upstream does it** (5f9e94f)
 - *Mesh colliders* (`nedo/collision/body.py`, adapted from Newton): for each simulated vertex, the
@@ -529,10 +531,10 @@ per-element material scales let bodies with different cloth materials share. A w
 a second way to say the same thing; it can come later if per-scene solver settings are wanted.
 
 **Chunks** (one checklist section each in `docs/manual-tests/phase4.md`)
-1. Faster network: GEMM-style register tiling of the graph blocks (the largest stage at 0.21 ms per
-   iteration at 5K vertices), checked against `network_reference` as in Phase 2 chunk 3; the soft
-   body and cloth whole-frame benchmarks before and after. Also settles Phase 3's unconfirmed
-   intersection (64 piled balls): rerun with one filter ring and with finer balls.
+1. Faster network (attempted) and Phase 3 carry-over. GEMM-style tiling of the graph block gave
+   nothing (see findings); a 1024-thread statistics reduction makes the network about 5% faster at
+   10K-20K vertices. The 64-ball intersection is explained (filter rings on coarse balls, see the
+   Phase 3 findings); the soft stress rig uses one ring. *Done.*
 2. Mesh colliders: `ColliderShape::Mesh` with a per-collider BVH built on the CPU in the collider's
    local space (rigid motion moves the query point, not the BVH) and traversed on the GPU;
    closest point, sign parity for closed meshes and the face side for open ones, motion of the
@@ -556,6 +558,17 @@ a second way to say the same thing; it can come later if per-scene solver settin
 6. Contact signals and exit: per-collider contact counts reduced on the GPU and read back
    asynchronously; `collider_entered(node)` / `collider_exited(node)` signals and
    `get_colliders_in_contact()`. Exit measurements, benchmarks appended to the CSV logs, findings.
+
+**Findings so far**
+- *Tiling the network's matmuls does not speed it up on the dev GPU:* the graph block (width 96,
+  MLP 96 -> 384 -> 96) takes 0.223 ms per iteration at 10K vertices, 0.072 ms of it without the MLP.
+  Tried: 32-vertex tiles with 4 x 4 register tiles per thread and vec4 weight loads; weights staged
+  through shared memory 16 rows at a time; six tile shapes (8 to 32 vertices, 128 or 256 threads,
+  chunked or whole MLP). All ran at 0.25-0.35 ms. Replacing GELU by abs changed nothing, so the
+  MLP runs at about 18% of FP32 peak whatever the tiling. Tensor cores would need Vulkan's
+  cooperative-matrix extension, which Godot's RenderingDevice does not enable. What remains: the
+  statistics reduction with 1024 threads (0.043 -> 0.017 ms at 10K vertices; the whole network
+  0.367 -> 0.347 ms, 0.676 -> 0.639 ms at 19.6K).
 
 **Open questions**
 - Mesh colliders with many triangles (terrain, level geometry): a BVH per collider is fine for

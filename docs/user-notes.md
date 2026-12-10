@@ -62,6 +62,10 @@ automatically, and the whole group costs about as much as one body.
   it would alone.
 - **Opting out:** `share_solver = false` simulates a body on its own (it then passes through other
   bodies).
+- **Coarse bodies under heavy load:** a body is never checked against surface pairs within
+  `self_contact_filter_rings` of each other, and on a coarse mesh (a 4-cell ball) two rings cover
+  much of it. Shared bodies can pile up and crush each other, which can fold such a body into itself
+  for a moment. Use `self_contact_filter_rings = 1` or a finer mesh for bodies that get stacked.
 - `get_last_step_stats()` reports the group: `group_bodies`, `group_vertices`, `group_id`; the
   times and contact counts in it are the whole group's.
 

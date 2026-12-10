@@ -120,6 +120,8 @@ func _spawn() -> void:
 		body.radius = RADIUS
 		body.resolution = RESOLUTIONS[_resolution_index]
 		body.share_solver = _shared
+		# Bottom balls get crushed under the pile; at 4 cells two filter rings let them fold.
+		body.self_contact_filter_rings = 1
 		body.surface_material = NedoRigUtil.solid_material(palette[i % palette.size()])
 		# Odd layers are offset by half a cell, so the balls land on the gaps below.
 		var offset := SPACING * 0.5 if layer % 2 == 1 else 0.0

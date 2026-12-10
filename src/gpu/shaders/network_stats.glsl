@@ -9,7 +9,7 @@
 #include "common.glsl"
 #include "network_math.glsl"
 
-#define STATS_GROUP 256
+#define STATS_GROUP 1024
 
 layout(local_size_x = STATS_GROUP) in;
 
