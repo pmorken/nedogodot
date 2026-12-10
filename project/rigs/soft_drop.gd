@@ -2,7 +2,7 @@ extends NedoRig
 ## Phase 3 rig: a NedoSoftBody3D (set up in soft_drop.tscn, upstream's squishy-ball configuration)
 ## dropped onto the floor. 1-3 set Young's modulus to 30 / 100 / 300 kPa, 4 the Gel preset; Tab
 ## switches the body between the generated ball and box and the example meshes imported from
-## Gmsh (.msh), TetGen (.node / .ele) and JSON files. Runs on the CPU (the GPU path is chunk 5).
+## Gmsh (.msh), TetGen (.node / .ele) and JSON files.
 
 const HELP := (
 	"1 / 2 / 3: E = 30 / 100 / 300 kPa | 4: Gel preset | Tab: ball / box / torus .msh / torus"

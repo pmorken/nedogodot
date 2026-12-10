@@ -64,6 +64,21 @@ func test_benchmark_runs() -> void:
 	check(not bad["ok"], "benchmark accepted a 1x1 grid")
 
 
+func test_soft_body_benchmark_runs_shared_and_separate() -> void:
+	var shared := NedoGpuDiagnostics.benchmark_soft_bodies(2, 4, true, 3, 2, 2, 3)
+	var separate := NedoGpuDiagnostics.benchmark_soft_bodies(2, 4, false, 3, 2, 2, 3)
+	check(
+		shared["ok"] and separate["ok"],
+		"soft benchmark failed: %s %s" % [shared["error"], separate["error"]]
+	)
+	check_eq(shared["solvers"], 1, "one shared solver")
+	check_eq(separate["solvers"], 2, "a solver per body")
+	check_eq(shared["vertices"], separate["vertices"], "same bodies")
+	check(shared["frame_ms"] > 0.0, "no frame time")
+	check(not shared["stage_ms"].is_empty(), "no stage times")
+	check(not NedoGpuDiagnostics.benchmark_soft_bodies(0)["ok"], "0 bodies accepted")
+
+
 func test_dat_demo_keeps_layers_apart() -> void:
 	var demo := NedoGpuDatDemo.new()
 	check(demo.setup(16, 3, 0.006), "setup failed: %s" % demo.get_last_error())

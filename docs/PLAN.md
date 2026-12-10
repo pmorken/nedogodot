@@ -371,7 +371,19 @@ include; the rigs use generated meshes with the same configurations instead.
    body. Kernel checks `cloth_gradient/tets` and `detect_contacts/tet surfaces`, solver checks with
    two soft balls in one body (two compared variants and a free run), `tests/gpu/test_soft_body_gpu.gd`
    (every soft body test on the GPU plus GPU-vs-CPU drawing). *Done.*
-6. Performance and exit: stress rig for soft bodies, CPU / GPU side by side, benchmarks.
+6. Performance and exit: soft bodies share solvers, a stress rig, CPU / GPU side by side,
+   benchmarks. Bodies whose settings match share one solver (`src/godot/body_group`: their models
+   are concatenated by `nedo::merge_tet_models`; Young's modulus and density may differ per body,
+   Poisson's ratio, Lame shift and friction may not); a group costs about as much as one body on the
+   GPU, and its bodies collide with each other. Rest exclusions stay within a body
+   (`ClothModel::component`). Bodies that overlap when they join, bodies with
+   `NedoSoftBody3D.share_solver = false` (the beam rig, matching upstream) and cloth are simulated
+   alone. Each node keeps its own rendering (`GpuBodyRender`; the group's solver is `GpuSimulation`)
+   and reports its group in the step statistics (`group_bodies`, `group_vertices`, `group_id`).
+   Rigs `soft_stress.tscn` (1 to 64 balls in a tray, shared or separate, frame-time graph, CSV log)
+   and `soft_side_by_side.tscn` (upstream's squishy ball on the CPU and the GPU); Gpu Diagnostics'
+   soft body benchmark (`NedoGpuDiagnostics.benchmark_soft_bodies`, appended to
+   `user://nedo_soft_benchmarks.csv`).
 
 **Findings so far**
 - *Ball meshes need a mirrored split:* snapping a voxel ball's surface onto the sphere, or mapping a
@@ -429,6 +441,27 @@ include; the rigs use generated meshes with the same configurations instead.
   texture range, so each surface's material carries its first render vertex (`nedo_vertex_offset`,
   a copy of a custom ShaderMaterial per surface); a `material_override` is applied the same way
   per surface while the GPU draws (and restored on the CPU).
+- *Sharing a solver removes the per-body cost:* on the GPU a group pays the dispatch chain once.
+  Soft Stress rig, resolution-4 balls, GPU ms per tick: 4 balls 30 (separate) -> 7.8 (shared),
+  16 balls 119 -> 11.8, 32 balls 17.3 shared. Whole-frame benchmark (wall time, 30 cm squishy balls
+  of 343 vertices, bouncing): 4 balls 35 -> 16 ms, 16 balls 130 -> 31 ms. Soft Recover (four
+  bodies) went from about 30 to 8 ms per tick. The price is coupling: DAT re-detects the whole group
+  when any vertex reaches its budget, and the network's pooled step size is shared, so a shared body
+  does not move exactly as it would alone (the beam rig opts out to match upstream).
+- *Beyond a few thousand vertices the network dominates:* per substep at 16 shared balls (5488
+  vertices) the network takes 3.2 of about 4.8 ms of GPU time (0.21 ms per iteration) and detection
+  refreshes 0.8 ms; for one ball (343 vertices) the network is 0.9 of 1.6 ms, mostly latency.
+  GEMM-style tiling of the graph blocks (see Phase 2) is the next step for large groups. 64 balls
+  piled four layers deep take about 72 ms per tick (12 FPS), 32 about 17.
+- *A heavily loaded coarse ball can fold inside its filter rings:* in one of six runs of 64
+  resolution-4 balls piled in the tray, 4 self-intersections appeared; five reruns of the same
+  sequence showed none, so the body was not identified. The likely cause: pairs within
+  `self_contact_filter_rings` of each other are never contacts, and at 4 cells two rings cover a
+  large part of a ball, so a ball crushed under three layers can fold there. Separate bodies are
+  never crushed (they pass through each other), so sharing makes this reachable. Unconfirmed.
+- *Phase 3 exit:* upstream's squishy ball (729 vertices, 15 iterations, 5 substeps) takes about
+  8.6 ms of GPU time per tick in Soft Drop and the two beams (dt 1/120 s, 2 substeps) about 2 ms
+  each, so both run in real time at 60 Hz on the dev GPU.
 - *Free-running GPU and CPU drift apart by rounding:* a squashed ball springing back differs by
   about 20 um after 5 steps (15 network iterations per step amplify rounding), as much as the CPU
   moves when its start moves by an ulp; the tests compare against that sensitivity.

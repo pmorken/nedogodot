@@ -44,6 +44,31 @@ What you can adjust:
 The HUD in the test rigs shows the detections per step and the GPU time per tick, which makes the
 effect of these settings visible.
 
+## Several soft bodies share one solver
+
+On the GPU, a soft body's step costs about the same whatever its size (about 7-8 ms per tick on an
+RTX 5070 Ti at upstream's 15 iterations x 5 substeps): the time goes into the chain of dispatches,
+not the vertices. So `NedoSoftBody3D` bodies whose settings match are merged into one solver
+automatically, and the whole group costs about as much as one body.
+
+- **Which bodies share:** same backend, weights, time step, substeps, iterations, damping, contact
+  and collider settings, gravity scale, external acceleration, collision mask, Poisson's ratio,
+  Lame shift and friction, in the same World3D, and not overlapping each other when they join.
+  Young's modulus and density may differ. A body whose setting changes at runtime moves to another
+  group (its motion carries over).
+- **They collide with each other**, which separate bodies do not.
+- **They are coupled a little:** contacts are re-detected for the whole group when any of its
+  vertices moves fast, and the optimizer's step size is shared, so a body does not move exactly as
+  it would alone.
+- **Opting out:** `share_solver = false` simulates a body on its own (it then passes through other
+  bodies).
+- `get_last_step_stats()` reports the group: `group_bodies`, `group_vertices`, `group_id`; the
+  times and contact counts in it are the whole group's.
+
+Measured (Soft Stress rig, resolution-4 balls, GPU ms per tick): 4 balls 7.8 shared vs 30 separate,
+16 balls 11.8 vs 119, 32 balls 17 shared. Larger groups are limited by the network (about 0.2 ms
+per iteration at 5,000 vertices).
+
 ## Reading GPU positions stalls the game
 
 With the GPU backend (the default), a cloth or soft body lives in graphics memory and is drawn

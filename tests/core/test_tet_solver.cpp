@@ -3,6 +3,7 @@
 #include <memory>
 #include <set>
 
+#include "cloth_energy.h"
 #include "cloth_solver.h"
 #include "test_support.h"
 #include "tet_meshes.h"
@@ -12,6 +13,15 @@ using namespace nedo;
 using namespace nedo::test;
 
 namespace {
+
+std::vector<Vec3d> widen(const std::vector<Vec3> &v) {
+  std::vector<Vec3d> out;
+  out.reserve(v.size());
+  for (const Vec3 &p : v) {
+    out.emplace_back(p);
+  }
+  return out;
+}
 
 const NetworkWeights &weights() {
   static const NetworkWeights w = [] {
@@ -359,4 +369,95 @@ TEST_CASE("a box flattened to zero volume recovers its rest shape") {
   MESSAGE("recovered volume " << total / (0.06 * 0.06 * 0.06) << " of rest, smallest tet ratio " << worst_ratio);
   CHECK(total == doctest::Approx(0.06 * 0.06 * 0.06).epsilon(0.02));
   CHECK(worst_ratio > 0.8);
+}
+
+// Several bodies in one model: the merged gradient is each body's own gradient (the stiffer body's
+// tets carry its mu in their weights), and rest exclusions stay within a body.
+TEST_CASE("merged tet models keep each body's elasticity and exclude rest pairs only within a body") {
+  TetMesh mesh;
+  REQUIRE(make_tet_ball(0.05F, 5, mesh).ok());
+  TetMaterial soft;
+  soft.young_modulus = 3.0e4F;
+  TetMaterial stiff = soft;
+  stiff.young_modulus = 3.0e5F;
+  stiff.density = 500.0F;
+  ClothModel a;
+  ClothModel b;
+  REQUIRE(build_tet_model(mesh.vertices, mesh.tets, {}, soft, a).ok());
+  std::vector<Vec3> shifted = mesh.vertices;
+  for (Vec3 &p : shifted) {
+    p.x += 0.1F + 0.001F; // touching the first ball (1 mm gap)
+  }
+  REQUIRE(build_tet_model(shifted, mesh.tets, {}, stiff, b).ok());
+  ClothModel merged;
+  std::vector<size_t> offsets;
+  std::vector<size_t> tet_offsets;
+  REQUIRE(merge_tet_models({&a, &b}, merged, &offsets, &tet_offsets).ok());
+  CHECK(merged.vertex_count() == a.vertex_count() + b.vertex_count());
+  CHECK(offsets == std::vector<size_t>{0, a.vertex_count()});
+  CHECK(tet_offsets == std::vector<size_t>{0, a.tets.size()});
+  CHECK(merged.component.size() == merged.vertex_count());
+  CHECK(std::is_sorted(merged.edges.begin(), merged.edges.end()));
+  CHECK(merged.faces.size() == a.faces.size() + b.faces.size());
+  CHECK(merged.face_tet.back() == b.face_tet.back() + static_cast<int32_t>(a.tets.size()));
+
+  // A twisted state: the merged gradient is the concatenation of the separate ones.
+  auto twist = [](std::vector<Vec3> x) {
+    for (Vec3 &p : x) {
+      const float angle = 4.0F * p.y;
+      const float c = std::cos(angle);
+      const float s = std::sin(angle);
+      p = {c * p.x - s * p.z, 1.1F * p.y, s * p.x + c * p.z};
+    }
+    return x;
+  };
+  PhysicsParams params;
+  params.gravity = 0.0F;
+  const std::vector<Vec3d> xa = widen(twist(a.rest));
+  const std::vector<Vec3d> xb = widen(twist(b.rest));
+  std::vector<Vec3d> xm = xa;
+  xm.insert(xm.end(), xb.begin(), xb.end());
+  std::vector<Vec3d> ga;
+  std::vector<Vec3d> gb;
+  std::vector<Vec3d> gm;
+  cloth_gradient(a, params, xa, xa, xa, nullptr, ga);
+  cloth_gradient(b, params, xb, xb, xb, nullptr, gb);
+  cloth_gradient(merged, params, xm, xm, xm, nullptr, gm);
+  double scale = 0.0;
+  double worst = 0.0;
+  for (size_t v = 0; v < gm.size(); ++v) {
+    const Vec3d expected = v < ga.size() ? ga[v] : gb[v - ga.size()];
+    scale = std::max(scale, length(expected));
+    worst = std::max(worst, length(gm[v] - expected));
+  }
+  CHECK(scale > 0.0);
+  CHECK(worst <= 1e-6 * scale);
+
+  // Rest exclusion: pairs within each ball at rest are excluded, but the 1 mm gap between the
+  // balls stays a contact.
+  SolverConfig config;
+  config.dat.query_radius = 0.005F;
+  config.rest_exclusion_radius = 0.02F; // larger than a cell: excludes every rest pair in a ball
+  ClothSolver solver(merged, weights(), PhysicsParams{}, config);
+  SolverState state;
+  state.positions = merged.rest;
+  state.velocity.assign(merged.vertex_count(), Vec3{});
+  state.snapshot_reference = merged.rest;
+  solver.set_state(state);
+  const ContactPairs &pairs = solver.snapshot().pairs;
+  REQUIRE(pairs.vt_count() > 0);
+  for (size_t i = 0; i < pairs.vt_count(); ++i) {
+    const int32_t vertex_body = merged.component[static_cast<size_t>(pairs.vt_vertex[i])];
+    const int32_t face_body =
+        merged.component[static_cast<size_t>(merged.faces[static_cast<size_t>(pairs.vt_face[i])][0])];
+    CHECK(vertex_body != face_body);
+  }
+
+  // Different Poisson's ratios (mu / lambda) cannot share a model.
+  TetMaterial other = soft;
+  other.poisson_ratio = 0.3F;
+  ClothModel c;
+  REQUIRE(build_tet_model(shifted, mesh.tets, {}, other, c).ok());
+  CHECK_FALSE(tet_models_mergeable(a, c));
+  CHECK_FALSE(merge_tet_models({&a, &c}, merged).ok());
 }

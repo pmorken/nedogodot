@@ -1,5 +1,6 @@
 #include "kernel_benchmark.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <random>
@@ -11,6 +12,8 @@
 #include "kernels.h"
 #include "mesh_builders.h"
 #include "network_buffers.h"
+#include "tet_meshes.h"
+#include "tet_model.h"
 
 namespace nedo::gpu {
 
@@ -246,6 +249,142 @@ SolverBenchmarkResult benchmark_solver(const std::shared_ptr<Device> &device, co
   result.dispatches = static_cast<double>(dispatches) / frames;
   result.detections = static_cast<double>(detections_after - detections_before) / frames;
   result.pairs_per_owner = solver->pairs_per_owner();
+  return result;
+}
+
+SoftBenchmarkResult benchmark_soft_bodies(const std::shared_ptr<Device> &device, const NetworkWeights &weights,
+                                          int bodies, int resolution, bool shared, int iterations, int substeps,
+                                          int frames, int settle_frames) {
+  SoftBenchmarkResult result;
+  constexpr float kRadius = 0.15F;
+  constexpr float kSpacing = 0.4F;
+  TetMesh ball;
+  Status status = make_tet_ball(kRadius, resolution, ball);
+  TetMaterial material;
+  material.young_modulus = 1.0e5F;
+  material.poisson_ratio = 0.4F;
+  material.density = 1000.0F;
+  const int side = std::max(1, static_cast<int>(std::ceil(std::sqrt(static_cast<double>(bodies)))));
+  std::vector<ClothModel> models(static_cast<size_t>(bodies));
+  for (int b = 0; b < bodies && status.ok(); ++b) {
+    const Vec3 centre{kSpacing * static_cast<float>(b % side), 0.5F + kRadius, kSpacing * static_cast<float>(b / side)};
+    std::vector<Vec3> rest = ball.vertices;
+    for (Vec3 &p : rest) {
+      p += centre;
+    }
+    status = build_tet_model(rest, ball.tets, {}, material, models[static_cast<size_t>(b)]);
+  }
+  std::vector<ClothModel> solver_models;
+  if (status.ok() && shared) {
+    std::vector<const ClothModel *> parts;
+    for (const ClothModel &m : models) {
+      parts.push_back(&m);
+    }
+    solver_models.emplace_back();
+    status = merge_tet_models(parts, solver_models.back());
+  } else if (status.ok()) {
+    solver_models = models;
+  }
+  if (!status.ok()) {
+    result.error = status.message();
+    return result;
+  }
+  PhysicsParams physics;
+  physics.body_contact_stiffness = 1.0e4F;
+  SolverConfig config;
+  config.iterations = iterations;
+  config.dat.query_radius = 0.005F;
+  config.rest_exclusion_radius = 0.0025F;
+  godot::String error;
+  std::vector<std::unique_ptr<GpuClothSolver>> solvers;
+  for (const ClothModel &m : solver_models) {
+    result.vertices += static_cast<uint32_t>(m.vertex_count());
+    solvers.push_back(GpuClothSolver::create(device, m, weights, physics, config, error));
+    if (!solvers.back()) {
+      result.error = error.utf8().get_data();
+      return result;
+    }
+  }
+  result.solvers = static_cast<uint32_t>(solvers.size());
+  Collider floor;
+  floor.shape = ColliderShape::Plane;
+  floor.plane_normal = Vec3{0.0F, 1.0F, 0.0F};
+  floor.plane_d = 0.0F;
+  const std::vector<Collider> colliders = {floor};
+  StepControl control;
+  control.colliders = &colliders;
+
+  using Clock = std::chrono::steady_clock;
+  double frame_seconds = 0.0;
+  double record_seconds = 0.0;
+  uint64_t dispatches = 0;
+  auto total_detections = [&] {
+    uint64_t sum = 0;
+    for (const auto &solver : solvers) {
+      sum += solver->read_stats().total_detections;
+    }
+    return sum;
+  };
+  uint64_t detections_before = 0;
+  const int warmup = std::max(settle_frames, 1);
+  for (int frame = 0; frame < warmup + frames; ++frame) {
+    const bool timed = frame >= warmup;
+    if (frame == warmup) {
+      detections_before = total_detections();
+    }
+    const uint64_t dispatches_before = device->dispatch_count();
+    const auto start = Clock::now();
+    for (int s = 0; s < substeps; ++s) {
+      for (const auto &solver : solvers) {
+        if (!solver->step(control, error)) {
+          result.error = error.utf8().get_data();
+          return result;
+        }
+      }
+    }
+    const auto recorded = Clock::now();
+    device->wait();
+    if (timed) {
+      frame_seconds += std::chrono::duration<double>(Clock::now() - start).count();
+      record_seconds += std::chrono::duration<double>(recorded - start).count();
+      dispatches += device->dispatch_count() - dispatches_before;
+    } else {
+      for (const auto &solver : solvers) {
+        const GpuStepStats stats = solver->read_stats();
+        if (stats.overflow && !solver->grow_contacts(stats)) {
+          result.error = "contact capacity limit reached";
+          return result;
+        }
+      }
+    }
+  }
+  result.frame_ms = 1000.0 * frame_seconds / frames;
+  result.record_ms = 1000.0 * record_seconds / frames;
+  result.dispatches = static_cast<double>(dispatches) / frames;
+  result.detections = static_cast<double>(total_detections() - detections_before) / frames;
+  for (const auto &solver : solvers) {
+    solver->set_profiling(true);
+  }
+  // One substep: 15 iterations of a whole frame exceed Godot's default 256 timestamps.
+  for (const auto &solver : solvers) {
+    if (!solver->step(control, error)) {
+      result.error = error.utf8().get_data();
+      return result;
+    }
+  }
+  device->wait();
+  for (const auto &solver : solvers) {
+    for (const auto &[name, ms] : solver->read_stage_times()) {
+      auto it = std::find_if(result.stage_ms.begin(), result.stage_ms.end(),
+                             [&](const auto &entry) { return entry.first == name; });
+      if (it == result.stage_ms.end()) {
+        result.stage_ms.emplace_back(name, ms);
+      } else {
+        it->second += ms;
+      }
+    }
+    solver->set_profiling(false);
+  }
   return result;
 }
 

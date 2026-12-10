@@ -79,6 +79,8 @@ func _make_beam(beam_name: String, vertical: bool) -> NedoSoftBody3D:
 	body.self_collision = false
 	body.collision_mask = 0
 	body.surface_material = _band_material()
+	# Upstream simulates each demo on its own (a shared solver would pool the network's step size).
+	body.share_solver = false
 	var root_end := AABB(Vector3(-0.001, -0.06, -0.001), Vector3(0.002, 0.07, 0.06))
 	if vertical:
 		root_end = AABB(Vector3(-0.001, -0.001, -0.001), Vector3(0.06, 0.002, 0.06))

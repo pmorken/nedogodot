@@ -40,6 +40,11 @@ unique_name_in_owner = true
 layout_mode = 2
 text = "Run GPU benchmark"
 
+[node name="SoftBenchButton" type="Button" parent="UI/VBox/Buttons"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Run soft body benchmark"
+
 [node name="Status" type="Label" parent="UI/VBox"]
 unique_name_in_owner = true
 layout_mode = 2

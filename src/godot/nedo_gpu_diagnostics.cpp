@@ -55,6 +55,11 @@ void NedoGpuDiagnostics::_bind_methods() {
                               &NedoGpuDiagnostics::compile_glsl);
   ClassDB::bind_static_method("NedoGpuDiagnostics", D_METHOD("benchmark", "grid_size", "iterations", "weights_path"),
                               &NedoGpuDiagnostics::benchmark, DEFVAL(25), DEFVAL(String(kDefaultWeights)));
+  ClassDB::bind_static_method("NedoGpuDiagnostics",
+                              D_METHOD("benchmark_soft_bodies", "bodies", "resolution", "shared", "iterations",
+                                       "substeps", "frames", "settle_frames", "weights_path"),
+                              &NedoGpuDiagnostics::benchmark_soft_bodies, DEFVAL(6), DEFVAL(true), DEFVAL(15),
+                              DEFVAL(5), DEFVAL(20), DEFVAL(30), DEFVAL(String(kDefaultWeights)));
   ClassDB::bind_static_method(
       "NedoGpuDiagnostics",
       D_METHOD("benchmark_solver", "grid_size", "iterations", "substeps", "frames", "settle_frames", "weights_path"),
@@ -198,6 +203,42 @@ Dictionary NedoGpuDiagnostics::benchmark_solver(int grid_size, int iterations, i
   out["detections"] = r.detections;
   out["contact_pairs"] = static_cast<int64_t>(r.contact_pairs);
   out["pairs_per_owner"] = static_cast<int64_t>(r.pairs_per_owner);
+  Dictionary stages;
+  for (const auto &[name, ms] : r.stage_ms) {
+    stages[String::utf8(name.c_str())] = ms;
+  }
+  out["stage_ms"] = stages;
+  return out;
+}
+
+Dictionary NedoGpuDiagnostics::benchmark_soft_bodies(int bodies, int resolution, bool shared, int iterations,
+                                                     int substeps, int frames, int settle_frames,
+                                                     const String &weights_path) {
+  Dictionary out;
+  out["ok"] = false;
+  if (bodies < 1 || bodies > 256 || resolution < 2 || resolution > 24 || iterations < 1 || iterations > 100 ||
+      substeps < 1 || substeps > 20 || frames < 1 || frames > 1000 || settle_frames < 0 || settle_frames > 1000) {
+    out["error"] = "bodies must be in [1, 256], resolution in [2, 24], iterations in [1, 100], substeps in [1, 20], "
+                   "frames in [1, 1000]";
+    return out;
+  }
+  String error;
+  const std::shared_ptr<nedo::gpu::Device> device = nedo::gpu::Device::create_local(error);
+  const auto weights = device ? load_weights_cached(weights_path, error) : nullptr;
+  if (!device || !weights) {
+    out["error"] = error;
+    return out;
+  }
+  const nedo::gpu::SoftBenchmarkResult r = nedo::gpu::benchmark_soft_bodies(
+      device, *weights, bodies, resolution, shared, iterations, substeps, frames, settle_frames);
+  out["ok"] = r.error.empty();
+  out["error"] = String::utf8(r.error.c_str());
+  out["vertices"] = static_cast<int64_t>(r.vertices);
+  out["solvers"] = static_cast<int64_t>(r.solvers);
+  out["frame_ms"] = r.frame_ms;
+  out["record_ms"] = r.record_ms;
+  out["dispatches"] = r.dispatches;
+  out["detections"] = r.detections;
   Dictionary stages;
   for (const auto &[name, ms] : r.stage_ms) {
     stages[String::utf8(name.c_str())] = ms;

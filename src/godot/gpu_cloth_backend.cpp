@@ -14,7 +14,7 @@
 
 namespace godot {
 
-struct GpuClothBackend::Mailbox {
+struct GpuReadbackMailbox {
   std::vector<uint32_t> words;
   bool pending = false; // a readback is in flight
   bool fresh = false;   // words arrived since the last poll
@@ -65,7 +65,7 @@ void fragment() {
 // readback that completes after the cloth is gone writes into a mailbox nobody reads.
 class ReadbackCallable : public CallableCustom {
 public:
-  explicit ReadbackCallable(std::shared_ptr<GpuClothBackend::Mailbox> box) : box_(std::move(box)) {}
+  explicit ReadbackCallable(std::shared_ptr<GpuReadbackMailbox> box) : box_(std::move(box)) {}
 
   uint32_t hash() const override { return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(box_.get())); }
   String get_as_text() const override { return "NedoGpuReadback"; }
@@ -91,7 +91,7 @@ public:
   }
 
 private:
-  std::shared_ptr<GpuClothBackend::Mailbox> box_;
+  std::shared_ptr<GpuReadbackMailbox> box_;
 };
 
 std::shared_ptr<nedo::gpu::Device> shared_main_device(String &error) {
@@ -105,7 +105,7 @@ std::shared_ptr<nedo::gpu::Device> shared_main_device(String &error) {
 }
 
 void request(nedo::gpu::Device &device, const nedo::gpu::Buffer &buffer,
-             const std::shared_ptr<GpuClothBackend::Mailbox> &box) {
+             const std::shared_ptr<GpuReadbackMailbox> &box) {
   if (box->pending) {
     return; // one readback in flight at a time
   }
@@ -119,71 +119,50 @@ void request(nedo::gpu::Device &device, const nedo::gpu::Buffer &buffer,
 
 } // namespace
 
-std::unique_ptr<GpuClothBackend> GpuClothBackend::create(const nedo::ClothModel &model,
-                                                         const nedo::NetworkWeights &weights,
-                                                         const nedo::PhysicsParams &physics,
-                                                         const nedo::SolverConfig &config, const RenderSource &render,
-                                                         String &error) {
+static bool check_renderer(String &error) {
   RenderingServer *rs = RenderingServer::get_singleton();
   if (rs == nullptr || rs->get_rendering_device() == nullptr) {
     error = "no RenderingDevice (the GPU backend needs the Forward+ or Mobile renderer, and a window)";
-    return nullptr;
+    return false;
   }
   if (!rs->is_on_render_thread()) {
     error = "rendering runs on a separate thread (rendering/driver/threads/thread_model); the GPU backend "
             "needs the default thread model";
-    return nullptr;
+    return false;
   }
-  std::unique_ptr<GpuClothBackend> b(new GpuClothBackend());
-  b->device_ = shared_main_device(error);
-  if (!b->device_) {
-    return nullptr;
-  }
-  b->solver_ = nedo::gpu::GpuClothSolver::create(b->device_, model, weights, physics, config, error);
-  if (!b->solver_) {
-    return nullptr;
-  }
-  if (render.embedding != nullptr) {
-    static const std::vector<nedo::Vec3> kNoNormals;
-    b->target_ = std::make_unique<nedo::gpu::RenderTarget>(nedo::gpu::RenderTarget::create_skinned(
-        *b->device_, model, *render.embedding, render.rest_normals != nullptr ? *render.rest_normals : kNoNormals));
-  } else {
-    static const std::vector<int32_t> kNoVertices;
-    b->target_ = std::make_unique<nedo::gpu::RenderTarget>(nedo::gpu::RenderTarget::create(
-        *b->device_, render.render_to_sim != nullptr ? *render.render_to_sim : kNoVertices, render.faces_clockwise));
-  }
-  b->stats_box_ = std::make_shared<Mailbox>();
-  b->stats_box_->words.assign(nedo::gpu::GpuClothSolver::kStatsWords, 0);
-  b->bounds_box_ = std::make_shared<Mailbox>();
-  b->bounds_box_->words.assign(nedo::gpu::RenderTarget::kBoundsWords, ~0U);
-  b->positions_texture_.instantiate();
-  b->positions_texture_->set_texture_rd_rid(b->target_->positions.rid());
-  b->normals_texture_.instantiate();
-  b->normals_texture_->set_texture_rd_rid(b->target_->normals.rid());
-  const String id = String::num_uint64(reinterpret_cast<uintptr_t>(b.get()), 16);
-  b->timestamp_begin_ = "nedo_cloth_" + id + "_begin";
-  b->timestamp_end_ = "nedo_cloth_" + id + "_end";
-  return b;
+  return true;
 }
 
-GpuClothBackend::~GpuClothBackend() {
-  // Detach the textures from the RD images before those are freed.
-  for (const CachedMaterial &entry : materials_) {
-    auto *shader_material = Object::cast_to<ShaderMaterial>(entry.material.ptr());
-    if (shader_material != nullptr) {
-      shader_material->set_shader_parameter("nedo_positions", Variant());
-      shader_material->set_shader_parameter("nedo_normals", Variant());
-    }
+// ------------------------------------------------------------------------------------------------
+// GpuSimulation
+// ------------------------------------------------------------------------------------------------
+
+std::unique_ptr<GpuSimulation> GpuSimulation::create(const nedo::ClothModel &model, const nedo::NetworkWeights &weights,
+                                                     const nedo::PhysicsParams &physics,
+                                                     const nedo::SolverConfig &config, String &error) {
+  if (!check_renderer(error)) {
+    return nullptr;
   }
-  if (positions_texture_.is_valid()) {
-    positions_texture_->set_texture_rd_rid(RID());
+  std::unique_ptr<GpuSimulation> s(new GpuSimulation());
+  s->device_ = shared_main_device(error);
+  if (!s->device_) {
+    return nullptr;
   }
-  if (normals_texture_.is_valid()) {
-    normals_texture_->set_texture_rd_rid(RID());
+  s->solver_ = nedo::gpu::GpuClothSolver::create(s->device_, model, weights, physics, config, error);
+  if (!s->solver_) {
+    return nullptr;
   }
+  s->stats_box_ = std::make_shared<GpuReadbackMailbox>();
+  s->stats_box_->words.assign(nedo::gpu::GpuClothSolver::kStatsWords, 0);
+  const String id = String::num_uint64(reinterpret_cast<uintptr_t>(s.get()), 16);
+  s->timestamp_begin_ = "nedo_cloth_" + id + "_begin";
+  s->timestamp_end_ = "nedo_cloth_" + id + "_end";
+  return s;
 }
 
-bool GpuClothBackend::step(const nedo::StepControl &control, String &error) {
+GpuSimulation::~GpuSimulation() = default;
+
+bool GpuSimulation::step(const nedo::StepControl &control, String &error) {
   if (!timestamps_open_) {
     device_->rd()->capture_timestamp(timestamp_begin_);
     timestamps_open_ = true;
@@ -191,22 +170,15 @@ bool GpuClothBackend::step(const nedo::StepControl &control, String &error) {
   return solver_->step(control, error);
 }
 
-bool GpuClothBackend::finish_tick(String &error) {
-  bool ok = false;
-  {
-    nedo::gpu::Commands commands(*device_);
-    ok = render_output(*device_, commands, solver_->cloth(), solver_->positions_buffer(), *target_, error);
-  }
+void GpuSimulation::finish_tick() {
   if (timestamps_open_) {
     device_->rd()->capture_timestamp(timestamp_end_);
     timestamps_open_ = false;
   }
   request(*device_, solver_->stats_buffer(), stats_box_);
-  request(*device_, target_->bounds, bounds_box_);
-  return ok;
 }
 
-void GpuClothBackend::read_timestamps() {
+void GpuSimulation::read_timestamps() {
   RenderingDevice *rd = device_->rd();
   const uint32_t count = rd->get_captured_timestamps_count();
   int64_t begin = -1;
@@ -224,7 +196,7 @@ void GpuClothBackend::read_timestamps() {
   }
 }
 
-bool GpuClothBackend::poll(Dictionary &stats, String &warning) {
+bool GpuSimulation::poll(Dictionary &stats, String &warning) {
   read_timestamps();
   if (gpu_ms_ >= 0.0) {
     stats["gpu_ms"] = gpu_ms_;
@@ -241,8 +213,8 @@ bool GpuClothBackend::poll(Dictionary &stats, String &warning) {
     if (s.overflow) {
       ok = solver_->grow_contacts(s);
       if (!ok) {
-        warning = "NedoCloth3D: the contact pair capacity limit is reached; the cloth is held still while "
-                  "the snapshot overflows (reduce query_radius or the mesh resolution)";
+        warning = "NeDO: the contact pair capacity limit is reached; the bodies are held still while the "
+                  "snapshot overflows (reduce query_radius or the mesh resolution)";
       }
     }
   }
@@ -250,7 +222,76 @@ bool GpuClothBackend::poll(Dictionary &stats, String &warning) {
   return ok;
 }
 
-bool GpuClothBackend::world_bounds(AABB &out) const {
+// ------------------------------------------------------------------------------------------------
+// GpuBodyRender
+// ------------------------------------------------------------------------------------------------
+
+std::unique_ptr<GpuBodyRender> GpuBodyRender::create(GpuSimulation &simulation, const RenderSource &render) {
+  nedo::gpu::Device &device = simulation.device();
+  const nedo::ClothModel &model = simulation.solver().model();
+  const auto shift = static_cast<int32_t>(render.vertex_offset);
+  std::unique_ptr<GpuBodyRender> b(new GpuBodyRender());
+  b->device_ = simulation.shared_device();
+  if (render.embedding != nullptr) {
+    static const std::vector<nedo::Vec3> kNoNormals;
+    nedo::TetEmbedding embedding = *render.embedding;
+    for (auto &corners : embedding.vertices) {
+      for (int32_t &v : corners) {
+        v += shift;
+      }
+    }
+    b->target_ = std::make_unique<nedo::gpu::RenderTarget>(nedo::gpu::RenderTarget::create_skinned(
+        device, model, embedding, render.rest_normals != nullptr ? *render.rest_normals : kNoNormals));
+  } else {
+    std::vector<int32_t> render_to_sim;
+    if (render.render_to_sim != nullptr) {
+      render_to_sim = *render.render_to_sim;
+    }
+    for (int32_t &v : render_to_sim) {
+      v += shift;
+    }
+    b->target_ = std::make_unique<nedo::gpu::RenderTarget>(
+        nedo::gpu::RenderTarget::create(device, render_to_sim, render.faces_clockwise));
+  }
+  b->bounds_box_ = std::make_shared<GpuReadbackMailbox>();
+  b->bounds_box_->words.assign(nedo::gpu::RenderTarget::kBoundsWords, ~0U);
+  b->positions_texture_.instantiate();
+  b->positions_texture_->set_texture_rd_rid(b->target_->positions.rid());
+  b->normals_texture_.instantiate();
+  b->normals_texture_->set_texture_rd_rid(b->target_->normals.rid());
+  return b;
+}
+
+GpuBodyRender::~GpuBodyRender() {
+  // Detach the textures from the RD images before those are freed.
+  for (const CachedMaterial &entry : materials_) {
+    auto *shader_material = Object::cast_to<ShaderMaterial>(entry.material.ptr());
+    if (shader_material != nullptr) {
+      shader_material->set_shader_parameter("nedo_positions", Variant());
+      shader_material->set_shader_parameter("nedo_normals", Variant());
+    }
+  }
+  if (positions_texture_.is_valid()) {
+    positions_texture_->set_texture_rd_rid(RID());
+  }
+  if (normals_texture_.is_valid()) {
+    normals_texture_->set_texture_rd_rid(RID());
+  }
+}
+
+bool GpuBodyRender::record(GpuSimulation &simulation, String &error) {
+  nedo::gpu::Device &device = simulation.device();
+  bool ok = false;
+  {
+    nedo::gpu::Commands commands(device);
+    ok = render_output(device, commands, simulation.solver().cloth(), simulation.solver().positions_buffer(), *target_,
+                       error);
+  }
+  request(device, target_->bounds, bounds_box_);
+  return ok;
+}
+
+bool GpuBodyRender::world_bounds(AABB &out) const {
   if (bounds_box_->words.empty()) {
     return false;
   }
@@ -262,27 +303,27 @@ bool GpuClothBackend::world_bounds(AABB &out) const {
   return true;
 }
 
-std::vector<nedo::Vec3> GpuClothBackend::rendered_positions() const {
+std::vector<nedo::Vec3> GpuBodyRender::rendered_positions() const {
   return target_->positions.download_xyz(target_->render_count);
 }
 
-std::vector<nedo::Vec3> GpuClothBackend::rendered_normals() const {
+std::vector<nedo::Vec3> GpuBodyRender::rendered_normals() const {
   return target_->normals.download_xyz(target_->render_count);
 }
 
-bool GpuClothBackend::is_gpu_material(const Ref<Material> &material) const {
+bool GpuBodyRender::is_gpu_material(const Ref<Material> &material) const {
   return material.is_valid() && std::any_of(materials_.begin(), materials_.end(),
                                             [&](const CachedMaterial &entry) { return entry.material == material; });
 }
 
-void GpuClothBackend::bind_textures(ShaderMaterial &material, int64_t vertex_offset) const {
+void GpuBodyRender::bind_textures(ShaderMaterial &material, int64_t vertex_offset) const {
   material.set_shader_parameter("nedo_positions", positions_texture_);
   material.set_shader_parameter("nedo_normals", normals_texture_);
   material.set_shader_parameter("nedo_texture_width", static_cast<int64_t>(nedo::gpu::RenderTarget::kWidth));
   material.set_shader_parameter("nedo_vertex_offset", vertex_offset);
 }
 
-Ref<Material> GpuClothBackend::material_for(const Ref<Material> &source, int64_t vertex_offset) {
+Ref<Material> GpuBodyRender::material_for(const Ref<Material> &source, int64_t vertex_offset) {
   for (const CachedMaterial &entry : materials_) {
     if (entry.source == source && entry.offset == vertex_offset) {
       return entry.material;

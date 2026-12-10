@@ -44,8 +44,24 @@ ContactFilter build_contact_filter(const ClothModel &model, const SolverConfig &
   ContactFilter filter = ContactFilter::build(model.faces, model.edges, model.vertex_count(), config.filter_rings);
   if (model.is_volumetric() && config.rest_exclusion_radius > 0.0F) {
     const std::vector<int32_t> queries = contact_query_vertices(model);
+    // Several bodies: detect at rest with the bodies moved apart, so only pairs within a body are
+    // excluded (bodies that touch at rest still collide).
+    std::vector<Vec3> apart;
+    if (!model.component.empty()) {
+      Vec3 lo = model.rest.front();
+      Vec3 hi = lo;
+      for (const Vec3 &p : model.rest) {
+        lo = {std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
+        hi = {std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
+      }
+      const float spacing = (hi.x - lo.x) + 4.0F * config.rest_exclusion_radius + 1.0F;
+      apart = model.rest;
+      for (size_t v = 0; v < apart.size(); ++v) {
+        apart[v].x += spacing * static_cast<float>(model.component[v]);
+      }
+    }
     DetectionInput in;
-    in.positions = &model.rest;
+    in.positions = apart.empty() ? &model.rest : &apart;
     in.faces = &model.faces;
     in.edges = &model.edges;
     in.filter = &filter;

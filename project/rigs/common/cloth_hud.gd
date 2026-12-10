@@ -52,6 +52,10 @@ func _process(_delta: float) -> void:
 			timing = (
 				"GPU %.2f ms per tick, CPU %.2f ms" % [s.get("gpu_ms", 0.0), s.get("frame_ms", 0.0)]
 			)
+		var shared: int = s.get("group_bodies", 1)
+		if shared > 1:
+			# Bodies sharing a solver report the whole group's times and contacts.
+			timing += " (solver shared by %d bodies)" % shared
 		(
 			lines
 			. append(

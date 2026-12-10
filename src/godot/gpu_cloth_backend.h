@@ -1,7 +1,6 @@
-// GPU backend of NedoDeformable3D (cloth and soft bodies): the GpuClothSolver on the main
-// RenderingDevice (shared by every body), the textures and materials that draw it without reading
-// it back, and asynchronous readback of the step statistics and world bounds (which arrive a frame
-// or two late).
+// GPU backend of NedoDeformable3D (cloth and soft bodies): GpuSimulation runs a body group's
+// GpuClothSolver on the main RenderingDevice (shared by every group), and GpuBodyRender draws one
+// body of it without reading it back.
 //
 // Needs a RenderingDevice-based renderer (Forward+ / Mobile) rendering on the main thread (the
 // default thread model); create() fails with an explanation otherwise.
@@ -22,39 +21,72 @@
 
 namespace godot {
 
-class GpuClothBackend {
+struct GpuReadbackMailbox; // receives one asynchronous buffer readback
+
+// The GPU solver of a body group (one or several bodies merged into one model), on the main
+// RenderingDevice, with the asynchronous readback of its step statistics and its GPU time per tick.
+class GpuSimulation {
 public:
-  struct Mailbox; // receives one asynchronous buffer readback
-
-  // What the render textures show: render vertices welded to simulated vertices (render_to_sim,
-  // with the winding of the model's faces), or, when `embedding` is set, a mesh embedded in the
-  // model's tets (rest normals in the world rest frame).
-  struct RenderSource {
-    const std::vector<int32_t> *render_to_sim = nullptr;
-    bool faces_clockwise = true;
-    const nedo::TetEmbedding *embedding = nullptr;
-    const std::vector<nedo::Vec3> *rest_normals = nullptr;
-  };
-
-  static std::unique_ptr<GpuClothBackend> create(const nedo::ClothModel &model, const nedo::NetworkWeights &weights,
-                                                 const nedo::PhysicsParams &physics, const nedo::SolverConfig &config,
-                                                 const RenderSource &render, String &error);
-  GpuClothBackend(const GpuClothBackend &) = delete;
-  GpuClothBackend &operator=(const GpuClothBackend &) = delete;
-  ~GpuClothBackend();
+  static std::unique_ptr<GpuSimulation> create(const nedo::ClothModel &model, const nedo::NetworkWeights &weights,
+                                               const nedo::PhysicsParams &physics, const nedo::SolverConfig &config,
+                                               String &error);
+  GpuSimulation(const GpuSimulation &) = delete;
+  GpuSimulation &operator=(const GpuSimulation &) = delete;
+  ~GpuSimulation();
 
   nedo::gpu::GpuClothSolver &solver() { return *solver_; }
+  [[nodiscard]] const nedo::gpu::GpuClothSolver &solver() const { return *solver_; }
+  [[nodiscard]] nedo::gpu::Device &device() const { return *device_; }
+  [[nodiscard]] const std::shared_ptr<nedo::gpu::Device> &shared_device() const { return device_; }
 
-  // Records one substep (see GpuClothSolver::step).
+  // Records one substep (see GpuClothSolver::step); the first one of a tick opens its timestamp.
   bool step(const nedo::StepControl &control, String &error);
-  // After the tick's substeps: records render_output and requests the statistics and bounds.
-  bool finish_tick(String &error);
-
+  // After the tick's substeps and the bodies' render_output: closes the timestamp and requests the
+  // statistics.
+  void finish_tick();
   // Merges the newest statistics into `stats` (vt_pairs, ee_pairs, detections, truncated_vertices,
   // contact_overflow, contact_capacity_mb, gpu_ms when the driver reports timestamps). Enlarges the
   // contact capacity when the last readback reported overflow; returns false with `warning` set if
   // the capacity limit is reached.
   bool poll(Dictionary &stats, String &warning);
+
+private:
+  GpuSimulation() = default;
+  void read_timestamps();
+
+  std::shared_ptr<nedo::gpu::Device> device_;
+  std::unique_ptr<nedo::gpu::GpuClothSolver> solver_;
+  std::shared_ptr<GpuReadbackMailbox> stats_box_;
+  String timestamp_begin_;
+  String timestamp_end_;
+  double gpu_ms_ = -1.0;
+  bool timestamps_open_ = false;
+};
+
+// Draws one body of a GpuSimulation without reading it back: the textures render_output writes,
+// the materials that read them, and the asynchronous readback of the body's world bounds (which
+// arrive a frame or two late).
+class GpuBodyRender {
+public:
+  // What the render textures show: render vertices welded to simulated vertices (render_to_sim,
+  // with the winding of the model's faces), or, when `embedding` is set, a mesh embedded in the
+  // model's tets (rest normals in the world rest frame). Indices are the body's own; the body's
+  // vertices start at `vertex_offset` in the simulation's model.
+  struct RenderSource {
+    const std::vector<int32_t> *render_to_sim = nullptr;
+    bool faces_clockwise = true;
+    const nedo::TetEmbedding *embedding = nullptr;
+    const std::vector<nedo::Vec3> *rest_normals = nullptr;
+    size_t vertex_offset = 0;
+  };
+
+  static std::unique_ptr<GpuBodyRender> create(GpuSimulation &simulation, const RenderSource &render);
+  GpuBodyRender(const GpuBodyRender &) = delete;
+  GpuBodyRender &operator=(const GpuBodyRender &) = delete;
+  ~GpuBodyRender();
+
+  // Records render_output for the simulation's current positions and requests the bounds.
+  bool record(GpuSimulation &simulation, String &error);
   // World bounds of the last rendered positions, if any have been read back yet.
   bool world_bounds(AABB &out) const;
   // The render textures' contents: world position and normal of every render vertex (stalls).
@@ -70,15 +102,11 @@ public:
   [[nodiscard]] bool is_gpu_material(const Ref<Material> &material) const;
 
 private:
-  GpuClothBackend() = default;
-  void request_readbacks();
-  void read_timestamps();
+  GpuBodyRender() = default;
 
-  std::shared_ptr<nedo::gpu::Device> device_;
-  std::unique_ptr<nedo::gpu::GpuClothSolver> solver_;
+  std::shared_ptr<nedo::gpu::Device> device_; // declared first: outlives the target's images
   std::unique_ptr<nedo::gpu::RenderTarget> target_;
-  std::shared_ptr<Mailbox> stats_box_;
-  std::shared_ptr<Mailbox> bounds_box_;
+  std::shared_ptr<GpuReadbackMailbox> bounds_box_;
   Ref<Texture2DRD> positions_texture_;
   Ref<Texture2DRD> normals_texture_;
   struct CachedMaterial {
@@ -89,10 +117,6 @@ private:
   void bind_textures(ShaderMaterial &material, int64_t vertex_offset) const;
 
   std::vector<CachedMaterial> materials_;
-  String timestamp_begin_;
-  String timestamp_end_;
-  double gpu_ms_ = -1.0;
-  bool timestamps_open_ = false;
 };
 
 } // namespace godot

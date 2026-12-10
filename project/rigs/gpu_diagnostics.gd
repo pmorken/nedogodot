@@ -17,6 +17,19 @@ const SOLVER_BENCH_FRAMES := 20
 ## Untimed frames before timing: just after the drop (falling), and 2 s later (settled).
 const FALLING_FRAMES := 6
 const SETTLED_FRAMES := 120
+## Soft-body whole frames (upstream's squishy-ball configuration): balls per run, each in one shared
+## solver and in a solver of its own, just after the drop (bouncing) and resting 4 s later.
+const SOFT_BENCH_BODIES := [1, 4, 16]
+const SOFT_BENCH_RESOLUTION := 6
+const SOFT_BENCH_ITERATIONS := 15
+const SOFT_BENCH_FRAMES := 20
+const SOFT_DROPPED_FRAMES := 30
+const SOFT_RESTING_FRAMES := 240
+const SOFT_BENCH_LOG := "user://nedo_soft_benchmarks.csv"
+const SOFT_BENCH_LOG_HEADER := (
+	"date,device,bodies,solvers,vertices,resolution,state,iterations,substeps,frame_ms,record_ms,"
+	+ "dispatches,detections_per_frame"
+)
 ## Whole-frame benchmark results accumulate here, one row per run, to compare builds over time.
 const BENCH_LOG := "user://nedo_benchmarks.csv"
 const BENCH_LOG_HEADER := (
@@ -29,6 +42,7 @@ func _ready() -> void:
 	%InfoButton.pressed.connect(_show_device)
 	%RunButton.pressed.connect(_run_checks)
 	%BenchButton.pressed.connect(_run_benchmark)
+	%SoftBenchButton.pressed.connect(_run_soft_benchmark)
 	%SolverButton.pressed.connect(_run_solver_checks)
 	_show_device()
 
@@ -295,3 +309,129 @@ func _log_benchmark(device: String, size: int, state: String, r: Dictionary) -> 
 
 func _budget(ms: float) -> String:
 	return "[color=%s]%.2f ms[/color]" % ["green" if ms < FRAME_MS else "orange", ms]
+
+
+func _run_soft_benchmark() -> void:
+	%SoftBenchButton.disabled = true
+	_line(
+		(
+			(
+				"\n[b]Whole frames of soft bodies[/b] (upstream's squishy ball: 30 cm, 100 kPa, %d cells;"
+				+ " %d iterations x %d substeps; balls dropped side by side from 0.5 m onto a floor;"
+				+ " recorded, submitted and waited for each frame). Shared: one solver for all balls"
+				+ " (NedoSoftBody3D.share_solver); separate: one each. Dropped: timed after %d frames"
+				+ " (bouncing); resting: after %d. Rows are appended to %s"
+			)
+			% [
+				SOFT_BENCH_RESOLUTION,
+				SOFT_BENCH_ITERATIONS,
+				SUBSTEPS_PER_FRAME,
+				SOFT_DROPPED_FRAMES,
+				SOFT_RESTING_FRAMES,
+				ProjectSettings.globalize_path(SOFT_BENCH_LOG),
+			]
+		)
+	)
+	_line(
+		"[code]bodies  solvers   verts   state     frame ms   record ms   dispatches   detections[/code]"
+	)
+	var device: String = NedoGpuDiagnostics.get_device_info()["device_name"]
+	var runs := []
+	for bodies in SOFT_BENCH_BODIES:
+		runs.append([bodies, true, "dropped"])
+		if bodies > 1:
+			runs.append([bodies, false, "dropped"])
+	for bodies in SOFT_BENCH_BODIES:
+		runs.append([bodies, true, "resting"])
+	for run in runs:
+		var bodies: int = run[0]
+		var shared: bool = run[1]
+		var state: String = run[2]
+		_status(
+			(
+				"Benchmarking %d %s, %s, %s..."
+				% [
+					bodies,
+					"ball" if bodies == 1 else "balls",
+					"shared" if shared else "separate",
+					state
+				]
+			)
+		)
+		await get_tree().process_frame
+		await get_tree().process_frame
+		var r := NedoGpuDiagnostics.benchmark_soft_bodies(
+			bodies,
+			SOFT_BENCH_RESOLUTION,
+			shared,
+			SOFT_BENCH_ITERATIONS,
+			SUBSTEPS_PER_FRAME,
+			SOFT_BENCH_FRAMES,
+			SOFT_DROPPED_FRAMES if state == "dropped" else SOFT_RESTING_FRAMES
+		)
+		if not r["ok"]:
+			_line("[color=red]soft body benchmark failed[/color]: %s" % r["error"])
+			break
+		_line(
+			(
+				"[code]%6d   %6d  %6d   %-7s   %s   %9.2f   %10d   %10.2f[/code]"
+				% [
+					bodies,
+					r["solvers"],
+					r["vertices"],
+					state,
+					_budget(r["frame_ms"]),
+					r["record_ms"],
+					int(r["dispatches"]),
+					r["detections"],
+				]
+			)
+		)
+		if bodies == SOFT_BENCH_BODIES.back() and shared:
+			var stages: Dictionary = r["stage_ms"]
+			var parts := PackedStringArray()
+			for stage in stages:
+				parts.append("%s %.2f" % [stage, stages[stage]])
+			_line("[code]         GPU ms per substep: %s[/code]" % ", ".join(parts))
+		_log_soft_benchmark(device, bodies, state, r)
+	_line("Frame budget at 60 fps: %.1f ms" % FRAME_MS)
+	_status("Soft body benchmark done.")
+	%SoftBenchButton.disabled = false
+
+
+func _log_soft_benchmark(device: String, bodies: int, state: String, r: Dictionary) -> void:
+	var exists := FileAccess.file_exists(SOFT_BENCH_LOG)
+	var file := FileAccess.open(
+		SOFT_BENCH_LOG, FileAccess.READ_WRITE if exists else FileAccess.WRITE
+	)
+	if file == null:
+		_line("[color=orange]cannot write %s[/color]" % SOFT_BENCH_LOG)
+		return
+	if exists:
+		file.seek_end()
+	else:
+		file.store_line(SOFT_BENCH_LOG_HEADER)
+	(
+		file
+		. store_line(
+			(
+				"%s,%s,%d,%d,%d,%d,%s,%d,%d,%.3f,%.3f,%d,%.2f"
+				% [
+					Time.get_datetime_string_from_system(),
+					device.replace(",", " "),
+					bodies,
+					r["solvers"],
+					r["vertices"],
+					SOFT_BENCH_RESOLUTION,
+					state,
+					SOFT_BENCH_ITERATIONS,
+					SUBSTEPS_PER_FRAME,
+					r["frame_ms"],
+					r["record_ms"],
+					int(r["dispatches"]),
+					r["detections"],
+				]
+			)
+		)
+	)
+	file.close()

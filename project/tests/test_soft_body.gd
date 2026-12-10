@@ -319,3 +319,110 @@ func test_tet_mesh_from_mesh() -> void:
 	add_to_tree(empty)
 	check(not empty.simulate_steps(1), "no source mesh")
 	check(empty.get_last_error().contains("source_mesh"), empty.get_last_error())
+
+
+func _lowest_y(body: NedoSoftBody3D) -> float:
+	var lowest := INF
+	for p in body.get_simulated_positions():
+		lowest = minf(lowest, p.y)
+	return lowest
+
+
+func _centroid(body: NedoSoftBody3D) -> Vector3:
+	var sum := Vector3.ZERO
+	var positions := body.get_simulated_positions()
+	for p in positions:
+		sum += p
+	return sum / maxi(positions.size(), 1)
+
+
+func _highest_y(body: NedoSoftBody3D) -> float:
+	var highest := -INF
+	for p in body.get_simulated_positions():
+		highest = maxf(highest, p.y)
+	return highest
+
+
+func test_bodies_with_the_same_settings_share_a_solver_and_collide() -> void:
+	# A ball dropped from 3 cm onto another one resting on the floor lands on it.
+	_add_floor()
+	var lower := _make_ball(0.1, 4, 0.1)
+	var upper := _make_ball(0.1, 4, 0.33)
+	add_to_tree(lower)
+	add_to_tree(upper)
+	check(lower.simulate_steps(1), lower.get_last_error())
+	check_eq(lower.get_last_step_stats().get("group_bodies", 0), 2, "bodies in the shared solver")
+	check_eq(
+		lower.get_last_step_stats().get("group_vertices", 0),
+		lower.get_simulated_vertex_count() + upper.get_simulated_vertex_count(),
+		"vertices in the shared solver"
+	)
+	for i in 3:  # 0.6 s
+		check(upper.simulate_steps(60), upper.get_last_error())
+	# Resting on it (the upper one's weight presses a dimple into the lower one's top).
+	var gap := _centroid(upper).y - _centroid(lower).y
+	check(
+		gap > 0.18 and gap < 0.21,
+		"the upper ball should rest on the lower one: centres %f apart" % gap
+	)
+	check_eq(lower.count_inverted_tets() + upper.count_inverted_tets(), 0, "inverted tets")
+
+
+func test_bodies_that_opt_out_or_overlap_are_simulated_alone() -> void:
+	_add_floor()
+	var lower := _make_ball(0.1, 4, 0.1)
+	var upper := _make_ball(0.1, 4, 0.33)
+	upper.share_solver = false
+	var overlapping := _make_ball(0.1, 4, 0.15)
+	overlapping.position.x = 0.05
+	for body in [lower, upper, overlapping]:
+		add_to_tree(body)
+	for body in [lower, upper, overlapping]:
+		check(body.simulate_steps(1), body.get_last_error())
+		check_eq(body.get_last_step_stats().get("group_bodies", 0), 1, "alone")
+	# Without a shared solver the upper ball falls through the lower one.
+	for i in 3:
+		upper.simulate_steps(60)
+	check(_lowest_y(upper) < _highest_y(lower) - 0.05, "a body that does not share passes through")
+
+
+func test_shared_bodies_regroup_when_settings_change_and_keep_their_state() -> void:
+	var a := _make_ball(0.1, 4, 0.5)
+	var b := _make_ball(0.1, 4, 0.5)
+	b.position.x = 0.5
+	add_to_tree(a)
+	add_to_tree(b)
+	check(a.simulate_steps(10), a.get_last_error())
+	check_eq(a.get_last_step_stats().get("group_bodies", 0), 2, "shared")
+	var fallen_a := a.get_simulated_positions()
+	var fallen_b := b.get_simulated_positions()
+	check(fallen_a[0].y < a.position.y - 0.001, "the bodies fall")
+
+	# Different damping: separate solvers, each carrying its positions over.
+	b.damping = 5.0
+	check(a.simulate_steps(0) and b.simulate_steps(0), "regroup")
+	check_eq(a.get_last_step_stats().get("group_bodies", 0), 1, "a alone")
+	check_eq(b.get_last_step_stats().get("group_bodies", 0), 1, "b alone")
+	check(a.get_simulated_positions()[0].is_equal_approx(fallen_a[0]), "a kept its position")
+	check(b.get_simulated_positions()[0].is_equal_approx(fallen_b[0]), "b kept its position")
+	check(b.simulate_steps(1), b.get_last_error())
+	check(a.get_simulated_positions()[0].is_equal_approx(fallen_a[0]), "stepping b leaves a")
+
+	# The same damping again: shared, still where they were.
+	a.damping = 5.0
+	check(a.simulate_steps(0), a.get_last_error())
+	check_eq(a.get_last_step_stats().get("group_bodies", 0), 2, "shared again")
+	check(a.get_simulated_positions()[0].is_equal_approx(fallen_a[0]), "a kept its position again")
+
+	# Moving one body leaves the other; freeing one leaves the other running.
+	var moved := a.get_simulated_positions()
+	for i in moved.size():
+		moved[i] += Vector3(0, 0.1, 0)
+	var b_before := b.get_simulated_positions()
+	check(a.set_simulated_positions(moved), "set positions")
+	check(b.get_simulated_positions()[0].is_equal_approx(b_before[0]), "b did not move")
+	check(a.get_simulated_positions()[0].is_equal_approx(moved[0]), "a moved")
+	b.free()
+	check(a.simulate_steps(1), a.get_last_error())
+	check_eq(a.get_last_step_stats().get("group_bodies", 0), 1, "alone after the other is freed")
+	check(a.get_simulated_positions()[0].y < moved[0].y + 0.001, "a carries on from where it was")

@@ -47,6 +47,11 @@ public:
   // about 120 time it draped over the sphere.
   static Dictionary benchmark_solver(int grid_size, int iterations, int substeps, int frames, int settle_frames,
                                      const String &weights_path);
+  // Whole frames of `bodies` soft balls in upstream's squishy-ball configuration dropped onto a
+  // floor, in one shared solver or one each (nedo::gpu::benchmark_soft_bodies). {ok, error, vertices,
+  // solvers, frame_ms, record_ms, dispatches, detections}
+  static Dictionary benchmark_soft_bodies(int bodies, int resolution, bool shared, int iterations, int substeps,
+                                          int frames, int settle_frames, const String &weights_path);
 
   // Compiles GLSL compute source on a local device. {ok: bool, error: String}
   static Dictionary compile_glsl(const String &source);

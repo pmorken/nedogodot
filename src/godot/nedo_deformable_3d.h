@@ -11,13 +11,14 @@
 // WorkerThreadPool and rebuilds the mesh each tick. GPU falls back to the CPU (with a warning) when
 // the renderer has no RenderingDevice (Compatibility, --headless) or the subclass has no GPU path.
 // Switching backend or weights at runtime carries the simulation state over.
+// The solver lives in a BodyGroup (body_group.h): the body's own, or one shared with other bodies
+// of the same settings (soft bodies, see NedoSoftBody3D.share_solver).
 // Pinned vertices follow the node's transform. Colliders are the CollisionShape3D children of
 // CollisionObject3D nodes whose collision layer intersects `collision_mask` (sphere, capsule,
 // box and world-boundary shapes).
 #pragma once
 
 #include <memory>
-#include <unordered_map>
 #include <vector>
 
 #include <godot_cpp/classes/array_mesh.hpp>
@@ -32,10 +33,12 @@
 
 namespace godot {
 
-class GpuClothBackend;
+class BodyGroup;
+class GpuBodyRender;
 
 class NedoDeformable3D : public MeshInstance3D {
   GDCLASS(NedoDeformable3D, MeshInstance3D)
+  friend class BodyGroup;
 
 public:
   enum Backend {
@@ -53,7 +56,7 @@ public:
   // --- properties ---
   void set_weights_path(const String &path);
   [[nodiscard]] String get_weights_path() const { return weights_path_; }
-  void set_simulating(bool enabled) { simulating_ = enabled; }
+  void set_simulating(bool enabled);
   [[nodiscard]] bool is_simulating() const { return simulating_; }
   void set_backend(Backend backend);
   [[nodiscard]] Backend get_backend() const { return backend_; }
@@ -68,7 +71,7 @@ public:
   // Solver time step in seconds; with substeps = 0 each physics tick runs tick / time_step steps.
   void set_time_step(float v);
   [[nodiscard]] float get_time_step() const { return physics_.dt; }
-  void set_substeps(int v) { substeps_ = v < 0 ? 0 : v; }
+  void set_substeps(int v);
   [[nodiscard]] int get_substeps() const { return substeps_; }
   void set_self_collision(bool v);
   [[nodiscard]] bool get_self_collision() const { return config_.self_collision; }
@@ -88,11 +91,11 @@ public:
   [[nodiscard]] int get_self_contact_filter_rings() const { return config_.filter_rings; }
   void set_damping(float v);
   [[nodiscard]] float get_damping() const { return config_.damping_rate; }
-  void set_gravity_scale(float v) { gravity_scale_ = v; }
+  void set_gravity_scale(float v);
   [[nodiscard]] float get_gravity_scale() const { return gravity_scale_; }
-  void set_external_acceleration(const Vector3 &v) { external_acceleration_ = v; }
+  void set_external_acceleration(const Vector3 &v);
   [[nodiscard]] Vector3 get_external_acceleration() const { return external_acceleration_; }
-  void set_collision_mask(uint32_t mask) { collision_mask_ = mask; }
+  void set_collision_mask(uint32_t mask);
   [[nodiscard]] uint32_t get_collision_mask() const { return collision_mask_; }
 
   // --- methods ---
@@ -136,6 +139,9 @@ protected:
   // Node-local positions of the vertices pinned_vertices indexes.
   [[nodiscard]] virtual PackedVector3Array source_vertices() const { return {}; }
   [[nodiscard]] virtual bool supports_gpu() const { return true; }
+  // Whether this body may share a solver with other bodies of the same class and settings (see
+  // BodyGroup).
+  [[nodiscard]] virtual bool can_share_solver() const { return false; }
   // Editor: show the rest shape.
   virtual void update_editor_preview() {}
 
@@ -144,11 +150,12 @@ protected:
   // Before a rebuild that keeps the topology (backend, weights, material): carry the running
   // simulation over to the rebuilt solver.
   void keep_state_for_rebuild();
-  [[nodiscard]] bool is_running() const { return solver_ || gpu_; }
+  [[nodiscard]] bool is_running() const;
   // Applies a rebuilt model with the same topology to the running solver (state kept).
   void replace_running_model(const nedo::ClothModel &model);
-  nedo::SolverConfig *live_config();
-  nedo::PhysicsParams *live_physics();
+  // A solver setting changed: applied to the running solver, or the body moves to another group,
+  // at the next use.
+  void settings_changed();
   // Builds a node-local world transform for build_model (rest shape in world scale).
   [[nodiscard]] Transform3D build_transform();
 
@@ -186,11 +193,10 @@ private:
   };
 
   bool ensure_ready();
-  void rebuild_solver();
-  void gather_colliders(double tick_fraction_start, double tick_fraction_end);
-  void update_pin_targets(double fraction);
-  void step_once();
-  void finish_tick(double ms, int substeps);
+  void join_group();
+  void leave_group(bool keep_state);
+  // World bounds of the simulated vertices now (late on the GPU), or of the start state.
+  bool current_world_bounds(AABB &out) const;
   void update_render_mesh();
   void update_embedded_render();
   void update_gpu_render();
@@ -206,19 +212,17 @@ private:
 
   // Runtime.
   bool dirty_ = true;
+  bool regroup_ = false;    // settings or tree changed: find the group again
+  bool keep_state_ = false; // the next rebuild or regroup carries the simulation over
   std::shared_ptr<const nedo::NetworkWeights> weights_;
-  std::unique_ptr<nedo::ClothSolver> solver_;
-  std::unique_ptr<GpuClothBackend> gpu_;
-  std::unique_ptr<nedo::SolverState> handover_; // state carried over a rebuild
-  std::vector<int32_t> pin_indices_;
-  Ref<Material> user_material_override_; // replaced at runtime by its GPU version
-  bool override_hidden_ = false;         // embedded GPU mesh: the override is applied per surface
-  bool gpu_render_mesh_ = false;         // render_mesh_ holds the static GPU-drawn surface
+  std::shared_ptr<BodyGroup> group_;
+  std::unique_ptr<GpuBodyRender> gpu_render_;   // GPU groups: draws this body
+  std::unique_ptr<nedo::SolverState> handover_; // state carried into the next group
+  std::vector<int32_t> pin_indices_;            // set by the group
+  Ref<Material> user_material_override_;        // replaced at runtime by its GPU version
+  bool override_hidden_ = false;                // embedded GPU mesh: the override is applied per surface
+  bool gpu_render_mesh_ = false;                // render_mesh_ holds the static GPU-drawn surface
   Ref<ArrayMesh> render_mesh_;
-  std::vector<nedo::Vec3> pin_targets_;
-  std::vector<nedo::Collider> colliders_;
-  std::unordered_map<uint64_t, Transform3D> collider_previous_;
-  std::unordered_map<uint64_t, Transform3D> collider_current_;
   Transform3D node_previous_;
   Transform3D node_current_;
   Dictionary last_stats_;

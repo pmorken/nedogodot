@@ -1,0 +1,107 @@
+// BodyGroup: the simulation behind one or several NedoDeformable3D bodies. Bodies whose solver
+// settings match (same backend, weights, time step, iterations, contact parameters, colliders,
+// world) and whose models can be merged share one solver: their models are concatenated
+// (nedo::merge_tet_models), so the whole group costs about as much as one body on the GPU (whose
+// step is latency-bound) and the bodies collide with each other. Bodies that overlap when they
+// join, or that opt out (NedoSoftBody3D.share_solver = false; cloth always), get a group of their
+// own.
+//
+// Sharing couples the bodies slightly: DAT re-detects contacts for the whole group when any vertex
+// reaches its motion budget, and the network's pooled step size is shared.
+//
+// Membership changes are lazy: join() and leave() only mark the group, and ensure_built() rebuilds
+// the merged solver at the next use, carrying every remaining body's positions and velocities over
+// (and the whole solver state when a body is alone before and after). tick() steps the group once
+// per physics frame, from whichever member's _physics_process comes first.
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <unordered_map>
+#include <vector>
+
+#include <godot_cpp/variant/aabb.hpp>
+#include <godot_cpp/variant/dictionary.hpp>
+#include <godot_cpp/variant/string.hpp>
+#include <godot_cpp/variant/transform3d.hpp>
+
+#include "cloth_solver.h"
+
+namespace godot {
+
+class GpuSimulation;
+class NedoDeformable3D;
+
+class BodyGroup {
+public:
+  // Puts a built body (model_ set) into a compatible group, or a new one.
+  static std::shared_ptr<BodyGroup> join(NedoDeformable3D *body);
+  // Whether a group other than `current` would take `body` now.
+  static bool other_group_accepts(const NedoDeformable3D *body, const BodyGroup *current);
+
+  BodyGroup() = default;
+  BodyGroup(const BodyGroup &) = delete;
+  BodyGroup &operator=(const BodyGroup &) = delete;
+  ~BodyGroup();
+
+  // Removes `body`. With `keep`, its simulated state is saved there first (the whole solver state if
+  // it was simulated alone, else positions and velocities); reads back on the GPU.
+  void leave(NedoDeformable3D *body, std::unique_ptr<nedo::SolverState> *keep);
+
+  // Builds the solver for the current members if they changed. False with `error` set on failure.
+  bool ensure_built(String &error);
+  [[nodiscard]] bool is_built() const { return !dirty_ && (cpu_ || gpu_); }
+  [[nodiscard]] bool is_gpu() const { return gpu_ != nullptr; }
+  [[nodiscard]] size_t member_count() const { return members_.size(); }
+
+  // Steps the group by one physics tick of `delta` seconds, once per physics frame.
+  void tick(double delta);
+  // Runs `count` substeps now.
+  void simulate(int count);
+
+  // The only member's solver settings changed: applies them to the running solver.
+  void apply_settings();
+  // A member's model changed with the same topology (material): updates the running solver.
+  // False if the bodies can no longer share a model (the member must regroup).
+  bool model_changed();
+
+  // World positions of `body`'s simulated vertices (GPU: reads back, stalls).
+  [[nodiscard]] std::vector<nedo::Vec3> positions(const NedoDeformable3D *body) const;
+  // Moves `body`'s vertices to `positions` at zero velocity; the group's optimizer history and
+  // contact snapshot start over.
+  void set_positions(const NedoDeformable3D *body, const std::vector<nedo::Vec3> &positions);
+
+  [[nodiscard]] GpuSimulation *gpu() const { return gpu_.get(); }
+
+private:
+  struct Placed {
+    NedoDeformable3D *body = nullptr;
+    size_t offset = 0;
+    size_t count = 0;
+  };
+
+  [[nodiscard]] bool accepts(const NedoDeformable3D *body) const;
+  [[nodiscard]] const Placed *placed(const NedoDeformable3D *body) const;
+  [[nodiscard]] nedo::SolverState full_state() const;
+  void set_full_state(const nedo::SolverState &state);
+  [[nodiscard]] bool merge_models(nedo::ClothModel &out, std::vector<size_t> &offsets) const;
+  [[nodiscard]] nedo::PhysicsParams lead_physics() const;
+  void run(int substeps);
+  void gather_colliders(double f0, double f1);
+  void update_pin_targets(double fraction);
+
+  std::vector<NedoDeformable3D *> members_;
+  std::vector<Placed> placed_; // members at the last build, where their vertices are
+  bool dirty_ = true;
+  std::unique_ptr<nedo::ClothSolver> cpu_;
+  std::unique_ptr<GpuSimulation> gpu_;
+  uint64_t last_tick_frame_ = UINT64_MAX;
+
+  std::vector<nedo::Vec3> pin_targets_;
+  std::vector<nedo::Collider> colliders_;
+  std::unordered_map<uint64_t, Transform3D> collider_previous_;
+  std::unordered_map<uint64_t, Transform3D> collider_current_;
+  Dictionary stats_;
+};
+
+} // namespace godot

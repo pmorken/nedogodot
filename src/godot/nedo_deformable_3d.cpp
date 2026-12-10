@@ -1,24 +1,15 @@
 #include "nedo_deformable_3d.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 
-#include <godot_cpp/classes/box_shape3d.hpp>
-#include <godot_cpp/classes/capsule_shape3d.hpp>
-#include <godot_cpp/classes/collision_object3d.hpp>
-#include <godot_cpp/classes/collision_shape3d.hpp>
 #include <godot_cpp/classes/engine.hpp>
-#include <godot_cpp/classes/scene_tree.hpp>
-#include <godot_cpp/classes/sphere_shape3d.hpp>
-#include <godot_cpp/classes/window.hpp>
-#include <godot_cpp/classes/world_boundary_shape3d.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
+#include "body_group.h"
 #include "contact_detection.h"
 #include "godot_convert.h"
-#include "godot_parallel.h"
 #include "gpu_cloth_backend.h"
 #include "weights_cache.h"
 
@@ -26,58 +17,20 @@ namespace godot {
 
 namespace {
 
-using Clock = std::chrono::steady_clock;
-
 // Margin around the last read-back world bounds for the culling box: the bounds arrive a frame or
 // two late, and cloth can move about 0.2 m per frame in free fall.
 constexpr real_t kCullMargin = 0.5;
-
-// Converts a supported Shape3D into a core collider (pose filled in by the caller).
-bool shape_to_collider(const Ref<Shape3D> &shape, nedo::Collider &out) {
-  if (const auto *sphere = Object::cast_to<SphereShape3D>(shape.ptr())) {
-    out.shape = nedo::ColliderShape::Sphere;
-    out.radius = static_cast<float>(sphere->get_radius());
-    return true;
-  }
-  if (const auto *capsule = Object::cast_to<CapsuleShape3D>(shape.ptr())) {
-    out.shape = nedo::ColliderShape::Capsule;
-    out.radius = static_cast<float>(capsule->get_radius());
-    out.half_height = std::max(0.0F, static_cast<float>(capsule->get_height()) * 0.5F - out.radius);
-    return true;
-  }
-  if (const auto *box = Object::cast_to<BoxShape3D>(shape.ptr())) {
-    out.shape = nedo::ColliderShape::Box;
-    out.half_extents = to_nedo(box->get_size() * 0.5);
-    return true;
-  }
-  if (const auto *boundary = Object::cast_to<WorldBoundaryShape3D>(shape.ptr())) {
-    out.shape = nedo::ColliderShape::Plane;
-    const Plane plane = boundary->get_plane();
-    out.plane_normal = to_nedo(plane.normal);
-    out.plane_d = static_cast<float>(plane.d);
-    return true;
-  }
-  return false;
-}
-
-void collect_shapes(Node *node, uint32_t mask, std::vector<CollisionShape3D *> &out) {
-  if (auto *shape = Object::cast_to<CollisionShape3D>(node)) {
-    const auto *owner = Object::cast_to<CollisionObject3D>(shape->get_parent());
-    if (owner != nullptr && (owner->get_collision_layer() & mask) != 0 && !shape->is_disabled() &&
-        shape->get_shape().is_valid()) {
-      out.push_back(shape);
-    }
-  }
-  for (int64_t i = 0; i < node->get_child_count(); ++i) {
-    collect_shapes(node->get_child(static_cast<int32_t>(i)), mask, out);
-  }
-}
 
 } // namespace
 
 NedoDeformable3D::NedoDeformable3D() { set_physics_process(true); }
 
-NedoDeformable3D::~NedoDeformable3D() = default;
+NedoDeformable3D::~NedoDeformable3D() {
+  gpu_render_.reset();
+  if (group_) {
+    group_->leave(this, nullptr);
+  }
+}
 
 bool NedoDeformable3D::is_editor() { return Engine::get_singleton()->is_editor_hint(); }
 
@@ -103,90 +56,84 @@ Transform3D NedoDeformable3D::build_transform() {
   return is_inside_tree() ? get_global_transform() : Transform3D();
 }
 
+bool NedoDeformable3D::is_running() const { return group_ && group_->is_built(); }
+
 bool NedoDeformable3D::ensure_ready() {
-  if (!dirty_ && (solver_ || gpu_)) {
+  if (!dirty_ && !regroup_ && is_running()) {
     return true;
   }
-  last_error_ = String();
-  const String missing = source_error();
-  if (!missing.is_empty()) {
-    last_error_ = get_class() + ": " + missing;
+  if (dirty_) {
+    last_error_ = String();
+    const String missing = source_error();
+    if (!missing.is_empty()) {
+      leave_group(false);
+      last_error_ = get_class() + ": " + missing;
+      return false;
+    }
+    String error;
+    weights_ = load_weights_cached(weights_path_, error);
+    if (!weights_) {
+      leave_group(false);
+      last_error_ = get_class() + ": " + error;
+      UtilityFunctions::push_error(last_error_);
+      dirty_ = false; // do not retry every frame; property changes mark dirty again
+      return false;
+    }
+    leave_group(keep_state_); // reads the state with the old model's vertex count
+    if (!build_model()) {
+      handover_.reset();
+      UtilityFunctions::push_error(last_error_);
+      dirty_ = false;
+      return false;
+    }
+    node_previous_ = build_transform();
+    node_current_ = node_previous_;
+    if (handover_ && handover_->positions.size() != model_.vertex_count()) {
+      handover_.reset();
+    }
+    dirty_ = false;
+    regroup_ = false;
+    join_group();
+  } else if (regroup_ && model_.vertex_count() > 0) {
+    regroup_ = false;
+    if (group_ && group_->member_count() == 1 && !BodyGroup::other_group_accepts(this, group_.get())) {
+      group_->apply_settings(); // alone either way: keep the solver
+      keep_state_ = false;
+    } else {
+      leave_group(true);
+      join_group();
+    }
+  }
+  if (!group_) {
     return false;
   }
   String error;
-  weights_ = load_weights_cached(weights_path_, error);
-  if (!weights_) {
+  if (!group_->ensure_built(error)) {
     last_error_ = get_class() + ": " + error;
-    UtilityFunctions::push_error(last_error_);
-    dirty_ = false; // do not retry every frame; property changes mark dirty again
     return false;
   }
-  if (!build_model()) {
-    UtilityFunctions::push_error(last_error_);
-    dirty_ = false;
-    return false;
-  }
-  node_previous_ = build_transform();
-  node_current_ = node_previous_;
-  rebuild_solver();
-  dirty_ = false;
-  update_render_mesh();
   return true;
 }
 
-void NedoDeformable3D::rebuild_solver() {
-  nedo::PhysicsParams physics = physics_;
-  physics.gravity *= gravity_scale_;
-  pin_indices_.clear();
-  for (size_t v = 0; v < model_.pinned.size(); ++v) {
-    if (model_.pinned[v] != 0) {
-      pin_indices_.push_back(static_cast<int32_t>(v));
-    }
-  }
-  solver_.reset();
+void NedoDeformable3D::join_group() {
+  group_ = BodyGroup::join(this);
+  keep_state_ = false;
+}
+
+void NedoDeformable3D::leave_group(bool keep_state) {
   release_gpu();
-  if (backend_ == BACKEND_GPU) {
-    String error = "this body type has no GPU path yet";
-    if (supports_gpu()) {
-      GpuClothBackend::RenderSource render;
-      render.render_to_sim = &render_to_sim_;
-      render.faces_clockwise = faces_clockwise_;
-      if (!embedded_surfaces_.empty()) {
-        render.embedding = &render_embedding_;
-        render.rest_normals = &render_rest_normals_;
-      }
-      gpu_ = GpuClothBackend::create(model_, *weights_, physics, config_, render, error);
-    }
-    if (!gpu_) {
-      static bool warned = false; // once per run: every body falls back for the same reason
-      if (!warned) {
-        UtilityFunctions::push_warning(get_class() + ": GPU backend unavailable, using the CPU: " + error);
-        warned = true;
-      }
-    }
+  if (group_) {
+    group_->leave(this, keep_state ? &handover_ : nullptr);
+    group_.reset();
   }
-  if (!gpu_) {
-    solver_ = std::make_unique<nedo::ClothSolver>(model_, *weights_, physics, config_);
-    solver_->set_parallel(make_worker_pool_parallel(32));
-    solver_->reset(model_.rest, std::vector<nedo::Vec3>(model_.vertex_count()));
-  }
-  if (handover_ && handover_->positions.size() == model_.vertex_count()) {
-    if (gpu_) {
-      gpu_->solver().set_state(*handover_);
-    } else {
-      solver_->set_state(*handover_);
-    }
-  }
-  handover_.reset();
-  collider_previous_.clear();
-  last_stats_ = Dictionary();
+  keep_state_ = false;
 }
 
 void NedoDeformable3D::release_gpu() {
-  if (!gpu_) {
+  if (!gpu_render_) {
     return;
   }
-  if (user_material_override_.is_valid() || gpu_->is_gpu_material(get_material_override())) {
+  if (user_material_override_.is_valid() || gpu_render_->is_gpu_material(get_material_override())) {
     set_material_override(user_material_override_);
   }
   user_material_override_.unref();
@@ -196,10 +143,12 @@ void NedoDeformable3D::release_gpu() {
     render_mesh_->set_custom_aabb(AABB());
   }
   gpu_render_mesh_ = false;
-  gpu_.reset();
+  gpu_render_.reset();
 }
 
-NedoDeformable3D::Backend NedoDeformable3D::get_active_backend() const { return gpu_ ? BACKEND_GPU : BACKEND_CPU; }
+NedoDeformable3D::Backend NedoDeformable3D::get_active_backend() const {
+  return is_running() && group_->is_gpu() ? BACKEND_GPU : BACKEND_CPU;
+}
 
 void NedoDeformable3D::set_backend(Backend backend) {
   if (backend == backend_) {
@@ -211,35 +160,35 @@ void NedoDeformable3D::set_backend(Backend backend) {
 }
 
 void NedoDeformable3D::keep_state_for_rebuild() {
-  if (!dirty_ && (solver_ || gpu_)) {
-    handover_ = std::make_unique<nedo::SolverState>(gpu_ ? gpu_->solver().state() : solver_->state());
+  if (is_running()) {
+    keep_state_ = true;
   }
 }
 
 void NedoDeformable3D::replace_running_model(const nedo::ClothModel &model) {
   model_ = model;
-  if (gpu_) {
-    gpu_->solver().set_model(model);
-  } else if (solver_) {
-    solver_->mutable_model() = model;
+  if (group_ && !group_->model_changed()) {
+    // The material no longer fits the other bodies' (e.g. a different Poisson's ratio).
+    keep_state_for_rebuild();
+    leave_group(true);
+    regroup_ = true;
   }
 }
 
-nedo::SolverConfig *NedoDeformable3D::live_config() {
-  if (gpu_) {
-    return &gpu_->solver().config();
+void NedoDeformable3D::settings_changed() {
+  if (!group_) {
+    return;
   }
-  return solver_ ? &solver_->config() : nullptr;
-}
-
-nedo::PhysicsParams *NedoDeformable3D::live_physics() {
-  if (gpu_) {
-    return &gpu_->solver().physics();
+  keep_state_for_rebuild();
+  regroup_ = true;
+  if (group_->member_count() > 1) {
+    leave_group(true); // the others must not step it with stale settings; rejoins at the next use
   }
-  return solver_ ? &solver_->physics() : nullptr;
 }
 
 void NedoDeformable3D::reset_simulation() {
+  keep_state_ = false;
+  handover_.reset();
   dirty_ = true;
   ensure_ready();
 }
@@ -249,128 +198,26 @@ void NedoDeformable3D::reset_simulation() {
 // ------------------------------------------------------------------------------------------------
 
 void NedoDeformable3D::_physics_process(double delta) {
-  if (is_editor() || !simulating_ || !ensure_ready()) {
+  if (is_editor()) {
     return;
   }
-  const int substeps = substeps_ > 0 ? substeps_ : std::max(1, static_cast<int>(std::lround(delta / physics_.dt)));
-  node_previous_ = node_current_;
-  node_current_ = get_global_transform();
-  collider_previous_ = collider_current_;
-  collider_current_.clear();
-
-  const auto start = Clock::now();
-  for (int s = 0; s < substeps; ++s) {
-    gather_colliders(static_cast<double>(s) / substeps, static_cast<double>(s + 1) / substeps);
-    update_pin_targets(static_cast<double>(s + 1) / substeps);
-    step_once();
-  }
-  finish_tick(std::chrono::duration<double, std::milli>(Clock::now() - start).count(), substeps);
-}
-
-void NedoDeformable3D::finish_tick(double ms, int substeps) {
-  if (gpu_) {
-    String error;
-    if (!gpu_->finish_tick(error)) {
-      last_error_ = get_class() + ": " + error;
+  if (!simulating_) {
+    if (regroup_ && group_) {
+      ensure_ready(); // leave a simulating group
     }
-    String warning;
-    if (!gpu_->poll(last_stats_, warning)) {
-      static bool warned = false;
-      if (!warned) {
-        UtilityFunctions::push_warning(warning);
-        warned = true;
-      }
-    }
+    return;
   }
-  last_stats_["backend"] = gpu_ ? "GPU" : "CPU";
-  last_stats_["substeps"] = substeps;
-  last_stats_["frame_ms"] = ms; // GPU: CPU time spent recording (the GPU work runs later)
-  last_stats_["step_ms"] = substeps > 0 ? ms / substeps : 0.0;
-  update_render_mesh();
+  if (ensure_ready()) {
+    group_->tick(delta);
+  }
 }
 
 bool NedoDeformable3D::simulate_steps(int count) {
   if (!ensure_ready()) {
     return false;
   }
-  node_previous_ = node_current_;
-  if (is_inside_tree()) {
-    node_current_ = get_global_transform();
-  }
-  collider_previous_ = collider_current_;
-  collider_current_.clear();
-  const auto start = Clock::now();
-  for (int s = 0; s < count; ++s) {
-    const double f1 = static_cast<double>(s + 1) / count;
-    gather_colliders(static_cast<double>(s) / count, f1);
-    update_pin_targets(f1);
-    step_once();
-  }
-  finish_tick(std::chrono::duration<double, std::milli>(Clock::now() - start).count(), count);
+  group_->simulate(count);
   return true;
-}
-
-void NedoDeformable3D::gather_colliders(double f0, double f1) {
-  colliders_.clear();
-  if (!is_inside_tree()) {
-    return;
-  }
-  if (collider_current_.empty()) {
-    std::vector<CollisionShape3D *> shapes;
-    collect_shapes(get_tree()->get_root(), collision_mask_, shapes);
-    for (CollisionShape3D *shape : shapes) {
-      collider_current_[shape->get_instance_id()] = shape->get_global_transform();
-    }
-  }
-  for (const auto &[id, current] : collider_current_) {
-    auto *shape = Object::cast_to<CollisionShape3D>(ObjectDB::get_instance(id));
-    if (shape == nullptr) {
-      continue;
-    }
-    nedo::Collider collider;
-    if (!shape_to_collider(shape->get_shape(), collider)) {
-      continue;
-    }
-    const auto prev_it = collider_previous_.find(id);
-    const Transform3D previous = prev_it != collider_previous_.end() ? prev_it->second : current;
-    collider.previous = to_nedo(previous.interpolate_with(current, static_cast<real_t>(f0)));
-    collider.current = to_nedo(previous.interpolate_with(current, static_cast<real_t>(f1)));
-    colliders_.push_back(collider);
-  }
-}
-
-void NedoDeformable3D::update_pin_targets(double fraction) {
-  const auto &pins = pin_indices_;
-  pin_targets_.resize(pins.size());
-  const Transform3D xform = node_previous_.interpolate_with(node_current_, static_cast<real_t>(fraction));
-  for (size_t p = 0; p < pins.size(); ++p) {
-    pin_targets_[p] = to_nedo(xform.xform(to_godot(rest_local_[static_cast<size_t>(pins[p])])));
-  }
-}
-
-void NedoDeformable3D::step_once() {
-  nedo::PhysicsParams *physics = live_physics();
-  physics->gravity = 9.81F * gravity_scale_;
-  physics->external_acceleration = to_nedo(external_acceleration_);
-  nedo::StepControl control;
-  control.pin_targets = &pin_targets_;
-  control.colliders = &colliders_;
-  if (gpu_) {
-    String error;
-    if (!gpu_->step(control, error)) {
-      last_error_ = get_class() + ": " + error;
-    }
-    last_stats_["iterations"] = config_.iterations;
-    last_stats_["colliders"] = static_cast<int64_t>(colliders_.size());
-    return;
-  }
-  const nedo::StepStats stats = solver_->step(control);
-  last_stats_["vt_pairs"] = static_cast<int64_t>(stats.vt_pairs);
-  last_stats_["ee_pairs"] = static_cast<int64_t>(stats.ee_pairs);
-  last_stats_["detections"] = stats.detections;
-  last_stats_["truncated_vertices"] = static_cast<int64_t>(stats.truncated_vertices);
-  last_stats_["iterations"] = stats.iterations;
-  last_stats_["colliders"] = static_cast<int64_t>(colliders_.size());
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -378,18 +225,21 @@ void NedoDeformable3D::step_once() {
 // ------------------------------------------------------------------------------------------------
 
 void NedoDeformable3D::update_render_mesh() {
-  if (gpu_) {
+  if (!is_running()) {
+    return;
+  }
+  if (gpu_render_) {
     update_gpu_render();
     return;
   }
-  if (solver_ && !embedded_surfaces_.empty()) {
+  if (!embedded_surfaces_.empty()) {
     update_embedded_render();
     return;
   }
-  if (!solver_ || render_arrays_.is_empty()) {
+  if (render_arrays_.is_empty()) {
     return;
   }
-  const std::vector<nedo::Vec3> &world = solver_->positions();
+  const std::vector<nedo::Vec3> world = group_->positions(this);
   const Transform3D to_local = is_inside_tree() ? get_global_transform().affine_inverse() : Transform3D();
 
   // Area-weighted vertex normals on the simulated mesh, pointing out of the front faces.
@@ -434,7 +284,7 @@ void NedoDeformable3D::update_render_mesh() {
 // Embedded mesh (CPU): every vertex at its weighted tet corners; normals and tangents turned by
 // the local deformation gradient.
 void NedoDeformable3D::update_embedded_render() {
-  const std::vector<nedo::Vec3> &world = solver_->positions();
+  const std::vector<nedo::Vec3> world = group_->positions(this);
   std::vector<nedo::Mat3Columns> vertex_f;
   if (!render_rest_normals_.empty() || !render_rest_tangents_.empty()) {
     nedo::vertex_deformation(model_, world, vertex_f);
@@ -510,7 +360,7 @@ void NedoDeformable3D::update_gpu_render() {
   // material_override wins over the surface materials, so it is swapped for its GPU version while
   // the GPU backend runs (and restored by release_gpu).
   const Ref<Material> override_material = get_material_override();
-  if (override_material.is_valid() && !gpu_->is_gpu_material(override_material)) {
+  if (override_material.is_valid() && !gpu_render_->is_gpu_material(override_material)) {
     user_material_override_ = override_material;
   } else if (override_material.is_null() && !override_hidden_) {
     user_material_override_.unref();
@@ -528,7 +378,7 @@ void NedoDeformable3D::update_gpu_render() {
       if (source.is_null()) {
         source = embedded_materials_[s].is_valid() ? embedded_materials_[s] : source_material();
       }
-      const Ref<Material> material = gpu_->material_for(source, offset);
+      const Ref<Material> material = gpu_render_->material_for(source, offset);
       const auto surface = static_cast<int32_t>(s);
       if (render_mesh_->surface_get_material(surface) != material) {
         render_mesh_->surface_set_material(surface, material);
@@ -536,12 +386,12 @@ void NedoDeformable3D::update_gpu_render() {
       offset += PackedVector3Array(embedded_surfaces_[s][Mesh::ARRAY_VERTEX]).size();
     }
   } else if (user_material_override_.is_valid()) {
-    const Ref<Material> material = gpu_->material_for(user_material_override_);
+    const Ref<Material> material = gpu_render_->material_for(user_material_override_);
     if (get_material_override() != material) {
       set_material_override(material);
     }
   } else {
-    const Ref<Material> material = gpu_->material_for(source_material());
+    const Ref<Material> material = gpu_render_->material_for(source_material());
     if (render_mesh_->surface_get_material(0) != material) {
       render_mesh_->surface_set_material(0, material);
     }
@@ -552,7 +402,7 @@ void NedoDeformable3D::update_gpu_render() {
   // Culling box in local space around the (late) world bounds; the rest shape until they arrive.
   const Transform3D to_local = is_inside_tree() ? get_global_transform().affine_inverse() : Transform3D();
   AABB world;
-  if (!gpu_->world_bounds(world)) {
+  if (!gpu_render_->world_bounds(world)) {
     world = AABB(to_godot(model_.rest[0]), Vector3());
     for (const nedo::Vec3 &p : model_.rest) {
       world.expand_to(to_godot(p));
@@ -567,10 +417,29 @@ void NedoDeformable3D::update_gpu_render() {
 // ------------------------------------------------------------------------------------------------
 
 std::vector<nedo::Vec3> NedoDeformable3D::simulated_positions() const {
-  if (gpu_) {
-    return gpu_->solver().positions();
+  return is_running() ? group_->positions(this) : std::vector<nedo::Vec3>();
+}
+
+bool NedoDeformable3D::current_world_bounds(AABB &out) const {
+  if (gpu_render_ && gpu_render_->world_bounds(out)) {
+    return true;
   }
-  return solver_ ? solver_->positions() : std::vector<nedo::Vec3>();
+  std::vector<nedo::Vec3> points;
+  if (is_running() && !group_->is_gpu()) {
+    points = group_->positions(this);
+  } else if (handover_ && handover_->positions.size() == model_.vertex_count()) {
+    points = handover_->positions;
+  } else {
+    points = model_.rest;
+  }
+  if (points.empty()) {
+    return false;
+  }
+  out = AABB(to_godot(points[0]), Vector3());
+  for (const nedo::Vec3 &p : points) {
+    out.expand_to(to_godot(p));
+  }
+  return true;
 }
 
 int NedoDeformable3D::pin_vertices_in_box(const AABB &local_box) {
@@ -606,17 +475,12 @@ bool NedoDeformable3D::set_simulated_positions(const PackedVector3Array &positio
                           static_cast<int64_t>(model_.vertex_count()), positions.size());
     return false;
   }
-  nedo::SolverState state;
-  state.positions.reserve(model_.vertex_count());
+  std::vector<nedo::Vec3> moved;
+  moved.reserve(model_.vertex_count());
   for (const Vector3 &p : positions) {
-    state.positions.push_back(to_nedo(p));
+    moved.push_back(to_nedo(p));
   }
-  state.velocity.assign(model_.vertex_count(), nedo::Vec3());
-  if (gpu_) {
-    gpu_->solver().set_state(state);
-  } else {
-    solver_->set_state(state);
-  }
+  group_->set_positions(this, moved);
   update_render_mesh();
   return true;
 }
@@ -624,7 +488,7 @@ bool NedoDeformable3D::set_simulated_positions(const PackedVector3Array &positio
 Dictionary NedoDeformable3D::get_last_step_stats() const { return last_stats_; }
 
 int NedoDeformable3D::count_self_intersections() const {
-  if (!solver_ && !gpu_) {
+  if (!is_running()) {
     return 0;
   }
   return static_cast<int>(nedo::count_intersections(simulated_positions(), model_.faces, model_.edges));
@@ -632,8 +496,8 @@ int NedoDeformable3D::count_self_intersections() const {
 
 PackedVector3Array NedoDeformable3D::get_rendered_positions() const {
   PackedVector3Array out;
-  if (gpu_) {
-    for (const nedo::Vec3 &p : gpu_->rendered_positions()) {
+  if (gpu_render_) {
+    for (const nedo::Vec3 &p : gpu_render_->rendered_positions()) {
       out.push_back(to_godot(p));
     }
     return out;
@@ -653,8 +517,8 @@ PackedVector3Array NedoDeformable3D::get_rendered_positions() const {
 
 PackedVector3Array NedoDeformable3D::get_rendered_normals() const {
   PackedVector3Array out;
-  if (gpu_) {
-    for (const nedo::Vec3 &n : gpu_->rendered_normals()) {
+  if (gpu_render_) {
+    for (const nedo::Vec3 &n : gpu_render_->rendered_normals()) {
       out.push_back(to_godot(n));
     }
     return out;
@@ -694,6 +558,9 @@ void NedoDeformable3D::_notification(int what) {
   if (what == NOTIFICATION_ENTER_TREE && is_editor()) {
     update_editor_preview();
   }
+  if ((what == NOTIFICATION_ENTER_TREE || what == NOTIFICATION_EXIT_TREE) && !is_editor()) {
+    settings_changed(); // the world (and so the group) may change
+  }
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -716,58 +583,42 @@ void NedoDeformable3D::set_pinned_vertices(const PackedInt32Array &indices) {
 
 void NedoDeformable3D::set_iterations(int v) {
   config_.iterations = std::clamp(v, 1, 100);
-  if (nedo::SolverConfig *live = live_config()) {
-    live->iterations = config_.iterations;
-  }
+  settings_changed();
 }
 
 void NedoDeformable3D::set_time_step(float v) {
   physics_.dt = std::clamp(v, 1.0F / 2000.0F, 1.0F / 30.0F);
-  if (nedo::PhysicsParams *live = live_physics()) {
-    live->dt = physics_.dt;
-  }
+  settings_changed();
 }
 
 void NedoDeformable3D::set_self_collision(bool v) {
   config_.self_collision = v;
-  if (nedo::SolverConfig *live = live_config()) {
-    live->self_collision = v;
-  }
+  settings_changed();
 }
 
 void NedoDeformable3D::set_contact_radius(float v) {
   physics_.cloth_contact_radius = std::max(v, 1e-5F);
-  if (nedo::PhysicsParams *live = live_physics()) {
-    live->cloth_contact_radius = physics_.cloth_contact_radius;
-  }
+  settings_changed();
 }
 
 void NedoDeformable3D::set_collider_radius(float v) {
   physics_.body_contact_radius = std::max(v, 1e-5F);
-  if (nedo::PhysicsParams *live = live_physics()) {
-    live->body_contact_radius = physics_.body_contact_radius;
-  }
+  settings_changed();
 }
 
 void NedoDeformable3D::set_collider_stiffness(float v) {
   physics_.body_contact_stiffness = std::max(v, 0.0F);
-  if (nedo::PhysicsParams *live = live_physics()) {
-    live->body_contact_stiffness = physics_.body_contact_stiffness;
-  }
+  settings_changed();
 }
 
 void NedoDeformable3D::set_contact_stiffness(float v) {
   physics_.cloth_contact_stiffness = std::max(v, 0.0F);
-  if (nedo::PhysicsParams *live = live_physics()) {
-    live->cloth_contact_stiffness = physics_.cloth_contact_stiffness;
-  }
+  settings_changed();
 }
 
 void NedoDeformable3D::set_query_radius(float v) {
   config_.dat.query_radius = std::max(v, 1e-4F);
-  if (nedo::SolverConfig *live = live_config()) {
-    live->dat.query_radius = config_.dat.query_radius;
-  }
+  settings_changed();
 }
 
 void NedoDeformable3D::set_self_contact_filter_rings(int v) {
@@ -775,11 +626,34 @@ void NedoDeformable3D::set_self_contact_filter_rings(int v) {
   mark_dirty(); // the topology filter is built with the solver
 }
 
+void NedoDeformable3D::set_simulating(bool enabled) {
+  simulating_ = enabled;
+  settings_changed();
+}
+
+void NedoDeformable3D::set_substeps(int v) {
+  substeps_ = v < 0 ? 0 : v;
+  settings_changed();
+}
+
+void NedoDeformable3D::set_gravity_scale(float v) {
+  gravity_scale_ = v;
+  settings_changed();
+}
+
+void NedoDeformable3D::set_external_acceleration(const Vector3 &v) {
+  external_acceleration_ = v;
+  settings_changed();
+}
+
+void NedoDeformable3D::set_collision_mask(uint32_t mask) {
+  collision_mask_ = mask;
+  settings_changed();
+}
+
 void NedoDeformable3D::set_damping(float v) {
   config_.damping_rate = std::max(v, 0.0F);
-  if (nedo::SolverConfig *live = live_config()) {
-    live->damping_rate = config_.damping_rate;
-  }
+  settings_changed();
 }
 
 // ------------------------------------------------------------------------------------------------

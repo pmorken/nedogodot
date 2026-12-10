@@ -54,4 +54,25 @@ struct SolverBenchmarkResult {
 SolverBenchmarkResult benchmark_solver(const std::shared_ptr<Device> &device, const NetworkWeights &weights,
                                        int grid_size, int iterations, int substeps, int frames, int settle_frames = 6);
 
+// Whole frames of soft bodies in upstream's squishy-ball configuration (balls of 15 cm radius,
+// 100 kPa, Poisson 0.4, dt 1/300 s, 5 mm query radius, NedoSoftBody3D's collider stiffness) dropped
+// side by side from 0.5 m onto a floor: `bodies` balls of `resolution` cells, in one shared solver
+// (merged model, as NedoSoftBody3D.share_solver) or one solver each. Timed as benchmark_solver.
+struct SoftBenchmarkResult {
+  uint32_t vertices = 0; // in all bodies
+  uint32_t solvers = 0;
+  double frame_ms = 0.0;
+  double record_ms = 0.0;
+  double dispatches = 0.0;
+  double detections = 0.0; // per frame, summed over the solvers
+  // GPU ms per solver stage over one extra profiled substep (a whole frame needs more timestamps
+  // than Godot keeps by default), summed over the solvers; see SolverBenchmarkResult::stage_ms.
+  std::vector<std::pair<std::string, double>> stage_ms;
+  std::string error;
+};
+
+SoftBenchmarkResult benchmark_soft_bodies(const std::shared_ptr<Device> &device, const NetworkWeights &weights,
+                                          int bodies, int resolution, bool shared, int iterations, int substeps,
+                                          int frames, int settle_frames);
+
 } // namespace nedo::gpu
