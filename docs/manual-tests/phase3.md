@@ -92,3 +92,31 @@ Soft bodies now run on the GPU by default (like cloth); B switches a rig between
 | 45 | Open **Gpu Diagnostics**: Run GPU kernel checks, then Run solver checks. | Every row passes, including `cloth_gradient/tets`, `detect_contacts/tet surfaces` and the three `soft balls` solver rows (8 solver checks in all). | ✅ |
 | 46 | Run `python tools/check.py` (editor closed). | Every step ok. | ✅ |
 
+## Chunk 6: shared solvers, soft stress rig, side by side, benchmark (`rigs/soft_stress.tscn`, `rigs/soft_side_by_side.tscn`)
+
+Soft bodies with the same settings now share one solver: on the GPU a group costs about as much as
+one body, and its bodies collide with each other. `NedoSoftBody3D.share_solver = false` keeps a body
+on its own (the beam rig does, to match upstream). The HUD adds "(solver shared by N bodies)"; the
+times and contacts on such a line are the whole group's. New rigs: **Soft Stress** and **Soft Side
+By Side**; Gpu Diagnostics has a **Run soft body benchmark** button.
+
+| # | Step | Expected | Pass? |
+|---|------|----------|-------|
+| 47 | Open **Soft Recover**. | All four HUD lines say `[GPU, ...]` and "(solver shared by 4 bodies)", each with the same GPU time of about 8 ms per tick (before: about 8 ms per body). Intersections 0, inverted 0. | ✅ |
+| 48 | Press F, wait, press J. | As steps 34-35. Flattened bodies now push each other apart when they spring back instead of passing through each other. Inverted 0 and intersections 0. | ✅ |
+| 49 | Press B, wait, press B again. | Every body switches to the CPU (still shared by 4, much lower FPS) and back to the GPU, carrying on where it was, without a jump. | ✅ |
+| 50 | Open **Soft Jelly**, press Space and S, then S again. | As step 43; the HUD says "(solver shared by 3 bodies)" and the puddings still wobble differently (red widest, green least): sharing keeps each pudding's stiffness. | ✅ |
+| 51 | Open **Soft Beam**. | Two HUD lines without "shared": the beams run on their own solvers, as upstream. About 2 ms of GPU time per tick each. | ✅ |
+| 52 | Open **Soft Stress**. | Four coloured balls (resolution 4) drop into a grey tray and come to rest touching each other without passing through. The info says "4 bodies ... in 1 solver", about 8 ms per tick (blue line), well under the red line. | ✅ |
+| 53 | Press Up until 16 bodies, then 32. | 16: a 4 x 4 layer, about 12 ms per tick; 32: two layers, the upper one landing on the lower, about 17 ms. Still 1 solver; intersections 0, inverted 0. | ✅ |
+| 54 | Press Up once more (64 bodies), watch, then Down back to 16. | Four layers piling up; much slower (about 70 ms per tick, 10-15 FPS; expected). Intersections should stay 0 (a coarse ball crushed under three layers can rarely fold; note it if it happens). Back at 16 it is fast again. | ✅ |
+| 55 | Press G at 16 bodies, wait, press G again. | Separate: "16 solvers", about 120 ms per tick (the blue line off the top), and the balls fall through each other into one heap. Shared again: "1 solver" and fast. | ✅ |
+| 56 | Press Right (resolution 6), then B, wait, B again. | Finer balls drop again. On the CPU the time per tick is far higher; back on the GPU it is low; the balls carry on without a jump. | ✅ |
+| 57 | Press L, wait about 5 s, press L again. | The Output prints "soft stress log written: ..."; the file has a header and a row per frame (time, backend, shared, bodies, solvers, vertices, ms). | ✅ |
+| 58 | Open **Soft Side By Side**, watch, then press Space, then B. | Two tilted squishy balls (red CPU left, blue GPU right) drop from 0.5 m, bounce and settle alike but not identically; 0 intersections. Space drops both again; B swaps the labels and both carry on. | ✅ |
+| 59 | Open **Gpu Diagnostics**, press **Run soft body benchmark** (about 30 s). | A table of 1, 4 and 16 balls, shared and separate, dropped and resting. Shared rows grow slowly with the count (about 14, 16 and 31 ms dropped); separate rows grow with it (about 35 and 130 ms). A line of GPU ms per substep for 16 shared balls (network the largest). The header names the CSV file the rows went to. | ✅ |
+| 60 | Run `python tools/check.py` (editor closed). | Every step ok. | ✅ |
+
+## Sign-off
+
+Tester: project owner  Date: 2026-12-10  Build (commit): f880589  Notes: All 60 steps passed.

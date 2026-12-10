@@ -385,7 +385,11 @@ include; the rigs use generated meshes with the same configurations instead.
    soft body benchmark (`NedoGpuDiagnostics.benchmark_soft_bodies`, appended to
    `user://nedo_soft_benchmarks.csv`).
 
-**Findings so far**
+**Status**: complete. Manual checklist signed off 2026-12-10 (`docs/manual-tests/phase3.md`). Exit
+criterion: upstream's squishy ball takes about 8.6 ms of GPU time per tick and each beam about 2 ms
+(real time at 60 Hz on the dev GPU); several bodies share one solver.
+
+**Findings**
 - *Ball meshes need a mirrored split:* snapping a voxel ball's surface onto the sphere, or mapping a
   plain Kuhn-split cube onto it, flattens the tets whose four corners all end up on the surface
   (at the cube's corners), and they get thinner as the mesh gets finer (volume ratio 170 at 24
