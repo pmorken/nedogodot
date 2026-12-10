@@ -6,11 +6,14 @@
 #include <cmath>
 #include <iterator>
 #include <limits>
+#include <memory>
 #include <random>
 #include <utility>
 
+#include "cloth_buffers.h"
 #include "cloth_energy.h"
 #include "cloth_solver.h"
+#include "collider_mesh.h"
 #include "colliders.h"
 #include "contact_buffers.h"
 #include "contact_detection.h"
@@ -216,6 +219,79 @@ CheckResult check_body_planes(Device &device, uint32_t n, std::mt19937 &rng) {
   }
   // Normals near box edges and sphere centres or capsule axes are ill-conditioned (normalising a
   // short vector), so the tolerance scales with the CPU float error on the same points.
+  const double cpu_error =
+      std::max({max_abs_difference(cpu.points, reference.points), max_abs_difference(cpu.normals, reference.normals),
+                max_abs_difference(cpu.displacement, reference.displacement)});
+  result.tolerance = std::max(kFloatErrorFactor * cpu_error, kRoundingTolerance * std::max(1.0, result.max_reference));
+  result.passed = result.error.empty() && result.max_error <= result.tolerance;
+  return result;
+}
+
+// Mesh colliders: a rotating, moving tet-ball surface (one part, culled) and a tilted grid (open,
+// two triangles per cell), points around both; against the double-precision CPU reference.
+CheckResult check_mesh_body_planes(Device &device, uint32_t n, std::mt19937 &rng) {
+  CheckResult result;
+  result.kernel = "body_planes";
+  result.variant = "mesh colliders";
+  TetMesh ball;
+  ClothModel surface;
+  ClothModel sheet;
+  std::vector<ColliderMesh> parts(2);
+  Status status = make_tet_ball(0.4F, 6, ball);
+  if (status.ok()) {
+    status = build_tet_model(ball.vertices, ball.tets, {}, TetMaterial{}, surface);
+  }
+  if (status.ok()) {
+    status = ColliderMesh::build(surface.rest, surface.faces, parts[0]);
+  }
+  if (status.ok()) {
+    status = make_grid_cloth(9, 1.5F, ClothMaterial{}, sheet);
+  }
+  if (status.ok()) {
+    status = ColliderMesh::build(sheet.rest, sheet.faces, parts[1]);
+  }
+  if (!status.ok()) {
+    result.error = status.message();
+    return result;
+  }
+  std::vector<Collider> colliders(2);
+  for (size_t c = 0; c < 2; ++c) {
+    colliders[c].shape = ColliderShape::Mesh;
+    colliders[c].mesh = std::make_shared<const ColliderMesh>(std::move(parts[c]));
+  }
+  const std::vector<Collider> poses = test_colliders(); // rotated, scaled, moving poses
+  colliders[0].previous = poses[0].previous;
+  colliders[0].current = poses[0].current;
+  colliders[0].cull_distance = 0.3F;
+  colliders[1].previous = poses[1].previous;
+  colliders[1].current = poses[1].current;
+  colliders[1].margin = 0.01F;
+  const auto shapes = static_cast<uint32_t>(colliders.size());
+  const std::vector<Vec3> positions = random_vec3(rng, n, 1.0F);
+  BodyPlanes cpu;
+  build_body_planes(colliders, positions, cpu);
+
+  const MeshPool pool = MeshPool::build(colliders);
+  const Buffer b_mesh = Buffer::from_floats(device, pool.data);
+  const Buffer b_positions = Buffer::from_vec3(device, positions);
+  const Buffer b_colliders = Buffer::from_floats(device, pack_colliders(colliders, &pool));
+  const auto bytes = static_cast<uint32_t>(n * shapes * sizeof(Vec3));
+  const Buffer b_points(device, bytes);
+  const Buffer b_displacement(device, bytes);
+  const Buffer b_normals(device, bytes);
+  result.gpu_ms = timed(device, result, [&](Commands &commands, godot::String &error) {
+    return body_planes(device, commands, n, b_positions, b_colliders, {shapes, &b_points, &b_displacement, &b_normals},
+                       error, &b_mesh);
+  });
+  BodyPlanesReference reference;
+  build_body_planes_reference(colliders, positions, reference);
+  if (result.error.empty()) {
+    const size_t count = static_cast<size_t>(n) * shapes;
+    result.max_error = std::max({max_abs_difference(b_points.download_vec3(count), reference.points),
+                                 max_abs_difference(b_normals.download_vec3(count), reference.normals),
+                                 max_abs_difference(b_displacement.download_vec3(count), reference.displacement)});
+    result.max_reference = max_abs_component(cpu.points);
+  }
   const double cpu_error =
       std::max({max_abs_difference(cpu.points, reference.points), max_abs_difference(cpu.normals, reference.normals),
                 max_abs_difference(cpu.displacement, reference.displacement)});
@@ -985,6 +1061,9 @@ std::vector<CheckResult> run_kernel_checks(Device &device, uint32_t vertex_count
     results.push_back(check_network(device, *weights, vertex_count, false, rng));
     results.push_back(check_network(device, *weights, vertex_count, true, rng));
   }
+  // Its own random stream, so the checks above keep the inputs they were tuned on.
+  std::mt19937 mesh_rng(seed ^ 0x6d657368U);
+  results.push_back(check_mesh_body_planes(device, vertex_count, mesh_rng));
   return results;
 }
 

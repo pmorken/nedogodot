@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace nedo {
 
@@ -76,8 +77,24 @@ template <typename T> LocalHit<T> local_closest(const Collider &c, const Vec3T<T
     normal[axis] = side;
     return {point, normal};
   }
+  case ColliderShape::Mesh: {
+    if (!c.mesh) {
+      break;
+    }
+    const MeshClosest<T> hit = closest_on_mesh(*c.mesh, q);
+    return {hit.point, hit.normal};
+  }
   }
   return {q, up};
+}
+
+template <typename T> bool outside_box(const Vec3T<T> &q, const Vec3 &lo, const Vec3 &hi, T grow) {
+  for (int k = 0; k < 3; ++k) {
+    if (q[k] < T(lo[k]) - grow || q[k] > T(hi[k]) + grow) {
+      return true;
+    }
+  }
+  return false;
 }
 
 template <typename T>
@@ -92,9 +109,18 @@ void body_planes(const std::vector<Collider> &colliders, const std::vector<Vec3>
   for (size_t s = 0; s < shapes; ++s) {
     const Collider &c = colliders[s];
     const T margin = T(c.margin);
+    const bool cull = c.shape == ColliderShape::Mesh && c.mesh && c.cull_distance > 0.0F;
+    const T cull_local = T(c.cull_distance) / std::max(T(c.current.scale()), T(kTiny));
     for (size_t v = 0; v < n; ++v) {
       const size_t idx = v * shapes + s;
-      const LocalHit<T> local = local_closest(c, inverse_apply(c.current, Vec3T<T>(positions[v])));
+      const Vec3T<T> q = inverse_apply(c.current, Vec3T<T>(positions[v]));
+      if (cull && outside_box(q, c.mesh->lo, c.mesh->hi, cull_local)) {
+        points[idx] = Vec3T<T>(positions[v]) - up * T(1e8);
+        normals[idx] = up;
+        displacement[idx] = Vec3T<T>{};
+        continue;
+      }
+      const LocalHit<T> local = local_closest(c, q);
       const Vec3T<T> normal = normalized_or(apply_vector(c.current, local.normal), up);
       const Vec3T<T> point = apply(c.current, local.point) + normal * margin;
       // Motion of the same material surface point from the previous pose to the current one.
@@ -118,6 +144,51 @@ SurfaceHit closest_surface(const Collider &collider, const RigidTransform &pose,
   hit.point = pose.apply(local.point) + hit.normal * collider.margin;
   hit.signed_distance = dot(x - hit.point, hit.normal);
   return hit;
+}
+
+bool collider_near(const Collider &collider, const Vec3 &lo, const Vec3 &hi, float margin) {
+  Vec3 local_lo;
+  Vec3 local_hi;
+  switch (collider.shape) {
+  case ColliderShape::Plane:
+    return true;
+  case ColliderShape::Sphere:
+    local_lo = Vec3{-collider.radius};
+    local_hi = Vec3{collider.radius};
+    break;
+  case ColliderShape::Capsule:
+    local_lo = {-collider.radius, -collider.half_height - collider.radius, -collider.radius};
+    local_hi = -local_lo;
+    break;
+  case ColliderShape::Box:
+    local_lo = -collider.half_extents;
+    local_hi = collider.half_extents;
+    break;
+  case ColliderShape::Mesh:
+    if (!collider.mesh) {
+      return false;
+    }
+    local_lo = collider.mesh->lo;
+    local_hi = collider.mesh->hi;
+    break;
+  }
+  // World box of the local box's corners, grown by the surface margin.
+  Vec3 wlo{std::numeric_limits<float>::infinity()};
+  Vec3 whi{-std::numeric_limits<float>::infinity()};
+  for (int corner = 0; corner < 8; ++corner) {
+    const Vec3 p{(corner & 1) != 0 ? local_hi.x : local_lo.x, (corner & 2) != 0 ? local_hi.y : local_lo.y,
+                 (corner & 4) != 0 ? local_hi.z : local_lo.z};
+    const Vec3 w = collider.current.apply(p);
+    wlo = vmin(wlo, w);
+    whi = vmax(whi, w);
+  }
+  const float grow = margin + std::max(collider.margin, 0.0F);
+  for (int k = 0; k < 3; ++k) {
+    if (wlo[k] - grow > hi[k] || whi[k] + grow < lo[k]) {
+      return false;
+    }
+  }
+  return true;
 }
 
 void build_body_planes(const std::vector<Collider> &colliders, const std::vector<Vec3> &positions, BodyPlanes &out) {

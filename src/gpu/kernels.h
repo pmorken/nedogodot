@@ -34,9 +34,11 @@ struct BodyPlaneBuffers {
   const Buffer *normals = nullptr;      // vec3[N * shapes]
 };
 
-// GPU nedo::build_body_planes. `colliders` holds pack_colliders() data for `planes.shapes` colliders.
+// GPU nedo::build_body_planes. `colliders` holds pack_colliders() data for `planes.shapes` colliders;
+// `mesh_data` the MeshPool data of their mesh colliders (null when there are none).
 bool body_planes(Device &device, Commands &commands, uint32_t vertex_count, const Buffer &positions,
-                 const Buffer &colliders, const BodyPlaneBuffers &planes, godot::String &error);
+                 const Buffer &colliders, const BodyPlaneBuffers &planes, godot::String &error,
+                 const Buffer *mesh_data = nullptr);
 
 struct GradientInputs {
   const Buffer *x = nullptr;                // vec3[N], the point to evaluate at

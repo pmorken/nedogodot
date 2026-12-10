@@ -1,13 +1,15 @@
-// Analytic rigid colliders (plane, sphere, capsule, box) producing per-vertex contact planes,
+// Rigid colliders (plane, sphere, capsule, box, triangle mesh) producing per-vertex contact planes,
 // the same representation upstream derives from body meshes (nedo/collision/body.py contact_point):
 // for each vertex, the closest surface point at the collider's *current* pose, the outward
 // normal there, and that surface point's motion over the step (for friction).
 #pragma once
 
 #include <array>
+#include <memory>
 #include <vector>
 
 #include "cloth_energy.h"
+#include "collider_mesh.h"
 #include "vec3.h"
 
 namespace nedo {
@@ -24,7 +26,7 @@ struct RigidTransform {
   [[nodiscard]] float scale() const { return length(basis[0]); }
 };
 
-enum class ColliderShape : int { Plane = 0, Sphere = 1, Capsule = 2, Box = 3 };
+enum class ColliderShape : int { Plane = 0, Sphere = 1, Capsule = 2, Box = 3, Mesh = 4 };
 
 struct Collider {
   ColliderShape shape = ColliderShape::Sphere;
@@ -33,6 +35,11 @@ struct Collider {
   Vec3 half_extents{0.5F, 0.5F, 0.5F}; // box
   Vec3 plane_normal{0, 1, 0};          // plane: {x : dot(n, x) = d} in local space, solid below
   float plane_d = 0.0F;
+  std::shared_ptr<const ColliderMesh> mesh; // Mesh (local space; one connected part)
+  // Mesh: a vertex farther than this (world units) outside the mesh's bounds skips the closest-point
+  // search and gets a plane 1e8 below it, which exerts no force (upstream cull_radius). 0 searches
+  // for every vertex.
+  float cull_distance = 0.0F;
   float margin = 0.0F;     // world-space offset of the surface along its normal (inflates the shape)
   RigidTransform previous; // pose at the start of the step
   RigidTransform current;  // pose at the end of the step
@@ -46,6 +53,10 @@ struct SurfaceHit {
 
 // Closest point / outward normal / signed distance of a world point against a collider at `pose`.
 SurfaceHit closest_surface(const Collider &collider, const RigidTransform &pose, const Vec3 &x);
+
+// Whether `collider` (at its current pose) comes within `margin` of the box [lo, hi]; planes are
+// unbounded and always do. For dropping far colliders before a step.
+bool collider_near(const Collider &collider, const Vec3 &lo, const Vec3 &hi, float margin);
 
 // Fills one contact plane per (vertex, collider): out.shapes = colliders.size().
 void build_body_planes(const std::vector<Collider> &colliders, const std::vector<Vec3> &positions, BodyPlanes &out);

@@ -45,8 +45,23 @@ struct ClothBuffers {
   static ClothBuffers upload(Device &device, const ClothModel &model);
 };
 
-// Collider layout read by body_planes.glsl (NEDO_COLLIDER_VEC4S vec4 per collider).
+// The triangle meshes of mesh colliders, packed for body_planes.glsl (collider_mesh.glsl): per mesh
+// its BVH nodes (2 vec4: lo.xyz + index bits, hi.xyz + count bits), then its faces in leaf order
+// (10 vec4: corners a, b, c, face normal, three edge normals, three vertex normals).
+struct MeshPool {
+  std::vector<float> data;                  // vec4s
+  std::vector<const ColliderMesh *> meshes; // distinct, in order of first use
+  std::vector<uint32_t> node_offsets;       // vec4 index of each mesh's first node
+  std::vector<uint32_t> face_offsets;       // vec4 index of each mesh's first face
+
+  static MeshPool build(const std::vector<Collider> &colliders);
+  // Whether `colliders` use exactly the meshes packed here (the data can be reused).
+  [[nodiscard]] bool matches(const std::vector<Collider> &colliders) const;
+};
+
+// Collider layout read by body_planes.glsl (NEDO_COLLIDER_VEC4S vec4 per collider). Mesh colliders
+// need the pool their mesh is packed in.
 constexpr size_t kColliderFloats = 44;
-std::vector<float> pack_colliders(const std::vector<Collider> &colliders);
+std::vector<float> pack_colliders(const std::vector<Collider> &colliders, const MeshPool *pool = nullptr);
 
 } // namespace nedo::gpu

@@ -1,7 +1,9 @@
 #include "cloth_buffers.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstring>
 
 #include "cloth_elements.h"
 
@@ -32,7 +34,59 @@ void put_pose(std::vector<float> &out, size_t at, const RigidTransform &pose) {
   put(out, at + 12, pose.origin);
 }
 
+float bits(uint32_t value) {
+  float out = 0.0F;
+  std::memcpy(&out, &value, sizeof(out));
+  return out;
+}
+
+float bits(int32_t value) {
+  float out = 0.0F;
+  std::memcpy(&out, &value, sizeof(out));
+  return out;
+}
+
+std::vector<const ColliderMesh *> distinct_meshes(const std::vector<Collider> &colliders) {
+  std::vector<const ColliderMesh *> meshes;
+  for (const Collider &c : colliders) {
+    if (c.shape == ColliderShape::Mesh && c.mesh &&
+        std::find(meshes.begin(), meshes.end(), c.mesh.get()) == meshes.end()) {
+      meshes.push_back(c.mesh.get());
+    }
+  }
+  return meshes;
+}
+
 } // namespace
+
+MeshPool MeshPool::build(const std::vector<Collider> &colliders) {
+  MeshPool pool;
+  pool.meshes = distinct_meshes(colliders);
+  for (const ColliderMesh *mesh : pool.meshes) {
+    pool.node_offsets.push_back(static_cast<uint32_t>(pool.data.size() / 4));
+    for (const ColliderMesh::Node &node : mesh->nodes) {
+      const size_t at = pool.data.size();
+      pool.data.resize(at + 8);
+      put(pool.data, at, node.lo, bits(node.index));
+      put(pool.data, at + 4, node.hi, bits(node.count));
+    }
+    pool.face_offsets.push_back(static_cast<uint32_t>(pool.data.size() / 4));
+    for (size_t f = 0; f < mesh->faces.size(); ++f) {
+      const size_t at = pool.data.size();
+      pool.data.resize(at + 40);
+      const auto &face = mesh->faces[f];
+      for (size_t k = 0; k < 3; ++k) {
+        put(pool.data, at + 4 * k, mesh->vertices[static_cast<size_t>(face[k])]);
+        put(pool.data, at + 16 + 4 * k, mesh->edge_normals[f][k]);
+        put(pool.data, at + 28 + 4 * k, mesh->vertex_normals[static_cast<size_t>(face[k])]);
+      }
+      put(pool.data, at + 12, mesh->face_normals[f]);
+    }
+  }
+  return pool;
+}
+
+bool MeshPool::matches(const std::vector<Collider> &colliders) const { return distinct_meshes(colliders) == meshes; }
 
 ClothBuffers ClothBuffers::upload(Device &device, const ClothModel &model) {
   ClothBuffers out;
@@ -72,7 +126,7 @@ ClothBuffers ClothBuffers::upload(Device &device, const ClothModel &model) {
   return out;
 }
 
-std::vector<float> pack_colliders(const std::vector<Collider> &colliders) {
+std::vector<float> pack_colliders(const std::vector<Collider> &colliders, const MeshPool *pool) {
   std::vector<float> out(colliders.size() * kColliderFloats, 0.0F);
   for (size_t c = 0; c < colliders.size(); ++c) {
     const Collider &collider = colliders[c];
@@ -85,6 +139,23 @@ std::vector<float> pack_colliders(const std::vector<Collider> &colliders) {
     put(out, at + 8, collider.plane_normal);
     put_pose(out, at + 12, collider.current);
     put_pose(out, at + 28, collider.previous);
+    if (collider.shape == ColliderShape::Mesh) {
+      uint32_t nodes = 0;
+      uint32_t faces = 0;
+      if (pool != nullptr && collider.mesh) {
+        const auto it = std::find(pool->meshes.begin(), pool->meshes.end(), collider.mesh.get());
+        if (it != pool->meshes.end()) {
+          const auto m = static_cast<size_t>(it - pool->meshes.begin());
+          nodes = pool->node_offsets[m];
+          faces = pool->face_offsets[m];
+        }
+      }
+      out[at + 1] = bits(nodes);
+      out[at + 2] = bits(faces);
+      const ColliderMesh *mesh = collider.mesh.get();
+      put(out, at + 4, mesh != nullptr ? mesh->lo : Vec3{}, collider.cull_distance);
+      put(out, at + 8, mesh != nullptr ? mesh->hi : Vec3{});
+    }
   }
   return out;
 }

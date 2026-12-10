@@ -1,6 +1,9 @@
 #version 450
 // Per-vertex collider contact planes. GPU port of nedo::build_body_planes (src/core/colliders.cpp):
 // one invocation per (vertex, collider) pair, entry index = vertex * collider_count + collider.
+// Mesh colliders (shape 4) keep their node and face offsets into `mesh_data` in the radius and
+// half-height slots (as bits), their local bounds in the half-extents and plane-normal slots and
+// their cull distance in the plane-d slot.
 
 #include "common.glsl"
 #include "cloth_math.glsl"
@@ -12,6 +15,9 @@ layout(set = 0, binding = 1, std430) restrict readonly buffer Colliders { vec4 c
 layout(set = 0, binding = 2, std430) restrict writeonly buffer Points { float points[]; };
 layout(set = 0, binding = 3, std430) restrict writeonly buffer Displacement { float displacement[]; };
 layout(set = 0, binding = 4, std430) restrict writeonly buffer Normals { float normals[]; };
+layout(set = 0, binding = 5, std430) restrict readonly buffer MeshData { vec4 mesh_data[]; };
+
+#include "collider_mesh.glsl"
 
 layout(push_constant, std430) uniform Params {
 	uint vertex_count;
@@ -41,10 +47,27 @@ void main() {
 	vec3 po = colliders[base + 10u].xyz;
 	float margin = header.w;
 
+	vec3 x = LOAD3(positions, v);
+	vec3 q = pose_inverse_apply(c0, c1, c2, co, x);
 	vec3 local_point;
 	vec3 local_normal;
-	local_closest(int(header.x), header.y, header.z, extents.xyz, plane_normal, extents.w,
-			pose_inverse_apply(c0, c1, c2, co, LOAD3(positions, v)), local_point, local_normal);
+	if (int(header.x) == 4) {
+		// Mesh: far vertices get a plane 1e8 below them (no force), as nedo::build_body_planes.
+		float cull = extents.w;
+		if (cull > 0.0) {
+			float grow = cull / max(length(c0), NEDO_COLLIDER_TINY);
+			if (any(lessThan(q, extents.xyz - vec3(grow))) || any(greaterThan(q, plane_normal + vec3(grow)))) {
+				STORE3(points, idx, x - vec3(0.0, 1e8, 0.0));
+				STORE3(normals, idx, vec3(0.0, 1.0, 0.0));
+				STORE3(displacement, idx, vec3(0.0));
+				return;
+			}
+		}
+		mesh_closest(floatBitsToUint(header.y), floatBitsToUint(header.z), q, local_point, local_normal);
+	} else {
+		local_closest(int(header.x), header.y, header.z, extents.xyz, plane_normal, extents.w, q, local_point,
+				local_normal);
+	}
 	vec3 normal = normalized_or(pose_apply_vector(c0, c1, c2, local_normal), vec3(0.0, 1.0, 0.0));
 	vec3 point = pose_apply(c0, c1, c2, co, local_point) + normal * margin;
 	// Motion of the same material surface point from the previous pose to the current one.

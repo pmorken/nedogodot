@@ -88,6 +88,8 @@ private:
   [[nodiscard]] nedo::PhysicsParams lead_physics() const;
   void run(int substeps);
   void gather_colliders(double f0, double f1);
+  // World box of the members' simulated vertices (late on the GPU); false if none is known.
+  bool member_bounds(AABB &out) const;
   void update_pin_targets(double fraction);
 
   std::vector<NedoDeformable3D *> members_;
@@ -98,6 +100,14 @@ private:
   uint64_t last_tick_frame_ = UINT64_MAX;
 
   std::vector<nedo::Vec3> pin_targets_;
+  // Colliders of this tick: every matching shape's transform (for the next tick's motion), and the
+  // colliders built from the shapes near the group (a mesh shape gives one per connected part).
+  struct TickCollider {
+    uint64_t shape_id = 0;
+    nedo::Collider collider; // shape only; poses are set per substep
+  };
+  bool tick_gathered_ = false;
+  std::vector<TickCollider> tick_colliders_;
   std::vector<nedo::Collider> colliders_;
   std::unordered_map<uint64_t, Transform3D> collider_previous_;
   std::unordered_map<uint64_t, Transform3D> collider_current_;

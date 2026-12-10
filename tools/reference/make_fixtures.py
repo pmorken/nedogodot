@@ -890,6 +890,72 @@ def make_tet_step_fixtures(out_dir: Path) -> None:
         print(f"step_{name}: 1-ulp sensitivity per step (free)   {np.array2string(free, precision=2)}")
 
 
+def rigid_pose(angle: float, origin) -> np.ndarray:
+    """Rotation about y by `angle` and a translation, as 12 floats: basis columns, then origin."""
+    c, s = math.cos(angle), math.sin(angle)
+    basis = np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]])  # rows of R
+    return np.concatenate([basis[:, 0], basis[:, 1], basis[:, 2], np.asarray(origin, float)]).astype(np.float32)
+
+
+def apply_pose(pose: np.ndarray, points: np.ndarray) -> np.ndarray:
+    cols = pose[:9].reshape(3, 3)  # cols[k] = basis column k
+    return (points @ cols + pose[9:]).astype(np.float32)
+
+
+def make_mesh_contact_fixture(out_dir: Path) -> None:
+    """Upstream BodyContactQuery on a two-part body (icosphere over a subdivided box, as the sphere
+    scene): per-vertex contact planes for each part under a rigid motion between the two poses."""
+    import trimesh
+
+    body = module_body()
+    sphere = trimesh.creation.icosphere(subdivisions=2, radius=0.2)
+    # 1 mm above the box: Godot shapes are triangle soups welded by position, so touching parts
+    # would merge into one (upstream keeps them apart by topology).
+    sphere.apply_translation([0.0, 0.201, 0.0])
+    ground = trimesh.creation.box(extents=[1.2, 0.1, 1.2]).subdivide()
+    ground.apply_translation([0.0, -0.05, 0.0])
+    vertices = np.concatenate([sphere.vertices, ground.vertices]).astype(np.float32)
+    faces = np.concatenate([sphere.faces, ground.faces + len(sphere.vertices)]).astype(np.int32)
+
+    previous = rigid_pose(0.0, [0.0, 0.0, 0.0])
+    current = rigid_pose(0.15, [0.01, 0.0, 0.02])
+    rng = np.random.default_rng(11)
+    candidates = rng.uniform([-0.5, -0.1, -0.5], [0.5, 0.5, 0.5], size=(400, 3)).astype(np.float32)
+    # Inside the sphere, near its top, on the ground, just above the top; off the sphere's axis, where
+    # several faces are equally close and the choice between them is arbitrary.
+    special = np.array([[0.003, 0.2, 0.001], [0.013, 0.35, 0.024], [0.3, 0.001, 0.1], [0.002, 0.41, 0.001]], np.float32)
+    candidates = np.concatenate([candidates, special])
+
+    query = body.BodyContactQuery(torch.as_tensor(faces, dtype=torch.long))
+    # The bounds update launches on a CUDA stream; query() does not cull, so it is skipped on CPU.
+    refit = query.refit
+    query.refit = lambda points, merged=True, update_bounds=True: refit(points, merged=merged, update_bounds=False)
+    contact = query.query(
+        torch.as_tensor(candidates),
+        torch.as_tensor(apply_pose(current, vertices)),
+        torch.as_tensor(apply_pose(previous, vertices)),
+    )
+    parts = contact.collision_points.shape[1]
+    nta.save(
+        out_dir / "mesh_contact.nta",
+        {
+            "body.vertices": vertices,
+            "body.faces": faces,
+            "pose.previous": previous,
+            "pose.current": current,
+            "candidates": candidates,
+            "parts": [float(parts)],
+            "expected.points": contact.collision_points.numpy().reshape(-1, 3),
+            "expected.displacement": contact.collision_displacement.numpy().reshape(-1, 3),
+            "expected.normals": contact.collision_normals.numpy().reshape(-1, 3),
+        },
+    )
+
+
+def module_body():
+    return upstream.module("collision.body")
+
+
 def main() -> None:
     out_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else REPO_ROOT / "tests" / "fixtures"
     torch.manual_seed(0)
@@ -900,6 +966,7 @@ def main() -> None:
     make_step_fixtures(out_dir)
     make_tet_fixtures(out_dir)
     make_tet_step_fixtures(out_dir)
+    make_mesh_contact_fixture(out_dir)
     for path in sorted(out_dir.glob("*.nta")):
         print(f"{path.relative_to(REPO_ROOT)}  {path.stat().st_size} bytes")
 

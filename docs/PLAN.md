@@ -546,7 +546,16 @@ a second way to say the same thing; it can come later if per-scene solver settin
    closest point, sign parity for closed meshes and the face side for open ones, motion of the
    closest point for friction, parts queried separately as upstream. Godot sources:
    `ConcavePolygonShape3D`, `ConvexPolygonShape3D`. Golden data from upstream's `contact_point`.
-   Rig `rotating_sphere_layers.tscn` (upstream's `sphere` scene).
+   Rig `rotating_sphere_layers.tscn` (upstream's `sphere` scene). *Done:* `src/core/collider_mesh`
+   (`ColliderMesh`: welded parts, median-split BVH, angle-weighted pseudo-normals for the inside /
+   outside sign; `convex_hull` for convex shapes, whose Godot form is only points),
+   `ColliderShape::Mesh` in `build_body_planes` and `body_planes.glsl` (`collider_mesh.glsl`, a
+   `MeshPool` buffer re-packed when the set of meshes changes). Nearby-only: a vertex farther than
+   10 cm outside a mesh's bounds gets upstream's far plane without a search, and each tick keeps only
+   the colliders within 0.5 m of its group's bounds (`collider_near`). Godot polygon shapes are
+   cached per shape by a fingerprint of their data. Golden test against `BodyContactQuery.query`
+   (`tests/fixtures/mesh_contact.nta`), GPU check `body_planes / mesh colliders`,
+   `tests/test_mesh_colliders.gd`.
 3. Cloth and soft bodies together: cloth joins `BodyGroup`s (`share_solver` on every body), cloth
    and tet models merge (`merge_models`), per-face stretch / bend and per-tet scales carry each
    body's material, contact query vertices are the union of the parts'. Rig `cloth_on_softbody.tscn`;
@@ -600,6 +609,25 @@ a second way to say the same thing; it can come later if per-scene solver settin
   cooperative-matrix extension, which Godot's RenderingDevice does not enable. What remains: the
   statistics reduction with 1024 threads (0.043 -> 0.017 ms at 10K vertices; the whole network
   0.367 -> 0.347 ms, 0.676 -> 0.639 ms at 19.6K).
+
+- *The GPU kernel check "dat / vs cpu" passes only on its fixed seed at 100K vertices:* with seeds
+  1-7 it fails for 5 (errors 0.03-0.9 mm against a 0.028 mm tolerance), while the safety check (20
+  random rounds, no intersection) always passes. Likely borderline vertices truncated differently
+  (the GPU uses a division plane only when its own arithmetic certifies the gap, Phase 2); not
+  investigated yet. New checks draw from their own random streams so they do not move it.
+
+- *Mesh colliders cost little; the five-layer rig's cost is the cloth:* at 13,005 vertices the
+  rotating-sphere rig takes about 80 ms of GPU time per tick (78 settling, 90 turning, 83 holding;
+  11-12 fps) with the icosphere as a 5120-triangle mesh and the same with an analytic sphere. Five
+  layers 8 mm apart at the 2 cm query radius hold about 395K vertex-triangle and 1.1M edge-edge
+  contact pairs, on top of about 34 ms for the network; detections are rare (0.5 per tick).
+  Friction carries the cloth on top of the sphere about 285 degrees of the sphere's full turn.
+- *Godot winds front faces clockwise:* polygon shapes are reversed into the core's
+  counter-clockwise, outward convention (upstream's), or every normal points inwards. An open mesh is
+  solid behind its front faces (terrain).
+- *Touching parts merge:* Godot polygon shapes are triangle soups, welded by position, so two parts
+  that share a vertex become one part (upstream separates by topology). A vertex near the join then
+  gets one contact plane instead of one per part.
 
 **Open questions**
 - Mesh colliders with many triangles (terrain, level geometry): a BVH per collider is fine for

@@ -142,6 +142,8 @@ private:
   Buffer no_pin_slot_;
   Buffer pin_targets_;
   Buffer colliders_;
+  MeshPool mesh_pool_; // mesh colliders' triangles, re-packed when the set of meshes changes
+  Buffer mesh_data_;
   uint32_t collider_capacity_ = 0;
   uint32_t collider_count_ = 0;
   Buffer body_points_;

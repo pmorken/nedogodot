@@ -88,14 +88,16 @@ bool predict(Device &device, Commands &commands, const PredictParams &params, ui
 }
 
 bool body_planes(Device &device, Commands &commands, uint32_t vertex_count, const Buffer &positions,
-                 const Buffer &colliders, const BodyPlaneBuffers &planes, godot::String &error) {
+                 const Buffer &colliders, const BodyPlaneBuffers &planes, godot::String &error,
+                 const Buffer *mesh_data) {
   const Kernel *kernel = device.kernel("body_planes", error);
   if (kernel == nullptr) {
     return false;
   }
   const CountPush push{vertex_count, planes.shapes, {0, 0}};
-  commands.dispatch(*kernel, {&positions, &colliders, planes.points, planes.displacement, planes.normals}, &push,
-                    sizeof(push), vertex_count * planes.shapes);
+  const Buffer *meshes = mesh_data != nullptr && mesh_data->valid() ? mesh_data : &device.placeholder();
+  commands.dispatch(*kernel, {&positions, &colliders, planes.points, planes.displacement, planes.normals, meshes},
+                    &push, sizeof(push), vertex_count * planes.shapes);
   return true;
 }
 

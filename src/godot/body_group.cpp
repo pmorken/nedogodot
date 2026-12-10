@@ -8,6 +8,8 @@
 #include <godot_cpp/classes/capsule_shape3d.hpp>
 #include <godot_cpp/classes/collision_object3d.hpp>
 #include <godot_cpp/classes/collision_shape3d.hpp>
+#include <godot_cpp/classes/concave_polygon_shape3d.hpp>
+#include <godot_cpp/classes/convex_polygon_shape3d.hpp>
 #include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/classes/scene_tree.hpp>
 #include <godot_cpp/classes/sphere_shape3d.hpp>
@@ -16,6 +18,7 @@
 #include <godot_cpp/classes/world_boundary_shape3d.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
+#include "collider_mesh.h"
 #include "godot_convert.h"
 #include "godot_parallel.h"
 #include "gpu_cloth_backend.h"
@@ -33,7 +36,109 @@ std::vector<std::weak_ptr<BodyGroup>> &registry() {
   return groups;
 }
 
-// Converts a supported Shape3D into a core collider (pose filled in by the caller).
+// A vertex farther than this outside a mesh collider's bounds gets no contact for the step (it would
+// have to move over 30 m/s to reach the surface within a 1/300 s step).
+constexpr float kMeshCullDistance = 0.1F;
+// Colliders farther than this from the group's (late) bounds are left out of the tick.
+constexpr float kNearMargin = 0.5F;
+
+// Mesh parts per shape, rebuilt when the shape's data changes (compared by a fingerprint).
+struct MeshCacheEntry {
+  uint64_t fingerprint = 0;
+  std::vector<std::shared_ptr<const nedo::ColliderMesh>> parts;
+};
+std::unordered_map<uint64_t, MeshCacheEntry> &mesh_cache() {
+  static std::unordered_map<uint64_t, MeshCacheEntry> cache;
+  return cache;
+}
+
+uint64_t fingerprint(const PackedVector3Array &points) {
+  uint64_t hash = 1469598103934665603ULL; // FNV-1a over the bytes
+  const auto *bytes = reinterpret_cast<const uint8_t *>(points.ptr());
+  const size_t count = static_cast<size_t>(points.size()) * sizeof(Vector3);
+  for (size_t i = 0; i < count; ++i) {
+    hash = (hash ^ bytes[i]) * 1099511628211ULL;
+  }
+  return hash ^ static_cast<uint64_t>(points.size());
+}
+
+std::vector<nedo::Vec3> to_nedo_points(const PackedVector3Array &points) {
+  std::vector<nedo::Vec3> out;
+  out.reserve(static_cast<size_t>(points.size()));
+  for (const Vector3 &p : points) {
+    out.push_back(to_nedo(p));
+  }
+  return out;
+}
+
+// The mesh parts of a concave or convex polygon shape (cached per shape); empty if it has none.
+const std::vector<std::shared_ptr<const nedo::ColliderMesh>> &mesh_parts(const Ref<Shape3D> &shape) {
+  static const std::vector<std::shared_ptr<const nedo::ColliderMesh>> kNone;
+  const auto *concave = Object::cast_to<ConcavePolygonShape3D>(shape.ptr());
+  const auto *convex = Object::cast_to<ConvexPolygonShape3D>(shape.ptr());
+  if (concave == nullptr && convex == nullptr) {
+    return kNone;
+  }
+  const PackedVector3Array data = concave != nullptr ? concave->get_faces() : convex->get_points();
+  const uint64_t print = fingerprint(data);
+  MeshCacheEntry &entry = mesh_cache()[shape->get_instance_id()];
+  if (entry.fingerprint == print && !entry.parts.empty()) {
+    return entry.parts;
+  }
+  entry.fingerprint = print;
+  entry.parts.clear();
+  std::vector<nedo::ColliderMesh> parts;
+  nedo::Status status;
+  if (concave != nullptr) {
+    // Godot winds front faces clockwise; the core expects them counter-clockwise (outward normals
+    // by the right-hand rule, as upstream's meshes).
+    std::vector<nedo::Vec3> corners = to_nedo_points(data);
+    for (size_t t = 0; t + 2 < corners.size(); t += 3) {
+      std::swap(corners[t + 1], corners[t + 2]);
+    }
+    status = nedo::collider_meshes_from_triangles(corners, parts);
+  } else {
+    std::vector<nedo::Vec3> vertices;
+    std::vector<std::array<int32_t, 3>> faces;
+    status = nedo::convex_hull(to_nedo_points(data), vertices, faces);
+    if (status.ok()) {
+      parts.emplace_back();
+      status = nedo::ColliderMesh::build(vertices, faces, parts.back());
+    }
+  }
+  if (!status.ok()) {
+    UtilityFunctions::push_warning("NeDO: a collision shape is ignored: " + String::utf8(status.message().c_str()));
+    return kNone;
+  }
+  for (nedo::ColliderMesh &part : parts) {
+    entry.parts.push_back(std::make_shared<const nedo::ColliderMesh>(std::move(part)));
+  }
+  return entry.parts;
+}
+
+bool shape_to_collider(const Ref<Shape3D> &shape, nedo::Collider &out);
+
+// Converts a supported Shape3D into core colliders (poses filled in by the caller): one for an
+// analytic shape, one per connected part for a polygon shape.
+void shape_to_colliders(const Ref<Shape3D> &shape, std::vector<nedo::Collider> &out) {
+  out.clear();
+  for (const auto &part : mesh_parts(shape)) {
+    nedo::Collider c;
+    c.shape = nedo::ColliderShape::Mesh;
+    c.mesh = part;
+    c.cull_distance = kMeshCullDistance;
+    out.push_back(c);
+  }
+  if (!out.empty()) {
+    return;
+  }
+  nedo::Collider collider;
+  if (shape_to_collider(shape, collider)) {
+    out.push_back(collider);
+  }
+}
+
+// Converts an analytic Shape3D into a core collider (pose filled in by the caller).
 bool shape_to_collider(const Ref<Shape3D> &shape, nedo::Collider &out) {
   if (const auto *sphere = Object::cast_to<SphereShape3D>(shape.ptr())) {
     out.shape = nedo::ColliderShape::Sphere;
@@ -446,6 +551,7 @@ void BodyGroup::run(int substeps) {
   }
   collider_previous_ = collider_current_;
   collider_current_.clear();
+  tick_gathered_ = false;
 
   const auto start = Clock::now();
   const NedoDeformable3D *lead = members_[0];
@@ -523,28 +629,51 @@ void BodyGroup::gather_colliders(double f0, double f1) {
   if (in_tree == nullptr) {
     return;
   }
-  if (collider_current_.empty()) {
+  if (!tick_gathered_) {
+    // Once per tick: every matching shape's transform, and colliders for those near the group.
+    tick_gathered_ = true;
+    tick_colliders_.clear();
+    AABB near;
+    const bool bounded = member_bounds(near);
+    const nedo::Vec3 lo = to_nedo(near.position);
+    const nedo::Vec3 hi = to_nedo(near.position + near.size);
     std::vector<CollisionShape3D *> shapes;
     collect_shapes(in_tree->get_tree()->get_root(), members_[0]->collision_mask_, shapes);
+    std::vector<nedo::Collider> built;
     for (CollisionShape3D *shape : shapes) {
-      collider_current_[shape->get_instance_id()] = shape->get_global_transform();
+      const Transform3D xform = shape->get_global_transform();
+      const uint64_t id = shape->get_instance_id();
+      collider_current_[id] = xform;
+      shape_to_colliders(shape->get_shape(), built);
+      for (nedo::Collider &c : built) {
+        c.current = to_nedo(xform);
+        if (!bounded || nedo::collider_near(c, lo, hi, kNearMargin)) {
+          tick_colliders_.push_back({id, c});
+        }
+      }
     }
   }
-  for (const auto &[id, current] : collider_current_) {
-    auto *shape = Object::cast_to<CollisionShape3D>(ObjectDB::get_instance(id));
-    if (shape == nullptr) {
-      continue;
-    }
-    nedo::Collider collider;
-    if (!shape_to_collider(shape->get_shape(), collider)) {
-      continue;
-    }
-    const auto prev_it = collider_previous_.find(id);
+  for (const TickCollider &entry : tick_colliders_) {
+    const Transform3D &current = collider_current_[entry.shape_id];
+    const auto prev_it = collider_previous_.find(entry.shape_id);
     const Transform3D previous = prev_it != collider_previous_.end() ? prev_it->second : current;
+    nedo::Collider collider = entry.collider;
     collider.previous = to_nedo(previous.interpolate_with(current, static_cast<real_t>(f0)));
     collider.current = to_nedo(previous.interpolate_with(current, static_cast<real_t>(f1)));
     colliders_.push_back(collider);
   }
+}
+
+bool BodyGroup::member_bounds(AABB &out) const {
+  bool any = false;
+  for (const NedoDeformable3D *member : members_) {
+    AABB box;
+    if (member->current_world_bounds(box)) {
+      out = any ? out.merge(box) : box;
+      any = true;
+    }
+  }
+  return any;
 }
 
 void BodyGroup::update_pin_targets(double fraction) {

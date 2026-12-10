@@ -240,7 +240,11 @@ void GpuClothSolver::ensure_colliders(const StepControl &control) {
     body_displacement_ = vec3_buffer(*device_, n_ * collider_capacity_);
     body_normals_ = vec3_buffer(*device_, n_ * collider_capacity_);
   }
-  const std::vector<float> packed = pack_colliders(*colliders);
+  if (!mesh_pool_.matches(*colliders)) {
+    mesh_pool_ = MeshPool::build(*colliders);
+    mesh_data_ = mesh_pool_.data.empty() ? Buffer() : Buffer::from_floats(*device_, mesh_pool_.data);
+  }
+  const std::vector<float> packed = pack_colliders(*colliders, &mesh_pool_);
   colliders_.upload(packed.data(), static_cast<uint32_t>(packed.size() * sizeof(float)));
 }
 
@@ -364,7 +368,7 @@ bool GpuClothSolver::record_step(Commands &commands, bool separate_target, const
   mark(commands, "begin");
 
   // --- prepare -----------------------------------------------------------------------------------
-  if (body.shapes > 0 && !body_planes(d, commands, n_, positions_, colliders_, body, error)) {
+  if (body.shapes > 0 && !body_planes(d, commands, n_, positions_, colliders_, body, error, &mesh_data_)) {
     return false;
   }
   PredictBuffers predict_buffers;

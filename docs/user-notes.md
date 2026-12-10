@@ -76,6 +76,24 @@ Measured (Soft Stress rig, resolution-4 balls, GPU ms per tick): 4 balls 7.8 sha
 16 balls 11.8 vs 119, 32 balls 17 shared. Larger groups are limited by the network (about 0.2 ms
 per iteration at 5,000 vertices).
 
+## Mesh colliders
+
+`ConcavePolygonShape3D` and `ConvexPolygonShape3D` collide with cloth and soft bodies like the
+other shapes (sphere, capsule, box, world boundary), static or moved through their node (rigid
+motion only; skinned meshes are Phase 5).
+
+- **Concave shapes are solid behind their front faces.** A closed mesh works as expected; an open
+  one (terrain, a wall) pushes bodies out through its front side, so face its front towards them.
+- **Separate pieces in one shape are separate colliders** (one contact per vertex and piece); pieces
+  that touch at a vertex count as one.
+- **Contact is per simulated vertex**, as for the other shapes: a sharp edge or a thin feature
+  smaller than the spacing of the vertices can poke between them (collider triangles in DAT, a
+  later chunk, fix that).
+- **Only nearby colliders cost anything:** each tick a body checks only colliders within 0.5 m of
+  it, and vertices more than 10 cm from a mesh's bounds skip the search. The step statistics'
+  `colliders` counts the colliders included (one per piece).
+- A shape's mesh is prepared once and reused; editing the shape's data rebuilds it at the next tick.
+
 ## Reading GPU positions stalls the game
 
 With the GPU backend (the default), a cloth or soft body lives in graphics memory and is drawn
