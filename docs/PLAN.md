@@ -472,20 +472,101 @@ criterion: upstream's squishy ball takes about 8.6 ms of GPU time per tick and e
 
 ## Phase 4: Colliders and interaction
 
-**Deliverables**: triangle-mesh colliders (static and animated, through `MeshInstance3D` or
-`CollisionShape3D` with `ConcavePolygonShape3D`), kinematic motion through node transforms, mouse
-grab/pull (like the upstream web demo), edge/face-vs-collider contact (Phase 1 keeps only vertices
-out of colliders, so curved or stretched cloth can dip slightly inside), compliant pins that yield to
-contact, signals on contact, cloth to soft-body contact, and
-several objects in one solver domain (`NedoWorld3D`).
+**Deliverables**
+- Triangle-mesh colliders: `ConcavePolygonShape3D` and `ConvexPolygonShape3D` on a
+  `CollisionShape3D`, static or moved through its node's transform (rigid). Meshes deformed per
+  vertex (skinning) are Phase 5.
+- Collider triangles in DAT (upstream `BodyDAT`): no simulated edge or vertex passes through a mesh
+  collider's triangles, so cloth no longer dips into curved or thin colliders, and fast colliders
+  cannot tunnel through it.
+- Interaction: compliant pins (a stiffness per body; hard pins stay the default) and mouse grab /
+  pull of cloth and soft bodies, built on the same per-vertex attachment springs.
+- Contact signals: a body reports which colliders it touches.
+- Cloth and soft bodies in one solver, so cloth drapes over soft bodies and both collide.
+- The network fast enough for the five-layer rig (13K vertices): GEMM-style tiling of the graph
+  blocks (Phase 2 and 3 findings).
 
-**Manual tests / rigs**: `rigs/interactive_pull.tscn`, `rigs/rotating_sphere_layers.tscn` (five
-sheets on a rotating sphere, matching upstream), `rigs/cloth_on_softbody.tscn`.
+Already in place since Phase 1: kinematic colliders and pins follow node transforms, interpolated
+over the substeps of a tick.
+
+**Automated tests**: closest points and inside / outside on mesh colliders against brute force and
+upstream's `contact_point` (golden); GPU mesh queries against the CPU; collider-in-DAT steps against
+upstream's `BodyDAT` (golden) and a sweep test (a thin plate moved through cloth leaves no
+intersection); attachment springs (energy, gradient by finite differences, a grabbed vertex follows
+its target); merged cloth and tet models (gradient equals the parts'); the tiled network matches the
+reference network.
+
+**Manual tests / rigs**: `rigs/rotating_sphere_layers.tscn` (five 51 x 51 sheets on an icosphere
+mesh collider that turns once, matching upstream's `sphere` scene), `rigs/interactive_pull.tscn`
+(grab and drag cloth and soft bodies with the mouse), `rigs/cloth_on_softbody.tscn` (a sheet
+dropped onto soft balls), `rigs/collider_sweep.tscn` (a thin blade and a fast paddle through
+hanging cloth).
+
+**Exit**: upstream's rotating-sphere scene behaves the same (layers follow the sphere by friction,
+no intersections) at 30 fps or better on the dev GPU; mouse pull stays at 60 fps on a 3K-vertex
+sheet; the sweep rig shows no penetration.
+
+**How upstream does it** (5f9e94f)
+- *Mesh colliders* (`nedo/collision/body.py`, adapted from Newton): for each simulated vertex, the
+  closest point on the body mesh at the end-of-step pose (Warp BVH, `mesh_query_point_sign_parity`
+  for inside / outside), the outward normal there, and the closest point's motion over the step:
+  the same per-vertex contact planes as our analytic colliders (`BodyPlanes`). Disconnected parts
+  of a body mesh are queried separately (one plane per vertex and part), with bounds culling and
+  the previous step's face as a search-radius hint. Contact stays a per-vertex penalty.
+- *Collider triangles in DAT* (`nedo/collision/joint.py` `BodyDAT`, `solver/joint_body.py`): the body
+  mesh's vertices and faces are appended to the cloth's for detection and DAT, and the body's
+  vertices take their prescribed motion as their "proposal", so DAT truncates cloth motion against
+  the moving body exactly as against cloth (body-body pairs are excluded). Upstream uses it for its
+  body-motion scenes (Franka, dancing); it refreshes the snapshot every iteration by default.
+- *Grab*: not in the repository (the web demo is not released); we build it on attachment springs.
+- *Cloth with tets*: one `Model` holds both (tet faces have zero area, so no stretching); materials
+  are per model, so a merged model needs per-element scales for cloth too.
+
+**Decision: no `NedoWorld3D` node.** Phase 3's `BodyGroup` already puts every body whose settings
+match into one solver. Phase 4 extends it rather than adding an explicit world node: cloth joins
+groups too (`share_solver` moves to `NedoDeformable3D`, default on), cloth and tet models merge, and
+per-element material scales let bodies with different cloth materials share. A world node would add
+a second way to say the same thing; it can come later if per-scene solver settings are wanted.
+
+**Chunks** (one checklist section each in `docs/manual-tests/phase4.md`)
+1. Faster network: GEMM-style register tiling of the graph blocks (the largest stage at 0.21 ms per
+   iteration at 5K vertices), checked against `network_reference` as in Phase 2 chunk 3; the soft
+   body and cloth whole-frame benchmarks before and after. Also settles Phase 3's unconfirmed
+   intersection (64 piled balls): rerun with one filter ring and with finer balls.
+2. Mesh colliders: `ColliderShape::Mesh` with a per-collider BVH built on the CPU in the collider's
+   local space (rigid motion moves the query point, not the BVH) and traversed on the GPU;
+   closest point, sign parity for closed meshes and the face side for open ones, motion of the
+   closest point for friction, parts queried separately as upstream. Godot sources:
+   `ConcavePolygonShape3D`, `ConvexPolygonShape3D`. Golden data from upstream's `contact_point`.
+   Rig `rotating_sphere_layers.tscn` (upstream's `sphere` scene).
+3. Cloth and soft bodies together: cloth joins `BodyGroup`s (`share_solver` on every body), cloth
+   and tet models merge (`merge_models`), per-face stretch / bend and per-tet scales carry each
+   body's material, contact query vertices are the union of the parts'. Rig `cloth_on_softbody.tscn`;
+   existing cloth rigs keep their behaviour or opt out where they compare against upstream.
+4. Attachment springs: a per-vertex spring energy towards a target (CPU and GPU gradient terms,
+   finite-difference tests), used for compliant pins (`pin_stiffness`; 0 keeps hard pins) and for
+   grabbing: `grab(ray)` picks the nearest surface point by a small GPU ray query read back
+   asynchronously (a frame late, no stall), `drag_to(point)` moves the target, `release()`. A
+   `NedoGrabber` helper turns mouse input into these calls. Rig `interactive_pull.tscn`.
+5. Collider triangles in DAT: mesh colliders' triangles are appended to the contact snapshot as
+   kinematic primitives (upstream `BodyDAT`), so DAT clips simulated motion against them; collider
+   pairs among themselves are excluded; refresh when the collider moves past the budget. Golden
+   steps against `BodyDAT`, the sweep test, rig `collider_sweep.tscn`. Phase 5 reuses this for
+   skinned meshes.
+6. Contact signals and exit: per-collider contact counts reduced on the GPU and read back
+   asynchronously; `collider_entered(node)` / `collider_exited(node)` signals and
+   `get_colliders_in_contact()`. Exit measurements, benchmarks appended to the CSV logs, findings.
+
+**Open questions**
+- Mesh colliders with many triangles (terrain, level geometry): a BVH per collider is fine for
+  props; whole levels may need culling to the bodies' bounds first (chunk 2 measures it).
+- How often collider triangles in DAT must refresh: upstream refreshes every iteration; DAT's
+  budget rule may suffice for slow colliders (chunk 5 measures both).
 
 ## Phase 5: Characters
 
-Skinned-mesh colliders (GPU skinning from `Skeleton3D` poses), bone attachments, the coupled
-cloth-and-body stepper for fast motion, and stitching energy.
+Skinned-mesh colliders (GPU skinning from `Skeleton3D` poses, reusing Phase 4's mesh queries and
+collider triangles in DAT), bone attachments, and stitching energy.
 Rig: Mixamo-style character with a dress and a jacket, looping dance animation.
 
 ## Phase 6: Editor tools
