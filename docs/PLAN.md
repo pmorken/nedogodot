@@ -558,6 +558,31 @@ a second way to say the same thing; it can come later if per-scene solver settin
 6. Contact signals and exit: per-collider contact counts reduced on the GPU and read back
    asynchronously; `collider_entered(node)` / `collider_exited(node)` signals and
    `get_colliders_in_contact()`. Exit measurements, benchmarks appended to the CSV logs, findings.
+7. Skipping work (later; mitigates chunk 1's unmet network goal in scenes with bodies at rest or out
+   of view, not in the always-moving rotating-sphere rig). In order:
+   - *Measure first:* do the learned optimizer's updates shrink at rest, or does it keep making small
+     corrections? Per-iteration update norms on settled cloth and soft piles decide how much the
+     next item saves.
+   - *Convergence-gated iterations:* after each iteration a gate kernel compares the update norm
+     with a tolerance and switches the remaining iterations of the substep off through the existing
+     indirect-dispatch gates (`solver_gate`; switched-off dispatches cost about 0.5 us). Automatic
+     and no readback; moving bodies still take every iteration. A setting for the tolerance (0 keeps
+     upstream's fixed count).
+   - *Sleeping groups:* a group whose vertices have all stayed below a speed threshold for about
+     half a second skips its ticks (no GPU work; it keeps drawing its last state). The check rides
+     on the asynchronous step-statistics readback. It wakes when a collider near it moves, a pin
+     target moves, a setting changes, `set_simulated_positions` is called, or another group touches
+     it. Signals `went_to_sleep` / `woke_up`.
+   - *Off-screen policy* (opt-in per body): `when_off_screen = Keep | Reduce | Freeze` through
+     `VisibleOnScreenNotifier3D` on the body's bounds (a shared group is visible if any member is).
+     Reduce lowers the iteration count while off screen (and can take a distance-based level of
+     detail later); Freeze sleeps the group until it is visible again. Check whether the notifier
+     also reflects occlusion culling, or only the view frustum.
+   - *Per-body sleep inside a shared group:* a sleeping body leaves the solver and becomes a static
+     mesh collider (chunk 2; its triangles in DAT, chunk 5) for the bodies still awake, and wakes on
+     contact (chunk 6). Needs chunks 2, 5 and 6.
+   Not planned: half precision (accuracy, and Godot may not enable it), skipping network evaluations
+   on some iterations (changes the trained algorithm), a lower solver rate (slow motion, not cheaper).
 
 **Findings so far**
 - *Tiling the network's matmuls does not speed it up on the dev GPU:* the graph block (width 96,
