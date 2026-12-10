@@ -651,6 +651,36 @@ void NedoDeformable3D::set_collision_mask(uint32_t mask) {
   settings_changed();
 }
 
+void NedoDeformable3D::copy_solver_settings(NedoDeformable3D *from) {
+  if (from == nullptr || from == this) {
+    return;
+  }
+  const bool rebuild = backend_ != from->backend_ || weights_path_ != from->weights_path_ ||
+                       config_.filter_rings != from->config_.filter_rings ||
+                       config_.rest_exclusion_radius != from->config_.rest_exclusion_radius;
+  if (rebuild) {
+    keep_state_for_rebuild();
+  }
+  backend_ = from->backend_;
+  weights_path_ = from->weights_path_;
+  physics_ = from->physics_;
+  config_ = from->config_;
+  substeps_ = from->substeps_;
+  gravity_scale_ = from->gravity_scale_;
+  external_acceleration_ = from->external_acceleration_;
+  collision_mask_ = from->collision_mask_;
+  if (rebuild) {
+    mark_dirty(); // the filter and exclusions are built with the solver
+  } else {
+    settings_changed();
+  }
+}
+
+void NedoDeformable3D::set_share_solver(bool enabled) {
+  share_solver_ = enabled;
+  settings_changed();
+}
+
 void NedoDeformable3D::set_damping(float v) {
   config_.damping_rate = std::max(v, 0.0F);
   settings_changed();
@@ -701,6 +731,10 @@ void NedoDeformable3D::_bind_methods() {
   ClassDB::bind_method(D_METHOD("set_collision_mask", "mask"), &NedoDeformable3D::set_collision_mask);
   ClassDB::bind_method(D_METHOD("get_collision_mask"), &NedoDeformable3D::get_collision_mask);
 
+  ClassDB::bind_method(D_METHOD("set_share_solver", "enabled"), &NedoDeformable3D::set_share_solver);
+  ClassDB::bind_method(D_METHOD("get_share_solver"), &NedoDeformable3D::get_share_solver);
+
+  ClassDB::bind_method(D_METHOD("copy_solver_settings", "from"), &NedoDeformable3D::copy_solver_settings);
   ClassDB::bind_method(D_METHOD("reset_simulation"), &NedoDeformable3D::reset_simulation);
   ClassDB::bind_method(D_METHOD("simulate_steps", "count"), &NedoDeformable3D::simulate_steps);
   ClassDB::bind_method(D_METHOD("pin_vertices_in_box", "local_box"), &NedoDeformable3D::pin_vertices_in_box);
@@ -733,6 +767,7 @@ void NedoDeformable3D::_bind_methods() {
                "set_time_step", "get_time_step");
   ADD_PROPERTY(PropertyInfo(Variant::INT, "substeps", PROPERTY_HINT_RANGE, "0,20,1"), "set_substeps", "get_substeps");
   ADD_PROPERTY(PropertyInfo(Variant::BOOL, "self_collision"), "set_self_collision", "get_self_collision");
+  ADD_PROPERTY(PropertyInfo(Variant::BOOL, "share_solver"), "set_share_solver", "get_share_solver");
   ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "damping", PROPERTY_HINT_RANGE, "0,10,0.01"), "set_damping", "get_damping");
   ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "gravity_scale", PROPERTY_HINT_RANGE, "-2,2,0.01"), "set_gravity_scale",
                "get_gravity_scale");

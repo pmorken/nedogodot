@@ -28,6 +28,7 @@ func test_gpu_matches_cpu_backend() -> void:
 	var gpu := _make_sheet(0.4, 10)
 	var cpu := _make_sheet(0.4, 10)
 	cpu.backend = NedoCloth3D.BACKEND_CPU
+	cpu.share_solver = false  # overlaps its GPU twin on purpose
 	add_to_tree(gpu)
 	add_to_tree(cpu)
 	check(gpu.simulate_steps(4) and cpu.simulate_steps(4), "simulate_steps failed")

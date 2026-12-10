@@ -559,7 +559,15 @@ a second way to say the same thing; it can come later if per-scene solver settin
 3. Cloth and soft bodies together: cloth joins `BodyGroup`s (`share_solver` on every body), cloth
    and tet models merge (`merge_models`), per-face stretch / bend and per-tet scales carry each
    body's material, contact query vertices are the union of the parts'. Rig `cloth_on_softbody.tscn`;
-   existing cloth rigs keep their behaviour or opt out where they compare against upstream.
+   existing cloth rigs keep their behaviour or opt out where they compare against upstream. *Done:*
+   `nedo::merge_models` takes cloth and tet parts (a cloth's stretch stiffness through its face
+   areas, a soft body's through its tet weights; density and bending are per element already);
+   stretching skips zero-area faces instead of whole volumetric models. `share_solver` is on every
+   body (default on); bodies share when their solver settings match, which a cloth and a soft body
+   do not by default (cloth: 8 iterations, 2 cm query radius, 1 filter ring, collider stiffness
+   1000; soft: 15, 5 mm, 2, 10000). `copy_solver_settings(other)` copies them. When two bodies of
+   different solvers touch, a warning (once per pair) names the settings that differ. The rest
+   exclusion radius only has to match between soft bodies (the shared solver uses the largest).
 4. Attachment springs: a per-vertex spring energy towards a target (CPU and GPU gradient terms,
    finite-difference tests), used for compliant pins (`pin_stiffness`; 0 keeps hard pins) and for
    grabbing: `grab(ray)` picks the nearest surface point by a small GPU ray query read back
@@ -628,6 +636,13 @@ a second way to say the same thing; it can come later if per-scene solver settin
 - *Touching parts merge:* Godot polygon shapes are triangle soups, welded by position, so two parts
   that share a vertex become one part (upstream separates by topology). A vertex near the join then
   gets one contact plane instead of one per part.
+
+- *Two filter rings let a coarse sheet fold into itself where it drapes:* a 0.8 m sheet of 2.7 cm
+  cells with two rings (copied from the soft bodies' settings) self-intersected 3 times draped over
+  two static spheres, alone in its solver; with one ring, never (as for coarse balls in a pile,
+  chunk 1). The cloth-on-soft-body rig uses one ring on the balls and copies it to the sheet.
+- *Shared solvers are per world:* the rig smoke test used to add every rig to one tree at once,
+  so bodies of different rigs overlapped and shared solvers; it now frees each rig after its check.
 
 **Open questions**
 - Mesh colliders with many triangles (terrain, level geometry): a BVH per collider is fine for

@@ -58,12 +58,14 @@ void element_gradients(const ClothModel &model, const std::vector<Vec3> &x, std:
   const size_t face_slots = 3 * model.faces.size();
   const size_t tet_slots = face_slots + 4 * model.hinges.size();
   slots.assign(tet_slots + 4 * model.tets.size(), Vec3{});
-  // Volumetric models have no cloth stretching: their face slots stay zero.
-  const size_t stretch_faces = model.is_volumetric() ? 0 : model.faces.size();
+  // Tet boundary faces (zero area) have no cloth stretching: their slots stay zero.
   double bulk = 0.0;
   double slope = 0.0;
   elements::stretching_coefficients(model.material, bulk, slope);
-  for (size_t f = 0; f < stretch_faces; ++f) {
+  for (size_t f = 0; f < model.faces.size(); ++f) {
+    if (model.face_area[f] == 0.0F) {
+      continue;
+    }
     const auto &face = model.faces[f];
     const Vec3 &xi = x[static_cast<size_t>(face[0])];
     const elements::Stretching<float> s = elements::stretching(

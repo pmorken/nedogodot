@@ -39,16 +39,19 @@ Status build_tet_model(const std::vector<Vec3> &rest, const std::vector<std::arr
                        const std::vector<uint8_t> &pinned, const TetMaterial &material, ClothModel &out,
                        const TetOverrides &overrides = {});
 
-// Concatenates volumetric models into one (several bodies simulated together, colliding with each
-// other): vertices, faces, edges and tets of part k follow those of part k - 1, and `component`
-// records the part of each vertex. The parts may differ in stiffness (their tet weights are scaled
-// by their mu relative to the first part's, which is exact since Stable Neo-Hookean is linear in
-// (mu, lambda) at a fixed ratio) and density, but not in mu / lambda or friction. `vertex_offsets`
-// and `tet_offsets` (optional) receive the first vertex and tet of each part.
-Status merge_tet_models(const std::vector<const ClothModel *> &parts, ClothModel &out,
-                        std::vector<size_t> *vertex_offsets = nullptr, std::vector<size_t> *tet_offsets = nullptr);
+// Concatenates cloth and volumetric models into one (several bodies simulated together, colliding
+// with each other): vertices, faces, edges, hinges and tets of part k follow those of part k - 1,
+// and `component` records the part of each vertex. Parts may differ in density and bending
+// stiffness (both per element already), in Young's modulus (tet weights scaled by mu relative to
+// the first tet part's: Stable Neo-Hookean is linear in (mu, lambda) at a fixed ratio) and in
+// cloth stiffness (face areas scaled by tri_ke relative to the first cloth part's: stretching is
+// linear in (tri_ke, tri_ka) at a fixed ratio), but not in mu / lambda, tri_ka / tri_ke or
+// friction. With any tets, the network graph is each part's own (tet edges, cloth mesh edges).
+// `vertex_offsets` and `tet_offsets` (optional) receive the first vertex and tet of each part.
+Status merge_models(const std::vector<const ClothModel *> &parts, ClothModel &out,
+                    std::vector<size_t> *vertex_offsets = nullptr, std::vector<size_t> *tet_offsets = nullptr);
 
-// Whether merge_tet_models accepts `a` and `b` together.
-[[nodiscard]] bool tet_models_mergeable(const ClothModel &a, const ClothModel &b);
+// Whether merge_models accepts `a` and `b` together.
+[[nodiscard]] bool models_mergeable(const ClothModel &a, const ClothModel &b);
 
 } // namespace nedo

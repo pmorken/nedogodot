@@ -22,6 +22,7 @@
 
 #include <godot_cpp/variant/aabb.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
+#include <godot_cpp/variant/packed_string_array.hpp>
 #include <godot_cpp/variant/string.hpp>
 #include <godot_cpp/variant/transform3d.hpp>
 
@@ -81,11 +82,18 @@ private:
   };
 
   [[nodiscard]] bool accepts(const NedoDeformable3D *body) const;
+  // The settings (property name and both values) that keep `a` and `b` in different solvers;
+  // empty if they match.
+  [[nodiscard]] static PackedStringArray settings_mismatch(const NedoDeformable3D *a, const NedoDeformable3D *b);
+  // After a tick: warns once per pair when a member touches a body of another group whose settings
+  // differ (they pass through each other).
+  void warn_about_separate_groups();
   [[nodiscard]] const Placed *placed(const NedoDeformable3D *body) const;
   [[nodiscard]] nedo::SolverState full_state() const;
   void set_full_state(const nedo::SolverState &state);
   [[nodiscard]] bool merge_models(nedo::ClothModel &out, std::vector<size_t> &offsets) const;
   [[nodiscard]] nedo::PhysicsParams lead_physics() const;
+  [[nodiscard]] nedo::SolverConfig group_config() const;
   void run(int substeps);
   void gather_colliders(double f0, double f1);
   // World box of the members' simulated vertices (late on the GPU); false if none is known.
@@ -112,6 +120,7 @@ private:
   std::unordered_map<uint64_t, Transform3D> collider_previous_;
   std::unordered_map<uint64_t, Transform3D> collider_current_;
   Dictionary stats_;
+  std::vector<AABB> member_boxes_; // members' world bounds at the end of the last tick
 };
 
 } // namespace godot

@@ -35,4 +35,5 @@ func test_every_rig_runs_intersection_free() -> void:
 					check(false, "%s: non-finite position" % label)
 					break
 		rigs += 1
+		rig.free()  # one rig at a time: rigs in one world would touch (and share solvers)
 	check(rigs >= 5, "expected at least 5 rigs, found %d" % rigs)

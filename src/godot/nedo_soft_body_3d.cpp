@@ -488,11 +488,6 @@ void NedoSoftBody3D::set_rest_exclusion_radius(float v) {
   mark_dirty(); // the exclusions are built with the solver
 }
 
-void NedoSoftBody3D::set_share_solver(bool enabled) {
-  share_solver_ = enabled;
-  settings_changed();
-}
-
 void NedoSoftBody3D::_validate_property(PropertyInfo &property) const {
   const String name = property.name;
   if ((name == "size" && shape_ != SHAPE_BOX) || (name == "radius" && shape_ != SHAPE_BALL) ||
@@ -537,8 +532,6 @@ void NedoSoftBody3D::_bind_methods() {
   ClassDB::bind_method(D_METHOD("get_self_friction"), &NedoSoftBody3D::get_self_friction);
   ClassDB::bind_method(D_METHOD("set_rest_exclusion_radius", "value"), &NedoSoftBody3D::set_rest_exclusion_radius);
   ClassDB::bind_method(D_METHOD("get_rest_exclusion_radius"), &NedoSoftBody3D::get_rest_exclusion_radius);
-  ClassDB::bind_method(D_METHOD("set_share_solver", "enabled"), &NedoSoftBody3D::set_share_solver);
-  ClassDB::bind_method(D_METHOD("get_share_solver"), &NedoSoftBody3D::get_share_solver);
   ClassDB::bind_method(D_METHOD("get_generated_tet_mesh"), &NedoSoftBody3D::get_generated_tet_mesh);
   ClassDB::bind_method(D_METHOD("get_tet_count"), &NedoSoftBody3D::get_tet_count);
   ClassDB::bind_method(D_METHOD("count_inverted_tets"), &NedoSoftBody3D::count_inverted_tets);
@@ -593,7 +586,6 @@ void NedoSoftBody3D::_bind_methods() {
   ADD_GROUP("Contact", "");
   ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "rest_exclusion_radius", PROPERTY_HINT_RANGE, "0,0.05,0.0001,suffix:m"),
                "set_rest_exclusion_radius", "get_rest_exclusion_radius");
-  ADD_PROPERTY(PropertyInfo(Variant::BOOL, "share_solver"), "set_share_solver", "get_share_solver");
 }
 
 } // namespace godot

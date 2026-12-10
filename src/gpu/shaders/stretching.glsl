@@ -26,6 +26,9 @@ void main() {
 	if (f >= params.face_count) {
 		return;
 	}
+	if (face_area[f] == 0.0) {
+		return; // tet boundary face: no cloth stretching, its slots stay zero
+	}
 	uint i = uint(faces[3u * f]);
 	uint j = uint(faces[3u * f + 1u]);
 	uint k = uint(faces[3u * f + 2u]);

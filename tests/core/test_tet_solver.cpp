@@ -5,6 +5,7 @@
 
 #include "cloth_energy.h"
 #include "cloth_solver.h"
+#include "mesh_builders.h"
 #include "test_support.h"
 #include "tet_meshes.h"
 #include "tet_model.h"
@@ -392,7 +393,7 @@ TEST_CASE("merged tet models keep each body's elasticity and exclude rest pairs 
   ClothModel merged;
   std::vector<size_t> offsets;
   std::vector<size_t> tet_offsets;
-  REQUIRE(merge_tet_models({&a, &b}, merged, &offsets, &tet_offsets).ok());
+  REQUIRE(merge_models({&a, &b}, merged, &offsets, &tet_offsets).ok());
   CHECK(merged.vertex_count() == a.vertex_count() + b.vertex_count());
   CHECK(offsets == std::vector<size_t>{0, a.vertex_count()});
   CHECK(tet_offsets == std::vector<size_t>{0, a.tets.size()});
@@ -458,6 +459,77 @@ TEST_CASE("merged tet models keep each body's elasticity and exclude rest pairs 
   other.poisson_ratio = 0.3F;
   ClothModel c;
   REQUIRE(build_tet_model(shifted, mesh.tets, {}, other, c).ok());
-  CHECK_FALSE(tet_models_mergeable(a, c));
-  CHECK_FALSE(merge_tet_models({&a, &c}, merged).ok());
+  CHECK_FALSE(models_mergeable(a, c));
+  CHECK_FALSE(merge_models({&a, &c}, merged).ok());
+}
+
+// Cloth and a soft body in one model: each keeps its own elasticity (the stiffer cloth's stretching
+// goes through its face areas), the network graph has both, and two cloths of different stretch /
+// area ratios cannot share a model.
+TEST_CASE("merged cloth and tet models keep each part's elasticity") {
+  TetMesh mesh;
+  REQUIRE(make_tet_ball(0.05F, 4, mesh).ok());
+  ClothModel ball;
+  REQUIRE(build_tet_model(mesh.vertices, mesh.tets, {}, TetMaterial{}, ball).ok());
+  ClothMaterial soft_cloth;
+  ClothMaterial stiff_cloth = soft_cloth;
+  stiff_cloth.tri_ke *= 3.0F;
+  stiff_cloth.tri_ka *= 3.0F;
+  stiff_cloth.edge_ke *= 5.0F;
+  stiff_cloth.density *= 2.0F;
+  ClothModel sheet_a;
+  ClothModel sheet_b;
+  REQUIRE(make_grid_cloth(6, 0.2F, soft_cloth, sheet_a).ok());
+  REQUIRE(make_grid_cloth(5, 0.2F, stiff_cloth, sheet_b).ok());
+  for (Vec3 &p : sheet_a.rest) {
+    p.y += 0.1F;
+  }
+  for (Vec3 &p : sheet_b.rest) {
+    p.y += 0.2F;
+  }
+  ClothModel merged;
+  std::vector<size_t> offsets;
+  REQUIRE(merge_models({&sheet_a, &ball, &sheet_b}, merged, &offsets).ok());
+  CHECK(merged.is_volumetric());
+  CHECK(merged.face_tet.size() == merged.faces.size());
+  CHECK(merged.network_edges().size() == sheet_a.edges.size() + ball.graph_edges.size() + sheet_b.edges.size());
+  CHECK(contact_query_vertices(merged).size() ==
+        sheet_a.vertex_count() + contact_query_vertices(ball).size() + sheet_b.vertex_count());
+
+  auto wobble = [](std::vector<Vec3> x, float amount) {
+    for (Vec3 &p : x) {
+      p += Vec3{amount * std::sin(40.0F * p.z), amount * std::cos(30.0F * p.x), amount * std::sin(50.0F * p.x)};
+    }
+    return x;
+  };
+  PhysicsParams params;
+  params.gravity = 0.0F;
+  std::vector<std::vector<Vec3d>> parts_x = {widen(wobble(sheet_a.rest, 0.004F)), widen(wobble(ball.rest, 0.003F)),
+                                             widen(wobble(sheet_b.rest, 0.004F))};
+  const ClothModel *models[3] = {&sheet_a, &ball, &sheet_b};
+  std::vector<Vec3d> xm;
+  std::vector<Vec3d> expected;
+  for (size_t k = 0; k < 3; ++k) {
+    std::vector<Vec3d> g;
+    cloth_gradient(*models[k], params, parts_x[k], parts_x[k], parts_x[k], nullptr, g);
+    xm.insert(xm.end(), parts_x[k].begin(), parts_x[k].end());
+    expected.insert(expected.end(), g.begin(), g.end());
+  }
+  std::vector<Vec3d> gm;
+  cloth_gradient(merged, params, xm, xm, xm, nullptr, gm);
+  double scale = 0.0;
+  double worst = 0.0;
+  for (size_t v = 0; v < gm.size(); ++v) {
+    scale = std::max(scale, length(expected[v]));
+    worst = std::max(worst, length(gm[v] - expected[v]));
+  }
+  CHECK(scale > 0.0);
+  CHECK(worst <= 1e-6 * scale);
+
+  ClothMaterial other = soft_cloth;
+  other.tri_ka *= 2.0F; // a different stretch / area ratio
+  ClothModel sheet_c;
+  REQUIRE(make_grid_cloth(4, 0.2F, other, sheet_c).ok());
+  CHECK_FALSE(models_mergeable(sheet_a, sheet_c));
+  CHECK(models_mergeable(sheet_a, ball));
 }

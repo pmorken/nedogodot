@@ -51,3 +51,17 @@ included each tick, and vertices far from a mesh skip the search. New rig **Rota
 7. Save the scene (Ctrl+S, e.g. `res://scratch/torus_test.tscn`) and press **F6** (Run Current
    Scene). Delete the file afterwards (or keep it out of git).
 
+## Chunk 3: cloth and soft bodies in one solver (`rigs/cloth_on_softbody.tscn`)
+
+Every body now has `share_solver` (on by default): cloth and soft bodies whose solver settings match
+share one solver and collide with each other. Their defaults differ, so `copy_solver_settings(other)`
+copies them; when bodies of different solvers touch, the Output shows a warning (once per pair)
+naming the settings that differ.
+
+| # | Step | Expected | Pass? |
+|---|------|----------|-------|
+| 11 | Open **Cloth On Softbody**. | A blue sheet drops onto two gel balls (orange, green), drapes over both and sags between them; the balls dent under it and wobble. The HUD lines say "(solver shared by 3 bodies)"; intersections 0, inverted 0. No warning in the Output. | |
+| 12 | Press M. | The sheet is replaced by one with the cloth defaults ("Sheet (defaults)") and falls straight through the balls onto the floor. The Output shows two warnings, one per ball, naming the differing settings (iterations, damping, query_radius, collider_stiffness) and suggesting copy_solver_settings(). | |
+| 13 | Press M again, then Space; then B, wait, B. | Matched again: the sheet drapes over the balls; Space drops it again. On the CPU (B) the same, slower; back on the GPU it carries on. | |
+| 14 | Open **Cloth Layers**, **Cpu Gpu Side By Side** and **Soft Recover** in turn. | They behave as before (each cloth or set of balls as in Phase 2 and 3); no warnings in the Output. | |
+| 15 | Run `python tools/check.py` (editor closed). | Every step ok. | |

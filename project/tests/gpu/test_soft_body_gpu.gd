@@ -38,7 +38,9 @@ func test_gpu_matches_cpu_backend() -> void:
 	var cpu := _make_ball(0.1, 6, 0.5)
 	var nudged := _make_ball(0.1, 6, 0.5)
 	cpu.backend = NedoDeformable3D.BACKEND_CPU
+	cpu.share_solver = false  # overlaps its GPU twin on purpose
 	nudged.backend = NedoDeformable3D.BACKEND_CPU
+	nudged.share_solver = false  # overlaps its GPU twin on purpose
 	for body in [gpu, cpu, nudged]:
 		add_to_tree(body)
 		check(body.simulate_steps(0), "build failed")
@@ -99,6 +101,7 @@ func test_gpu_draws_deformed_embedded_mesh_like_the_cpu() -> void:
 	var gpu := _make_jelly(CapsuleMesh.new())
 	var cpu := _make_jelly(CapsuleMesh.new())
 	cpu.backend = NedoDeformable3D.BACKEND_CPU
+	cpu.share_solver = false  # overlaps its GPU twin on purpose
 	add_to_tree(gpu)
 	add_to_tree(cpu)
 	check(gpu.simulate_steps(1) and cpu.simulate_steps(1), "simulate_steps failed")

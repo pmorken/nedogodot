@@ -44,18 +44,27 @@ What you can adjust:
 The HUD in the test rigs shows the detections per step and the GPU time per tick, which makes the
 effect of these settings visible.
 
-## Several soft bodies share one solver
+## Bodies share one solver (and only then collide)
 
-On the GPU, a soft body's step costs about the same whatever its size (about 7-8 ms per tick on an
+On the GPU, a body's step costs about the same whatever its size (about 7-8 ms per tick on an
 RTX 5070 Ti at upstream's 15 iterations x 5 substeps): the time goes into the chain of dispatches,
-not the vertices. So `NedoSoftBody3D` bodies whose settings match are merged into one solver
-automatically, and the whole group costs about as much as one body.
+not the vertices. So bodies (`NedoCloth3D` and `NedoSoftBody3D`) whose settings match are merged
+into one solver automatically, and the whole group costs about as much as one body. **Bodies collide
+with each other only within one solver.**
 
-- **Which bodies share:** same backend, weights, time step, substeps, iterations, damping, contact
-  and collider settings, gravity scale, external acceleration, collision mask, Poisson's ratio,
-  Lame shift and friction, in the same World3D, and not overlapping each other when they join.
-  Young's modulus and density may differ. A body whose setting changes at runtime moves to another
-  group (its motion carries over).
+- **Which bodies share:** same backend, weights, time step, substeps, iterations, damping,
+  self-collision, query radius, filter rings, contact and collider settings, gravity scale,
+  external acceleration, collision mask and friction (soft bodies also Poisson's ratio, Lame shift
+  and rest exclusion radius; cloths the ratio of stretch to area stiffness), in the same World3D,
+  and not overlapping each other when they join. Density, Young's modulus, cloth stiffness and
+  bending may differ. A body whose setting changes at runtime moves to another group (its motion
+  carries over).
+- **Cloth with soft bodies:** their defaults differ (cloth: 8 iterations, 2 cm query radius, one
+  filter ring, collider stiffness 1000; soft: 15, 5 mm, two, 10000), so by default a cloth passes
+  through soft bodies. `cloth.copy_solver_settings(ball)` gives the cloth the ball's settings. With
+  two filter rings a coarse cloth can fold into itself where it drapes; one ring on both avoids it.
+- **A warning when it matters:** when bodies of different solvers touch, the Output says so once per
+  pair and names the settings that differ.
 - **They collide with each other**, which separate bodies do not.
 - **They are coupled a little:** contacts are re-detected for the whole group when any of its
   vertices moves fast, and the optimizer's step size is shared, so a body does not move exactly as

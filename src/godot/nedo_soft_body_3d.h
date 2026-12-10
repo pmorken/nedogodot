@@ -10,8 +10,7 @@
 // tet mesh's vertices. Material presets set Young's modulus, Poisson's ratio and density; editing one
 // of them switches the preset to Custom.
 //
-// With `share_solver` (default), bodies of the same settings share one solver (BodyGroup): on the
-// GPU the group costs about as much as one body, and its bodies collide with each other.
+// Bodies of the same settings share one solver (NedoDeformable3D.share_solver).
 #pragma once
 
 #include <godot_cpp/classes/material.hpp>
@@ -79,10 +78,6 @@ public:
   [[nodiscard]] float get_self_friction() const { return material_.cloth_friction; }
   void set_rest_exclusion_radius(float v);
   [[nodiscard]] float get_rest_exclusion_radius() const { return config_.rest_exclusion_radius; }
-  // Share one solver with the other soft bodies of the same settings (faster on the GPU; they
-  // collide with each other). Off: this body is simulated on its own and passes through others.
-  void set_share_solver(bool enabled);
-  [[nodiscard]] bool get_share_solver() const { return share_solver_; }
 
   // The tet mesh the body simulates, in node-local space (generated, or a copy of tet_mesh).
   [[nodiscard]] Ref<NedoTetMesh> get_generated_tet_mesh() const;
@@ -103,7 +98,6 @@ protected:
   [[nodiscard]] Ref<Material> source_material() const override;
   [[nodiscard]] PackedVector3Array source_vertices() const override;
   void update_editor_preview() override;
-  [[nodiscard]] bool can_share_solver() const override { return share_solver_; }
 
 private:
   // The local tet mesh for the current shape settings (+ per-tet overrides); false if invalid.
@@ -127,7 +121,6 @@ private:
   mutable Ref<NedoTetMesh> voxel_cache_; // Mesh shape: voxelised source_mesh (cleared on changes)
   Ref<Material> surface_material_;
   mutable Ref<Material> default_material_; // when surface_material is not set
-  bool share_solver_ = true;
   MaterialPreset preset_ = PRESET_SOFT_RUBBER;
   nedo::TetMaterial material_;
   nedo::TetOverrides overrides_; // of the built model

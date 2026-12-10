@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <set>
+#include <utility>
 
 #include <godot_cpp/classes/box_shape3d.hpp>
 #include <godot_cpp/classes/capsule_shape3d.hpp>
@@ -232,37 +234,73 @@ bool BodyGroup::other_group_accepts(const NedoDeformable3D *body, const BodyGrou
 
 BodyGroup::~BodyGroup() = default;
 
+PackedStringArray BodyGroup::settings_mismatch(const NedoDeformable3D *a, const NedoDeformable3D *b) {
+  PackedStringArray out;
+  auto text = [](const Variant &v) {
+    if (v.get_type() != Variant::FLOAT) {
+      return String(v);
+    }
+    // 4 significant digits (0.02, not 0.01999999955297).
+    const double value = v;
+    const int magnitude = static_cast<int>(std::floor(std::log10(std::max(std::fabs(value), 1e-12))));
+    return String::num(value, std::max(0, 3 - magnitude));
+  };
+  auto differ = [&out, &text](const char *name, const Variant &va, const Variant &vb) {
+    if (va != vb) {
+      out.push_back(vformat("%s (%s vs %s)", name, text(va), text(vb)));
+    }
+  };
+  differ("backend", a->backend_ == NedoDeformable3D::BACKEND_GPU ? "GPU" : "CPU",
+         b->backend_ == NedoDeformable3D::BACKEND_GPU ? "GPU" : "CPU");
+  differ("simulating", a->simulating_, b->simulating_);
+  differ("weights_path", a->weights_path_, b->weights_path_);
+  differ("iterations", a->config_.iterations, b->config_.iterations);
+  differ("time_step", a->physics_.dt, b->physics_.dt);
+  differ("substeps", a->substeps_, b->substeps_);
+  differ("damping", a->config_.damping_rate, b->config_.damping_rate);
+  differ("self_collision", a->config_.self_collision, b->config_.self_collision);
+  differ("query_radius", a->config_.dat.query_radius, b->config_.dat.query_radius);
+  differ("self_contact_filter_rings", a->config_.filter_rings, b->config_.filter_rings);
+  differ("contact_radius", a->physics_.cloth_contact_radius, b->physics_.cloth_contact_radius);
+  differ("contact_stiffness", a->physics_.cloth_contact_stiffness, b->physics_.cloth_contact_stiffness);
+  differ("collider_radius", a->physics_.body_contact_radius, b->physics_.body_contact_radius);
+  differ("collider_stiffness", a->physics_.body_contact_stiffness, b->physics_.body_contact_stiffness);
+  differ("gravity_scale", a->gravity_scale_, b->gravity_scale_);
+  differ("external_acceleration", a->external_acceleration_, b->external_acceleration_);
+  differ("collision_mask", static_cast<int64_t>(a->collision_mask_), static_cast<int64_t>(b->collision_mask_));
+  // Not exposed as properties, but checked as well.
+  const nedo::SolverConfig &c = a->config_;
+  const nedo::SolverConfig &d = b->config_;
+  const nedo::PhysicsParams &p = a->physics_;
+  const nedo::PhysicsParams &q = b->physics_;
+  if (c.initialization != d.initialization || c.reuse_contacts != d.reuse_contacts || c.dat.gamma != d.dat.gamma ||
+      p.gravity != q.gravity || p.friction_eps != q.friction_eps || p.edge_epsilon != q.edge_epsilon) {
+    out.push_back("internal solver settings");
+  }
+  // Rest exclusions are a soft-body setting; a shared solver uses the soft bodies' (largest).
+  if (a->model_.is_volumetric() && b->model_.is_volumetric()) {
+    differ("rest_exclusion_radius", c.rest_exclusion_radius, d.rest_exclusion_radius);
+  }
+  if (a->model_.vertex_count() > 0 && b->model_.vertex_count() > 0 && !nedo::models_mergeable(a->model_, b->model_)) {
+    out.push_back("material (friction, Poisson's ratio, or a cloth's stretch / area stiffness ratio)");
+  }
+  return out;
+}
+
 bool BodyGroup::accepts(const NedoDeformable3D *body) const {
   if (members_.empty() || !body->can_share_solver() || !body->is_inside_tree()) {
     return false;
   }
   const NedoDeformable3D *lead = members_[0];
-  if (!lead->can_share_solver() || !lead->is_inside_tree() || lead->get_class() != body->get_class() ||
-      lead->get_world_3d() != body->get_world_3d() || lead->backend_ != body->backend_ ||
-      lead->simulating_ != body->simulating_ || lead->substeps_ != body->substeps_ ||
-      lead->weights_path_ != body->weights_path_ || lead->gravity_scale_ != body->gravity_scale_ ||
-      lead->external_acceleration_ != body->external_acceleration_ || lead->collision_mask_ != body->collision_mask_) {
+  if (!lead->can_share_solver() || !lead->is_inside_tree() || lead->get_world_3d() != body->get_world_3d()) {
     return false;
   }
-  const nedo::PhysicsParams &p = lead->physics_;
-  const nedo::PhysicsParams &q = body->physics_;
-  if (p.dt != q.dt || p.gravity != q.gravity || p.body_contact_radius != q.body_contact_radius ||
-      p.body_contact_stiffness != q.body_contact_stiffness || p.friction_eps != q.friction_eps ||
-      p.cloth_contact_radius != q.cloth_contact_radius || p.cloth_contact_stiffness != q.cloth_contact_stiffness ||
-      p.edge_epsilon != q.edge_epsilon || !same(p.external_acceleration, q.external_acceleration)) {
-    return false;
+  for (const NedoDeformable3D *member : members_) {
+    if (!settings_mismatch(member, body).is_empty()) {
+      return false;
+    }
   }
   const nedo::SolverConfig &c = lead->config_;
-  const nedo::SolverConfig &d = body->config_;
-  if (c.iterations != d.iterations || c.initialization != d.initialization || c.self_collision != d.self_collision ||
-      c.reuse_contacts != d.reuse_contacts || c.dat.query_radius != d.dat.query_radius || c.dat.gamma != d.dat.gamma ||
-      c.filter_rings != d.filter_rings || c.damping_rate != d.damping_rate ||
-      c.rest_exclusion_radius != d.rest_exclusion_radius) {
-    return false;
-  }
-  if (!nedo::tet_models_mergeable(lead->model_, body->model_)) {
-    return false;
-  }
   // Bodies that overlap now (within the query radius) would start intersecting.
   std::vector<nedo::Vec3> start = body->model_.rest;
   if (body->handover_ && body->handover_->positions.size() == start.size()) {
@@ -343,7 +381,15 @@ bool BodyGroup::merge_models(nedo::ClothModel &out, std::vector<size_t> &offsets
   for (const NedoDeformable3D *member : members_) {
     parts.push_back(&member->model_);
   }
-  return nedo::merge_tet_models(parts, out, &offsets).ok();
+  return nedo::merge_models(parts, out, &offsets).ok();
+}
+
+nedo::SolverConfig BodyGroup::group_config() const {
+  nedo::SolverConfig config = members_[0]->config_;
+  for (const NedoDeformable3D *member : members_) {
+    config.rest_exclusion_radius = std::max(config.rest_exclusion_radius, member->config_.rest_exclusion_radius);
+  }
+  return config;
 }
 
 nedo::PhysicsParams BodyGroup::lead_physics() const {
@@ -433,7 +479,7 @@ bool BodyGroup::ensure_built(String &error) {
   if (lead->backend_ == NedoDeformable3D::BACKEND_GPU) {
     String gpu_error = "this body type has no GPU path yet";
     if (lead->supports_gpu()) {
-      gpu_ = GpuSimulation::create(model, *lead->weights_, physics, lead->config_, gpu_error);
+      gpu_ = GpuSimulation::create(model, *lead->weights_, physics, group_config(), gpu_error);
     }
     if (!gpu_) {
       static bool warned = false; // once per run: every body falls back for the same reason
@@ -444,7 +490,7 @@ bool BodyGroup::ensure_built(String &error) {
     }
   }
   if (!gpu_) {
-    cpu_ = std::make_unique<nedo::ClothSolver>(model, *lead->weights_, physics, lead->config_);
+    cpu_ = std::make_unique<nedo::ClothSolver>(model, *lead->weights_, physics, group_config());
     cpu_->set_parallel(make_worker_pool_parallel(32));
     cpu_->reset(model.rest, std::vector<nedo::Vec3>(model.vertex_count()));
   }
@@ -492,14 +538,13 @@ void BodyGroup::apply_settings() {
   if (members_.empty() || !is_built()) {
     return;
   }
-  const NedoDeformable3D *lead = members_[0];
   const nedo::PhysicsParams physics = lead_physics();
   if (gpu_) {
     gpu_->solver().physics() = physics;
-    gpu_->solver().config() = lead->config_;
+    gpu_->solver().config() = group_config();
   } else {
     cpu_->physics() = physics;
-    cpu_->config() = lead->config_;
+    cpu_->config() = group_config();
   }
 }
 
@@ -614,6 +659,52 @@ void BodyGroup::run(int substeps) {
   for (NedoDeformable3D *member : members_) {
     member->last_stats_ = stats_.duplicate();
     member->update_render_mesh();
+  }
+  warn_about_separate_groups();
+}
+
+void BodyGroup::warn_about_separate_groups() {
+  member_boxes_.clear();
+  for (const NedoDeformable3D *member : members_) {
+    AABB box;
+    member_boxes_.push_back(member->current_world_bounds(box) ? box : AABB());
+  }
+  static std::set<std::pair<uint64_t, uint64_t>> warned;
+  for (const auto &weak : registry()) {
+    std::shared_ptr<BodyGroup> other = weak.lock();
+    if (!other || other.get() == this || other->member_boxes_.size() != other->members_.size()) {
+      continue;
+    }
+    for (size_t i = 0; i < members_.size(); ++i) {
+      const NedoDeformable3D *a = members_[i];
+      for (size_t j = 0; j < other->members_.size(); ++j) {
+        const NedoDeformable3D *b = other->members_[j];
+        // Bodies kept apart on purpose (share_solver off) or in different worlds never meet.
+        if (!a->can_share_solver() || !b->can_share_solver() || !a->is_inside_tree() || !b->is_inside_tree() ||
+            a->get_world_3d() != b->get_world_3d()) {
+          continue;
+        }
+        const float reach = std::max(a->config_.dat.query_radius, b->config_.dat.query_radius);
+        if (!member_boxes_[i].grow(reach).intersects(other->member_boxes_[j])) {
+          continue;
+        }
+        const uint64_t ia = a->get_instance_id();
+        const uint64_t ib = b->get_instance_id();
+        if (!warned.insert({std::min(ia, ib), std::max(ia, ib)}).second) {
+          continue;
+        }
+        const PackedStringArray reasons = settings_mismatch(a, b);
+        if (reasons.is_empty()) {
+          continue; // they overlapped when they started (they would have begun intersecting)
+        }
+        UtilityFunctions::push_warning(
+            vformat("NeDO: %s \"%s\" and %s \"%s\" are touching but do not collide: they are simulated by different "
+                    "solvers because these differ: %s. Give both the same values (copy_solver_settings() copies them) "
+                    "to make them "
+                    "collide, or set share_solver = false on one of them to silence this.",
+                    a->get_class(), a->get_name(), b->get_class(), b->get_name(), String(", ").join(reasons)));
+      }
+    }
   }
 }
 

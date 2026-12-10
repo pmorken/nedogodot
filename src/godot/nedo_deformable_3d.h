@@ -12,7 +12,7 @@
 // the renderer has no RenderingDevice (Compatibility, --headless) or the subclass has no GPU path.
 // Switching backend or weights at runtime carries the simulation state over.
 // The solver lives in a BodyGroup (body_group.h): the body's own, or one shared with other bodies
-// of the same settings (soft bodies, see NedoSoftBody3D.share_solver).
+// (cloth or soft) of the same settings (share_solver).
 // Pinned vertices follow the node's transform. Colliders are the CollisionShape3D children of
 // CollisionObject3D nodes whose collision layer intersects `collision_mask` (sphere, capsule,
 // box and world-boundary shapes).
@@ -96,9 +96,19 @@ public:
   void set_external_acceleration(const Vector3 &v);
   [[nodiscard]] Vector3 get_external_acceleration() const { return external_acceleration_; }
   void set_collision_mask(uint32_t mask);
+  // Share one solver with the other bodies (cloth or soft) of the same settings: on the GPU the
+  // group costs about as much as one body, and its bodies collide with each other. Off: this body
+  // is simulated on its own and passes through other bodies.
+  void set_share_solver(bool enabled);
+  [[nodiscard]] bool get_share_solver() const { return share_solver_; }
   [[nodiscard]] uint32_t get_collision_mask() const { return collision_mask_; }
 
   // --- methods ---
+  // Copies every solver setting that bodies must share to share a solver (and so to collide):
+  // backend, weights, iterations, time step, substeps, damping, self-collision, query radius,
+  // filter rings, contact and collider radius and stiffness, rest exclusion, gravity scale,
+  // external acceleration and collision mask. Materials stay as they are.
+  void copy_solver_settings(NedoDeformable3D *from);
   void reset_simulation();
   // Runs `count` solver substeps immediately (ignores `simulating`); returns false if not ready.
   bool simulate_steps(int count);
@@ -139,9 +149,8 @@ protected:
   // Node-local positions of the vertices pinned_vertices indexes.
   [[nodiscard]] virtual PackedVector3Array source_vertices() const { return {}; }
   [[nodiscard]] virtual bool supports_gpu() const { return true; }
-  // Whether this body may share a solver with other bodies of the same class and settings (see
-  // BodyGroup).
-  [[nodiscard]] virtual bool can_share_solver() const { return false; }
+  // Whether this body may share a solver with other bodies of the same settings (see BodyGroup).
+  [[nodiscard]] bool can_share_solver() const { return share_solver_; }
   // Editor: show the rest shape.
   virtual void update_editor_preview() {}
 
@@ -209,6 +218,7 @@ private:
   float gravity_scale_ = 1.0F;
   Vector3 external_acceleration_;
   uint32_t collision_mask_ = 1;
+  bool share_solver_ = true;
 
   // Runtime.
   bool dirty_ = true;

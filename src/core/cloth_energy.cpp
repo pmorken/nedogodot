@@ -75,9 +75,12 @@ void cloth_gradient(const ClothModel &model, const PhysicsParams &params, const 
   double bulk = 0.0;
   double slope = 0.0;
   stretching_coefficients(model.material, bulk, slope);
-  // Volumetric models have no cloth elasticity (upstream Energy.has_cloth_elasticity).
-  const size_t stretch_faces = model.is_volumetric() ? 0 : model.faces.size();
-  for (size_t f = 0; f < stretch_faces; ++f) {
+  // Tet boundary faces have zero area and no cloth elasticity (upstream
+  // Energy.has_cloth_elasticity); a model may hold cloth and tets together (merge_models).
+  for (size_t f = 0; f < model.faces.size(); ++f) {
+    if (model.face_area[f] == 0.0F) {
+      continue;
+    }
     const auto &face = model.faces[f];
     const auto i = static_cast<size_t>(face[0]);
     const auto j = static_cast<size_t>(face[1]);
@@ -152,8 +155,10 @@ EnergyTerms cloth_energy(const ClothModel &model, const PhysicsParams &params, c
   double bulk = 0.0;
   double slope = 0.0;
   stretching_coefficients(model.material, bulk, slope);
-  const size_t stretch_faces = model.is_volumetric() ? 0 : model.faces.size();
-  for (size_t f = 0; f < stretch_faces; ++f) {
+  for (size_t f = 0; f < model.faces.size(); ++f) {
+    if (model.face_area[f] == 0.0F) {
+      continue; // tet boundary faces
+    }
     const auto &face = model.faces[f];
     const auto i = static_cast<size_t>(face[0]);
     const Stretching<T> s =

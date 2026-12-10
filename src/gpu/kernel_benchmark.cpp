@@ -281,7 +281,7 @@ SoftBenchmarkResult benchmark_soft_bodies(const std::shared_ptr<Device> &device,
       parts.push_back(&m);
     }
     solver_models.emplace_back();
-    status = merge_tet_models(parts, solver_models.back());
+    status = merge_models(parts, solver_models.back());
   } else if (status.ok()) {
     solver_models = models;
   }

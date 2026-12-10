@@ -94,7 +94,9 @@ ClothBuffers ClothBuffers::upload(Device &device, const ClothModel &model) {
   out.vertex_count = static_cast<uint32_t>(model.vertex_count());
   out.face_count = static_cast<uint32_t>(model.faces.size());
   out.hinge_count = static_cast<uint32_t>(model.hinges.size());
-  out.stretch_count = model.is_volumetric() ? 0 : out.face_count;
+  // Faces of zero area (tet boundaries) are skipped by the kernel; a model without any skips it.
+  const bool any_area = std::any_of(model.face_area.begin(), model.face_area.end(), [](float a) { return a != 0.0F; });
+  out.stretch_count = any_area ? out.face_count : 0;
   out.face_slots = static_cast<uint32_t>(gather.face_slots);
   out.tet_count = static_cast<uint32_t>(model.tets.size());
   out.tet_slots = static_cast<uint32_t>(gather.tet_slots);

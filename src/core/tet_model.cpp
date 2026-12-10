@@ -204,28 +204,69 @@ void append_shifted(std::vector<std::array<int32_t, N>> &to, const std::vector<s
   }
 }
 
-} // namespace
-
-bool tet_models_mergeable(const ClothModel &a, const ClothModel &b) {
-  return a.is_volumetric() && b.is_volumetric() && a.tet_mu > 0.0F && b.tet_mu > 0.0F &&
-         close_ratio(static_cast<double>(a.tet_lambda) / a.tet_mu, static_cast<double>(b.tet_lambda) / b.tet_mu) &&
-         a.material.friction == b.material.friction && a.material.cloth_friction == b.material.cloth_friction;
+bool has_stretching(const ClothModel &m) {
+  return std::any_of(m.face_area.begin(), m.face_area.end(), [](float a) { return a != 0.0F; });
 }
 
-Status merge_tet_models(const std::vector<const ClothModel *> &parts, ClothModel &out,
-                        std::vector<size_t> *vertex_offsets, std::vector<size_t> *tet_offsets) {
-  if (parts.empty()) {
-    return Status::error("merge tet models: no parts");
+} // namespace
+
+bool models_mergeable(const ClothModel &a, const ClothModel &b) {
+  if (a.material.friction != b.material.friction || a.material.cloth_friction != b.material.cloth_friction) {
+    return false;
   }
-  for (const ClothModel *part : parts) {
-    if (part == nullptr || !tet_models_mergeable(*parts[0], *part)) {
-      return Status::error("merge tet models: every part must be volumetric with the same mu / lambda and friction");
+  if (a.is_volumetric() && b.is_volumetric()) {
+    const bool same_ratio =
+        a.tet_mu > 0.0F && b.tet_mu > 0.0F &&
+        close_ratio(static_cast<double>(a.tet_lambda) / a.tet_mu, static_cast<double>(b.tet_lambda) / b.tet_mu);
+    if (!same_ratio) {
+      return false;
     }
   }
+  if (has_stretching(a) && has_stretching(b)) {
+    const double ka = a.material.tri_ke;
+    const double kb = b.material.tri_ke;
+    if (ka == 0.0 || kb == 0.0) {
+      return a.material.tri_ke == b.material.tri_ke && a.material.tri_ka == b.material.tri_ka;
+    }
+    return close_ratio(a.material.tri_ka / ka, b.material.tri_ka / kb);
+  }
+  return true;
+}
+
+Status merge_models(const std::vector<const ClothModel *> &parts, ClothModel &out, std::vector<size_t> *vertex_offsets,
+                    std::vector<size_t> *tet_offsets) {
+  if (parts.empty()) {
+    return Status::error("merge models: no parts");
+  }
+  for (const ClothModel *part : parts) {
+    if (part == nullptr) {
+      return Status::error("merge models: missing part");
+    }
+    for (const ClothModel *other : parts) {
+      if (!models_mergeable(*part, *other)) {
+        return Status::error("merge models: the parts differ in friction, Poisson's ratio or stretch / area ratio");
+      }
+    }
+  }
+  // Reference materials: the first part with cloth stretching, the first with tets.
+  const ClothModel *cloth_ref = nullptr;
+  const ClothModel *tet_ref = nullptr;
+  bool any_tets = false;
+  for (const ClothModel *part : parts) {
+    if (cloth_ref == nullptr && has_stretching(*part)) {
+      cloth_ref = part;
+    }
+    if (tet_ref == nullptr && part->is_volumetric()) {
+      tet_ref = part;
+    }
+    any_tets = any_tets || part->is_volumetric();
+  }
   ClothModel merged;
-  merged.material = parts[0]->material;
-  merged.tet_mu = parts[0]->tet_mu;
-  merged.tet_lambda = parts[0]->tet_lambda;
+  merged.material = (cloth_ref != nullptr ? cloth_ref : parts[0])->material;
+  if (tet_ref != nullptr) {
+    merged.tet_mu = tet_ref->tet_mu;
+    merged.tet_lambda = tet_ref->tet_lambda;
+  }
   if (vertex_offsets != nullptr) {
     vertex_offsets->clear();
   }
@@ -248,22 +289,37 @@ Status merge_tet_models(const std::vector<const ClothModel *> &parts, ClothModel
     append_shifted(merged.edges, part.edges, shift);
     append_shifted(merged.hinges, part.hinges, shift);
     append(merged.dm_inverse, part.dm_inverse);
-    append(merged.face_area, part.face_area);
-    append(merged.vertex_mass, part.vertex_mass);
-    append(merged.bending_weight, part.bending_weight);
+    // Stretching is linear in (tri_ke, tri_ka) at a fixed ratio, and face_area only weights it: a
+    // cloth part's own stiffness goes into its face areas.
+    const float stretch_scale = cloth_ref != nullptr && cloth_ref->material.tri_ke != 0.0F
+                                    ? part.material.tri_ke / cloth_ref->material.tri_ke
+                                    : 1.0F;
+    for (const float area : part.face_area) {
+      merged.face_area.push_back(&part == cloth_ref ? area : area * stretch_scale);
+    }
+    append(merged.vertex_mass, part.vertex_mass);       // densities are per vertex already
+    append(merged.bending_weight, part.bending_weight); // bending stiffness is per hinge already
     append(merged.rest_edge_length, part.rest_edge_length);
     append(merged.pinned, part.pinned);
     append_shifted(merged.tets, part.tets, shift);
     append(merged.tet_dm_inverse, part.tet_dm_inverse);
     append(merged.tet_volume, part.tet_volume);
-    const float scale = part.tet_mu / merged.tet_mu;
+    const float tet_scale = tet_ref != nullptr ? part.tet_mu / tet_ref->tet_mu : 1.0F;
     for (const float w : part.tet_weight) {
-      merged.tet_weight.push_back(k == 0 ? w : w * scale);
+      merged.tet_weight.push_back(&part == tet_ref ? w : w * tet_scale);
     }
-    for (const int32_t t : part.face_tet) {
-      merged.face_tet.push_back(t + tet_shift);
+    if (any_tets) {
+      // Tet parts: their boundary faces' tets; cloth faces have none. The network graph uses each
+      // part's own graph (tet edges, or a cloth's mesh edges).
+      if (part.face_tet.size() == part.faces.size()) {
+        for (const int32_t t : part.face_tet) {
+          merged.face_tet.push_back(t + tet_shift);
+        }
+      } else {
+        merged.face_tet.insert(merged.face_tet.end(), part.faces.size(), -1);
+      }
+      append_shifted(merged.graph_edges, part.network_edges(), shift);
     }
-    append_shifted(merged.graph_edges, part.graph_edges, shift);
     merged.component.insert(merged.component.end(), part.vertex_count(), static_cast<int32_t>(k));
   }
   out = std::move(merged);
