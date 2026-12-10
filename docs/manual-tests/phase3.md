@@ -84,11 +84,11 @@ Soft bodies now run on the GPU by default (like cloth); B switches a rig between
 
 | # | Step | Expected | Pass? |
 |---|------|----------|-------|
-| 40 | Open **Soft Recover**. | Every HUD line says `[GPU, ...]` with a GPU time of roughly 7-8 ms per tick per body. The bodies drop and rest as on the CPU: smooth shading, the prism's sharp edges, inverted 0 and intersections 0. About 25-35 FPS (on the CPU it was 7-11). | |
-| 41 | Press F, then J (wait in between), then T, then T again. | Same as steps 34-36: flattened bodies spring back within a second, twisted ones untwist, T shows the tets and back. Inverted 0 and intersections 0 throughout. | |
-| 42 | Press B, wait, press B again. | B switches every body to the CPU (HUD `[CPU, ...]`, lower FPS) and back to the GPU; the bodies carry on where they were, without a jump or a flash of the wrong shape. | |
-| 43 | Open **Soft Jelly**, press Space, then S, then S again. | As steps 37-38, on the GPU: translucent puddings wobble on the plate, highlights slide over them, bases stay on the plate. | |
-| 44 | Open **Soft Drop**; press Tab through the shapes (ball, box, torus .msh, torus .node, bracket .json), then 4. | Each body drops and rests on the GPU; lighting is right (lit from the same side as the floor, no inside-out or black faces); the bracket lands without folding into itself. Intersections 0, inverted 0. | |
-| 45 | Open **Gpu Diagnostics**: Run GPU kernel checks, then Run solver checks. | Every row passes, including `cloth_gradient/tets`, `detect_contacts/tet surfaces` and the three `soft balls` solver rows (8 solver checks in all). | |
-| 46 | Run `python tools/check.py` (editor closed). | Every step ok. | |
+| 40 | Open **Soft Recover**. | Every HUD line says `[GPU, ...]` with a GPU time of roughly 7-8 ms per tick per body. The bodies drop and rest as on the CPU: smooth shading, the prism's sharp edges, inverted 0 and intersections 0. About 25-35 FPS (on the CPU it was 7-11). | ✅ |
+| 41 | Press F, then J (wait in between), then T, then T again. | Same as steps 34-36: flattened bodies spring back within a second, twisted ones untwist, T shows the tets and back. Inverted 0 and intersections 0 throughout. | ✅ |
+| 42 | Press B, wait, press B again. | B switches every body to the CPU (HUD `[CPU, ...]`, lower FPS) and back to the GPU; the bodies carry on where they were, without a jump or a flash of the wrong shape. | ✅ |
+| 43 | Open **Soft Jelly**, press Space, then S, then S again. | As steps 37-38, on the GPU: translucent puddings wobble on the plate, highlights slide over them, bases stay on the plate. | ✅ |
+| 44 | Open **Soft Drop**; press Tab through the shapes (ball, box, torus .msh, torus .node, bracket .json), then 4. | Each body drops and rests on the GPU; lighting is right (lit from the same side as the floor, no inside-out or black faces); the bracket lands without folding into itself. Intersections 0, inverted 0. | ✅ |
+| 45 | Open **Gpu Diagnostics**: Run GPU kernel checks, then Run solver checks. | Every row passes, including `cloth_gradient/tets`, `detect_contacts/tet surfaces` and the three `soft balls` solver rows (8 solver checks in all). | ✅ |
+| 46 | Run `python tools/check.py` (editor closed). | Every step ok. | ✅ |
 
