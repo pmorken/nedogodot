@@ -29,7 +29,25 @@ included each tick, and vertices far from a mesh skip the search. New rig **Rota
 |---|------|----------|-------|
 | 5 | Open **Rotating Sphere Layers** and watch for 6 s. | Five coloured layers (51 x 51 each, 13,005 vertices) drop onto a striped sphere and settle (2 s). The sphere turns once (2 s): the cloth on top turns most of the way with it, the hanging skirts swing and wrap; then everything holds. Nothing passes through the sphere or another layer; the HUD shows 0 intersections. About 80 ms per tick, 11-12 FPS (slow; expected, see the PLAN findings). | |
 | 6 | Press Down twice (15 x 15), then Space; then B, Space. | The same motion with coarser layers, much faster. On the CPU (B) it behaves alike. | |
-| 7 | In the editor: a new 3D scene with a MeshInstance3D holding a TorusMesh (Mesh menu > Create Trimesh Static Body), and a NedoCloth3D above it (Cloth Mesh: a PlaneMesh of size 1.5 x 1.5 with 30 x 30 subdivisions, position y = 0.6). Run the scene (F6). | The cloth falls onto the torus, drapes over the ring and sags into its hole without passing through. | |
-| 8 | Delete the static body; on the MeshInstance3D use Mesh > Create Single Convex Collision Sibling instead, and run again. | The cloth now lies on the torus's convex hull: flat across the hole, draped over the outside. | |
+| 7 | Build the torus scene (see "Torus test scene" below) and run it with F6. | The cloth falls onto the torus, drapes over the ring and sags into its hole without passing through. | |
+| 8 | In that scene delete **StaticBody3D** (the child the trimesh step made under **Torus**); select **Torus** and use **Mesh > Create Collision Shape...**, Collision Shape Placement: Sibling, Collision Shape Type: Single Convex, then Create. Save and run again (F6). | The cloth now lies on the torus's convex hull: flat across the hole, draped over the outside. | |
 | 9 | Open **Gpu Diagnostics** and press Run kernel checks. | Every row passes, including the new `body_planes / mesh colliders`. | |
 | 10 | Run `python tools/check.py` (editor closed). | Every step ok. | |
+
+### Torus test scene (steps 7 and 8)
+
+1. Scene > New Scene, then click **3D Scene** in the Scene dock (root `Node3D`).
+2. Right-click the root > Add Child Node > **MeshInstance3D**; rename it **Torus**. In the Inspector
+   set Mesh to **New TorusMesh** (default size: tube from radius 0.5 to 1.0, top at y = 0.25).
+3. With **Torus** selected, open the **Mesh** menu in the 3D viewport's toolbar and choose
+   **Create Collision Shape...**; set Collision Shape Placement to **Static Body Child** and Collision
+   Shape Type to **Trimesh**, then Create. This adds a StaticBody3D with a ConcavePolygonShape3D under
+   the torus. (Older Godot versions name this "Create Trimesh Static Body".)
+4. Add a child of the root: **NedoCloth3D**. Set Position to (0, 0.6, 0) and Cloth Mesh to
+   **New PlaneMesh**; click the PlaneMesh and set Size to (1.5, 1.5), Subdivide Width and Subdivide
+   Depth to 30.
+5. Add a **Camera3D** to the root: Position (0, 1.5, 2.5), Rotation (-30, 0, 0) degrees.
+6. Add a **DirectionalLight3D** to the root: Rotation (-50, 30, 0) degrees.
+7. Save the scene (Ctrl+S, e.g. `res://scratch/torus_test.tscn`) and press **F6** (Run Current
+   Scene). Delete the file afterwards (or keep it out of git).
+
