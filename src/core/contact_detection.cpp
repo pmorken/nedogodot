@@ -97,7 +97,9 @@ bool edges_share_vertex(const std::array<int32_t, 2> &a, const std::array<int32_
 bool vt_hit(const DetectionInput &in, int32_t v, int32_t f) {
   const auto &x = *in.positions;
   const auto &face = (*in.faces)[static_cast<size_t>(f)];
-  if (face_has(face, v)) {
+  const bool simulated_vertex = static_cast<size_t>(v) < in.simulated_vertices;
+  const bool simulated_face = static_cast<size_t>(f) < in.simulated_faces;
+  if ((!simulated_vertex && !simulated_face) || face_has(face, v)) {
     return false;
   }
   const Vec3 &p = x[static_cast<size_t>(v)];
@@ -106,14 +108,16 @@ bool vt_hit(const DetectionInput &in, int32_t v, int32_t f) {
   if (!(length(p - cp.point) < in.radius)) {
     return false;
   }
-  return in.filter == nullptr || !in.filter->excludes_vt(v, f);
+  return in.filter == nullptr || !simulated_vertex || !simulated_face || !in.filter->excludes_vt(v, f);
 }
 
 bool ee_hit(const DetectionInput &in, int32_t e1, int32_t e2) {
   const auto &x = *in.positions;
   const auto &a = (*in.edges)[static_cast<size_t>(e1)];
   const auto &b = (*in.edges)[static_cast<size_t>(e2)];
-  if (edges_share_vertex(a, b)) {
+  const bool simulated1 = static_cast<size_t>(e1) < in.simulated_edges;
+  const bool simulated2 = static_cast<size_t>(e2) < in.simulated_edges;
+  if ((!simulated1 && !simulated2) || edges_share_vertex(a, b)) {
     return false;
   }
   const EdgeEdgeClosest<float> c =
@@ -122,7 +126,7 @@ bool ee_hit(const DetectionInput &in, int32_t e1, int32_t e2) {
   if (!(c.dist < in.radius)) {
     return false;
   }
-  return in.filter == nullptr || !in.filter->excludes_ee(e1, e2);
+  return in.filter == nullptr || !simulated1 || !simulated2 || !in.filter->excludes_ee(e1, e2);
 }
 
 void flatten(const std::vector<std::vector<int32_t>> &rows, std::vector<int32_t> &sources,
@@ -319,28 +323,48 @@ void detect_contacts(const DetectionInput &input, ContactPairs &out, const Paral
   const auto &edges = *input.edges;
   const float pad_sq = (input.radius + 1e-6F) * (input.radius + 1e-6F);
 
-  // Vertex-triangle.
+  static const std::vector<int32_t> kNone;
+  const std::vector<int32_t> &large_faces = input.large_faces != nullptr ? *input.large_faces : kNone;
+  const std::vector<int32_t> &large_edges = input.large_edges != nullptr ? *input.large_edges : kNone;
+
+  // Vertex-triangle. Large faces stay out of the grid (their size would set its cell).
   std::vector<Aabb> face_boxes(faces.size());
+  std::vector<uint8_t> face_large(faces.size(), 0);
+  for (const int32_t f : large_faces) {
+    face_large[static_cast<size_t>(f)] = 1;
+  }
+  std::vector<Aabb> grid_face_boxes;
+  std::vector<int32_t> grid_faces;
   float face_extent = 0.0F;
   for (size_t f = 0; f < faces.size(); ++f) {
     face_boxes[f] = face_box(x, faces[f]);
-    face_extent = std::max(face_extent, face_boxes[f].extent());
+    if (face_large[f] == 0) {
+      face_extent = std::max(face_extent, face_boxes[f].extent());
+      grid_face_boxes.push_back(face_boxes[f]);
+      grid_faces.push_back(static_cast<int32_t>(f));
+    }
   }
   std::vector<std::vector<int32_t>> vt_rows(x.size());
   const size_t queries = input.query_vertices != nullptr ? input.query_vertices->size() : x.size();
   if (!faces.empty()) {
-    const CenterGrid grid(face_boxes, (input.radius + 0.5F * face_extent) * 1.001F + 1e-6F);
+    const CenterGrid grid(grid_face_boxes, (input.radius + 0.5F * face_extent) * 1.001F + 1e-6F);
     parallel.for_range(queries, [&](size_t begin, size_t end) {
       for (size_t q = begin; q < end; ++q) {
         const size_t v = input.query_vertices != nullptr ? static_cast<size_t>((*input.query_vertices)[q]) : q;
         const Aabb point{x[v], x[v]};
         auto &row = vt_rows[v];
-        grid.for_each_near(x[v], [&](int32_t f) {
+        const auto test = [&](int32_t f) {
           if (aabb_gap_sq(point, face_boxes[static_cast<size_t>(f)]) < pad_sq &&
               vt_hit(input, static_cast<int32_t>(v), f)) {
             row.push_back(f);
           }
-        });
+        };
+        grid.for_each_near(x[v], [&](int32_t slot) { test(grid_faces[static_cast<size_t>(slot)]); });
+        if (v < input.simulated_vertices) {
+          for (const int32_t f : large_faces) {
+            test(f);
+          }
+        }
         std::sort(row.begin(), row.end());
       }
     });
@@ -348,24 +372,39 @@ void detect_contacts(const DetectionInput &input, ContactPairs &out, const Paral
 
   // Edge-edge (undirected, e1 < e2).
   std::vector<Aabb> edge_boxes(edges.size());
+  std::vector<uint8_t> edge_large(edges.size(), 0);
+  for (const int32_t e : large_edges) {
+    edge_large[static_cast<size_t>(e)] = 1;
+  }
+  std::vector<Aabb> grid_edge_boxes;
+  std::vector<int32_t> grid_edges;
   float edge_extent = 0.0F;
   for (size_t e = 0; e < edges.size(); ++e) {
     edge_boxes[e] = edge_box(x, edges[e]);
-    edge_extent = std::max(edge_extent, edge_boxes[e].extent());
+    if (edge_large[e] == 0) {
+      edge_extent = std::max(edge_extent, edge_boxes[e].extent());
+      grid_edge_boxes.push_back(edge_boxes[e]);
+      grid_edges.push_back(static_cast<int32_t>(e));
+    }
   }
   std::vector<std::vector<int32_t>> ee_rows(edges.size());
+  const size_t owner_edges = std::min(edges.size(), input.simulated_edges); // collider edges own no pairs
   if (!edges.empty()) {
-    const CenterGrid grid(edge_boxes, (input.radius + edge_extent) * 1.001F + 1e-6F);
-    parallel.for_range(edges.size(), [&](size_t begin, size_t end) {
+    const CenterGrid grid(grid_edge_boxes, (input.radius + edge_extent) * 1.001F + 1e-6F);
+    parallel.for_range(owner_edges, [&](size_t begin, size_t end) {
       for (size_t e = begin; e < end; ++e) {
         auto &row = ee_rows[e];
-        grid.for_each_near(edge_boxes[e].center(), [&](int32_t other) {
+        const auto test = [&](int32_t other) {
           if (static_cast<size_t>(other) > e &&
               aabb_gap_sq(edge_boxes[e], edge_boxes[static_cast<size_t>(other)]) < pad_sq &&
               ee_hit(input, static_cast<int32_t>(e), other)) {
             row.push_back(other);
           }
-        });
+        };
+        grid.for_each_near(edge_boxes[e].center(), [&](int32_t slot) { test(grid_edges[static_cast<size_t>(slot)]); });
+        for (const int32_t other : large_edges) {
+          test(other);
+        }
         std::sort(row.begin(), row.end());
       }
     });

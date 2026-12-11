@@ -43,6 +43,9 @@ struct Collider {
   float margin = 0.0F;     // world-space offset of the surface along its normal (inflates the shape)
   RigidTransform previous; // pose at the start of the step
   RigidTransform current;  // pose at the end of the step
+  // Index into StepControl::dat_bodies of this collider's triangles in DAT, or -1. The solver then
+  // builds its contact planes against the DAT copy's pose (held back where cloth blocks it).
+  int dat_body = -1;
 };
 
 struct SurfaceHit {

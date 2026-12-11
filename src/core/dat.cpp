@@ -231,8 +231,9 @@ bool all_static(const std::vector<Vec3> &d, int32_t a, int32_t b, int32_t c, int
 
 } // namespace
 
-DatResult Dat::project(const ClothModel &model, const ContactSnapshot &snapshot, const std::vector<Vec3> &proposed,
-                       const std::vector<Vec3> &current, std::vector<Vec3> &out) {
+DatResult Dat::project(const std::vector<std::array<int32_t, 3>> &faces,
+                       const std::vector<std::array<int32_t, 2>> &edges, const ContactSnapshot &snapshot,
+                       const std::vector<Vec3> &proposed, const std::vector<Vec3> &current, std::vector<Vec3> &out) {
   const size_t n = current.size();
   displacement_.resize(n);
   vertex_bounds_.resize(n);
@@ -253,9 +254,9 @@ DatResult Dat::project(const ClothModel &model, const ContactSnapshot &snapshot,
   };
 
   if (pairs.vt_count() > 0) {
-    face_bounds_.resize(model.faces.size());
-    for (size_t f = 0; f < model.faces.size(); ++f) {
-      const auto &face = model.faces[f];
+    face_bounds_.resize(faces.size());
+    for (size_t f = 0; f < faces.size(); ++f) {
+      const auto &face = faces[f];
       const Vec3 &a = current[static_cast<size_t>(face[0])];
       const Vec3 &b = current[static_cast<size_t>(face[1])];
       const Vec3 &c = current[static_cast<size_t>(face[2])];
@@ -270,7 +271,7 @@ DatResult Dat::project(const ClothModel &model, const ContactSnapshot &snapshot,
       if (separated(vertex_bounds_[static_cast<size_t>(v)], face_bounds_[f])) {
         continue;
       }
-      const auto &face = model.faces[f];
+      const auto &face = faces[f];
       if (all_static(displacement_, v, face[0], face[1], face[2])) {
         continue;
       }
@@ -288,9 +289,9 @@ DatResult Dat::project(const ClothModel &model, const ContactSnapshot &snapshot,
   }
 
   if (pairs.ee_count() > 0) {
-    edge_bounds_.resize(model.edges.size());
-    for (size_t e = 0; e < model.edges.size(); ++e) {
-      const auto &edge = model.edges[e];
+    edge_bounds_.resize(edges.size());
+    for (size_t e = 0; e < edges.size(); ++e) {
+      const auto &edge = edges[e];
       const Vec3 &a = current[static_cast<size_t>(edge[0])];
       const Vec3 &b = current[static_cast<size_t>(edge[1])];
       const float motion = std::sqrt(std::max(length_sq(displacement_[static_cast<size_t>(edge[0])]),
@@ -303,8 +304,8 @@ DatResult Dat::project(const ClothModel &model, const ContactSnapshot &snapshot,
       if (separated(edge_bounds_[ea], edge_bounds_[eb])) {
         continue;
       }
-      const auto &first = model.edges[ea];
-      const auto &second = model.edges[eb];
+      const auto &first = edges[ea];
+      const auto &second = edges[eb];
       if (all_static(displacement_, first[0], first[1], second[0], second[1])) {
         continue;
       }
@@ -327,6 +328,7 @@ DatResult Dat::project(const ClothModel &model, const ContactSnapshot &snapshot,
   const float radius = params_.budget_radius();
   const float refresh_radius = radius * (1.0F - 1e-6F);
   out.resize(n);
+  steps_.resize(n);
   for (size_t i = 0; i < n; ++i) {
     const Vec3 &point = current[i];
     const Vec3 direction = displacement_[i] * fractions_[i];
@@ -343,6 +345,7 @@ DatResult Dat::project(const ClothModel &model, const ContactSnapshot &snapshot,
       budget = std::clamp(root, 0.0F, 1.0F);
     }
     out[i] = point + direction * budget;
+    steps_[i] = fractions_[i] * budget;
     if (budget < 1.0F || length(out[i] - snapshot.reference[i]) >= refresh_radius) {
       result.needs_refresh = true;
     }

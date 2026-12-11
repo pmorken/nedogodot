@@ -956,6 +956,108 @@ def module_body():
     return upstream.module("collision.body")
 
 
+def make_body_dat_fixture(out_dir: Path) -> None:
+    """Steps of a sheet falling onto a static box whose triangles take part in DAT (upstream BodyDAT
+    with JointBody; the body never moves, so its DAT copy and contact planes are exact)."""
+    import reference_step
+    import trimesh
+
+    wp.init()
+    body_module = module_body()
+    topology = upstream.module("collision.topology")
+    network_module = upstream.module("nn.network")
+    raw = torch.load(CHECKPOINT, map_location="cpu", weights_only=True)
+    cfg = raw["config"]["network"]
+    net = network_module.LearnedOptimizer(cfg["width"], cfg["depth"], cfg["initial_scale"])
+    net.load_state_dict(raw["network"])
+    net.eval()
+
+    rest, faces = grid_mesh(9, 7, curve=0.0)
+    model, _ = build_cloth_model(rest, faces)
+    x = model.rest.numpy().copy()
+    x[:, 1] = 0.006
+    velocity = np.zeros_like(x)
+    velocity[:, 1] = -0.5
+
+    box = trimesh.creation.box(extents=[0.3, 0.02, 0.3]).subdivide()
+    box.apply_translation([0.02, -0.01, 0.01])
+    body_vertices = np.asarray(box.vertices, np.float32)
+    body_faces = np.asarray(box.faces, np.int32)
+    body_edges, _, _ = topology.mesh_topology(torch.as_tensor(body_faces, dtype=torch.long))
+    body_edges = body_edges.numpy().astype(np.int32)
+
+    n = len(x)
+    ext_faces = np.concatenate([model.faces.numpy(), body_faces + n])
+    ext_edges = np.concatenate([model.edges.numpy(), body_edges + n])
+    vt, ee = all_candidate_pairs(ext_faces, ext_edges, n + len(body_vertices))
+    nf, ne = len(model.faces), len(model.edges)
+    vt = vt[(vt[:, 0] < n) | (vt[:, 1] < nf)]  # no body-body pairs
+    ee = ee[ee[:, 0] < ne]
+    pairs = reference_step.Pairs(vt, ee)
+
+    query = body_module.BodyContactQuery(torch.as_tensor(body_faces, dtype=torch.long))
+    refit = query.refit
+    query.refit = lambda points, merged=True, update_bounds=True: refit(points, merged=merged, update_bounds=False)
+    body_tensor = torch.as_tensor(body_vertices)
+
+    def body_query(candidate):
+        contact = query.query(torch.as_tensor(candidate), body_tensor, body_tensor)
+        return (
+            contact.collision_points.numpy(),
+            contact.collision_displacement.numpy(),
+            contact.collision_normals.numpy(),
+        )
+
+    config = reference_step.StepConfig(iterations=5, initialization="adaptive", reuse_contacts=True)
+
+    def make_solver():
+        return reference_step.ReferenceSolver(
+            model,
+            net,
+            lambda _p: pairs,
+            config,
+            dat_body=(body_vertices, body_faces, body_edges),
+            body_query=body_query,
+        )
+
+    steps = 8
+    solver = make_solver()
+    x_ext = solver.extend(x)
+    pre_x = x_ext  # the first pre-step snapshot reference (no snapshot yet)
+    _, trajectory, pre = run_reference_steps(solver, x, velocity, steps, None, cfg["initial_scale"])
+    pre["snapshot"][0] = pre_x
+    forced, free, _ = step_sensitivity(
+        make_solver,
+        x,
+        velocity,
+        pre,
+        trajectory,
+        solver.history.log_scale[0, 0].numpy(),
+        None,
+        np.random.default_rng(3),
+    )
+    nta.save(
+        out_dir / "step_body_dat.nta",
+        {
+            "rest": model.rest,
+            "faces": model.faces,
+            "x": x,
+            "velocity": velocity,
+            "body.vertices": body_vertices,
+            "body.faces": body_faces,
+            "body.edges": body_edges,
+            "vt": vt,
+            "ee": ee,
+            "config": [config.iterations, INIT_CODES[config.initialization], int(config.reuse_contacts)],
+            "dat": [config.query_radius, config.gamma],
+            "expected.positions": np.stack(trajectory),
+            "sensitivity.forced": forced,
+            "sensitivity.free": free,
+            **{f"pre.{key}": np.stack([np.asarray(v, np.float32) for v in values]) for key, values in pre.items()},
+        },
+    )
+
+
 def main() -> None:
     out_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else REPO_ROOT / "tests" / "fixtures"
     torch.manual_seed(0)
@@ -967,6 +1069,7 @@ def main() -> None:
     make_tet_fixtures(out_dir)
     make_tet_step_fixtures(out_dir)
     make_mesh_contact_fixture(out_dir)
+    make_body_dat_fixture(out_dir)
     for path in sorted(out_dir.glob("*.nta")):
         print(f"{path.relative_to(REPO_ROOT)}  {path.stat().st_size} bytes")
 

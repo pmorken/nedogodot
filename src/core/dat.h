@@ -48,10 +48,20 @@ public:
 
   // Writes the projected positions to `out` (may not alias `current`).
   DatResult project(const ClothModel &model, const ContactSnapshot &snapshot, const std::vector<Vec3> &proposed,
+                    const std::vector<Vec3> &current, std::vector<Vec3> &out) {
+    return project(model.faces, model.edges, snapshot, proposed, current, out);
+  }
+  // The same on a mesh given by its faces and edges (a contact mesh with collider triangles).
+  DatResult project(const std::vector<std::array<int32_t, 3>> &faces, const std::vector<std::array<int32_t, 2>> &edges,
+                    const ContactSnapshot &snapshot, const std::vector<Vec3> &proposed,
                     const std::vector<Vec3> &current, std::vector<Vec3> &out);
 
-  // Per-vertex step fractions from the last projection (1 = untruncated). Exposed for tests.
+  // Per-vertex step fractions from the last projection's division planes (1 = untruncated).
   [[nodiscard]] const std::vector<float> &fractions() const { return fractions_; }
+  // The fraction of each vertex's step finally taken (division planes, then the motion budget).
+  [[nodiscard]] const std::vector<float> &steps() const { return steps_; }
+  // The displacement each vertex proposed in the last projection.
+  [[nodiscard]] const std::vector<Vec3> &displacement() const { return displacement_; }
 
 private:
   DatParams params_;
@@ -60,6 +70,7 @@ private:
   std::vector<std::array<Vec3, 2>> face_bounds_;
   std::vector<std::array<Vec3, 2>> edge_bounds_;
   std::vector<float> fractions_;
+  std::vector<float> steps_;
 };
 
 // Separator building blocks, exposed for unit tests.

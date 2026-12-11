@@ -95,6 +95,16 @@ ClothSolver::ClothSolver(const ClothModel &model, const NetworkWeights &weights,
     in.query_vertices = contact_vertices();
     in.radius = config_.dat.query_radius;
     in.edge_epsilon = physics_.edge_epsilon;
+    if (!bodies_.empty()) {
+      in.faces = &contact_mesh_.faces;
+      in.edges = &contact_mesh_.edges;
+      in.query_vertices = &contact_mesh_.query_vertices;
+      in.simulated_vertices = contact_mesh_.simulated_vertices;
+      in.simulated_faces = contact_mesh_.simulated_faces;
+      in.simulated_edges = contact_mesh_.simulated_edges;
+      in.large_faces = &contact_mesh_.large_faces;
+      in.large_edges = &contact_mesh_.large_edges;
+    }
     detect_contacts(in, out, parallel_);
   };
   reset(model_.rest, std::vector<Vec3>(model_.vertex_count()));
@@ -107,6 +117,9 @@ void ClothSolver::reset(const std::vector<Vec3> &positions, const std::vector<Ve
   has_previous_velocity_ = false;
   has_history_ = false;
   has_snapshot_ = false;
+  bodies_.clear();
+  body_current_.clear();
+  pending_reference_.clear();
 }
 
 SolverState ClothSolver::state() const {
@@ -133,25 +146,160 @@ void ClothSolver::set_state(const SolverState &state) {
   has_history_ = !state.history.last_gradient.empty();
   history_ = state.history;
   has_snapshot_ = false;
-  if (!state.snapshot_reference.empty()) {
+  bodies_.clear();
+  body_current_.clear();
+  pending_reference_.clear();
+  if (state.snapshot_reference.size() > positions_.size()) {
+    pending_reference_ = state.snapshot_reference;
+  } else if (!state.snapshot_reference.empty()) {
     take_snapshot(state.snapshot_reference);
   }
 }
 
 void ClothSolver::take_snapshot(const std::vector<Vec3> &positions) {
-  snapshot_.reference = positions;
-  detector_(positions, snapshot_.pairs);
+  if (bodies_.empty()) {
+    take_extended_snapshot(positions);
+    return;
+  }
+  ext_current_ = positions;
+  ext_current_.insert(ext_current_.end(), body_current_.begin(), body_current_.end());
+  take_extended_snapshot(ext_current_);
+}
+
+void ClothSolver::take_extended_snapshot(const std::vector<Vec3> &extended) {
+  snapshot_.reference = extended;
+  detector_(extended, snapshot_.pairs);
+  if (!bodies_.empty()) {
+    // The energy takes only pairs of simulated primitives (upstream BodyDAT.cloth_snapshot); the
+    // colliders act through their contact planes.
+    const ContactPairs &all = snapshot_.pairs;
+    energy_pairs_.clear();
+    for (size_t p = 0; p < all.vt_count(); ++p) {
+      if (static_cast<size_t>(all.vt_vertex[p]) < contact_mesh_.simulated_vertices &&
+          static_cast<size_t>(all.vt_face[p]) < contact_mesh_.simulated_faces) {
+        energy_pairs_.vt_vertex.push_back(all.vt_vertex[p]);
+        energy_pairs_.vt_face.push_back(all.vt_face[p]);
+      }
+    }
+    for (size_t p = 0; p < all.ee_count(); ++p) {
+      if (static_cast<size_t>(all.ee_b[p]) < contact_mesh_.simulated_edges) {
+        energy_pairs_.ee_a.push_back(all.ee_a[p]);
+        energy_pairs_.ee_b.push_back(all.ee_b[p]);
+      }
+    }
+  }
   has_snapshot_ = true;
   ++stats_.detections;
 }
 
+DatResult ClothSolver::project(const std::vector<Vec3> &proposed, const std::vector<Vec3> &current,
+                               std::vector<Vec3> &out) {
+  bodies_moved_ = false;
+  if (bodies_.empty()) {
+    return dat_.project(model_, snapshot_, proposed, current, out);
+  }
+  const size_t n = current.size();
+  ext_current_ = current;
+  ext_current_.insert(ext_current_.end(), body_current_.begin(), body_current_.end());
+  ext_proposed_ = proposed;
+  ext_proposed_.insert(ext_proposed_.end(), body_target_.begin(), body_target_.end());
+  const DatResult result =
+      dat_.project(contact_mesh_.faces, contact_mesh_.edges, snapshot_, ext_proposed_, ext_current_, ext_out_);
+  // Each copy moves as a whole: every vertex takes the smallest fraction of any of its vertices.
+  const std::vector<float> &steps = dat_.steps();
+  const std::vector<Vec3> &displacement = dat_.displacement();
+  for (DatBodyState &body : bodies_) {
+    const size_t first = n + body.first_vertex;
+    const size_t count = body.mesh->vertices.size();
+    float t = 1.0F;
+    bool moving = false;
+    for (size_t i = first; i < first + count; ++i) {
+      t = std::min(t, steps[i]);
+      moving = moving || length_sq(displacement[i]) > 0.0F;
+    }
+    for (size_t i = first; i < first + count; ++i) {
+      ext_out_[i] = ext_current_[i] + displacement[i] * t;
+    }
+    if (moving && t > 0.0F) {
+      body.reached = t >= 1.0F ? 1.0F : body.reached + t * (1.0F - body.reached);
+      bodies_moved_ = true;
+    }
+    if (!moving) {
+      body.reached = 1.0F;
+    }
+  }
+  out.assign(ext_out_.begin(), ext_out_.begin() + static_cast<std::ptrdiff_t>(n));
+  body_current_.assign(ext_out_.begin() + static_cast<std::ptrdiff_t>(n), ext_out_.end());
+  return result;
+}
+
 void ClothSolver::truncate(const std::vector<Vec3> &proposed, const std::vector<Vec3> &current,
                            std::vector<Vec3> &out) {
-  const DatResult result = dat_.project(model_, snapshot_, proposed, current, out);
+  const DatResult result = project(proposed, current, out);
   stats_.truncated_vertices += result.truncated_vertices;
   if (result.needs_refresh) {
     take_snapshot(out);
   }
+}
+
+void ClothSolver::sync_bodies(const std::vector<DatBody> *bodies) {
+  const size_t count = bodies != nullptr ? bodies->size() : 0;
+  bool same = count == bodies_.size();
+  for (size_t b = 0; same && b < count; ++b) {
+    same = (*bodies)[b].key == bodies_[b].key && (*bodies)[b].mesh == bodies_[b].mesh;
+  }
+  std::vector<DatBodyState> next(count);
+  std::vector<Vec3> vertices;
+  size_t first = 0;
+  for (size_t b = 0; b < count; ++b) {
+    const DatBody &in = (*bodies)[b];
+    DatBodyState &state = next[b];
+    state.key = in.key;
+    state.mesh = in.mesh;
+    state.target = in.target;
+    state.reached = 0.0F;
+    state.first_vertex = first;
+    const auto old = std::find_if(bodies_.begin(), bodies_.end(),
+                                  [&](const DatBodyState &o) { return o.key == in.key && o.mesh == in.mesh; });
+    if (old != bodies_.end()) {
+      // The copy starts where it ended (behind the collider if it was held back).
+      state.start = old->pose();
+      const auto from = body_current_.begin() + static_cast<std::ptrdiff_t>(old->first_vertex);
+      vertices.insert(vertices.end(), from, from + static_cast<std::ptrdiff_t>(old->mesh->vertices.size()));
+    } else {
+      state.start = in.start;
+      for (const Vec3 &p : in.mesh->vertices) {
+        vertices.push_back(in.start.apply(p));
+      }
+    }
+    first += in.mesh->vertices.size();
+  }
+  bodies_ = std::move(next);
+  body_current_ = std::move(vertices);
+  body_target_.clear();
+  for (const DatBodyState &body : bodies_) {
+    for (const Vec3 &p : body.mesh->vertices) {
+      body_target_.push_back(body.target.apply(p));
+    }
+  }
+  if (!same) {
+    contact_mesh_ = bodies_.empty()
+                        ? ContactMesh{}
+                        : ContactMesh::build(model_.rest, model_.faces, model_.edges, contact_vertices(), bodies_);
+    has_snapshot_ = false;
+  }
+}
+
+void ClothSolver::build_planes(const StepControl &control, const std::vector<Vec3> &at) {
+  posed_colliders_ = *control.colliders;
+  for (Collider &c : posed_colliders_) {
+    if (c.dat_body >= 0 && static_cast<size_t>(c.dat_body) < bodies_.size()) {
+      const DatBodyState &body = bodies_[static_cast<size_t>(c.dat_body)];
+      c.previous = rigid_part(body.start);
+      c.current = rigid_part(body.pose());
+    }
+  }
+  build_body_planes(posed_colliders_, at, collider_planes_);
 }
 
 void ClothSolver::apply_pins(std::vector<Vec3> &x, const StepControl &control) const {
@@ -170,9 +318,20 @@ StepStats ClothSolver::step(const StepControl &control) {
   const float dt = physics_.dt;
 
   // --- prepare ---------------------------------------------------------------------------------
+  const bool with_bodies = config_.self_collision && control.dat_bodies != nullptr && !control.dat_bodies->empty();
+  sync_bodies(with_bodies ? control.dat_bodies : nullptr);
+  if (!pending_reference_.empty()) {
+    if (pending_reference_.size() == n + body_current_.size()) {
+      take_extended_snapshot(pending_reference_);
+    }
+    pending_reference_.clear();
+  }
+  const bool has_colliders = control.colliders != nullptr && !control.colliders->empty();
   const BodyPlanes *body = control.body;
-  if (control.colliders != nullptr && !control.colliders->empty()) {
-    build_body_planes(*control.colliders, positions_, collider_planes_);
+  if (has_colliders) {
+    if (!with_bodies) {
+      build_body_planes(*control.colliders, positions_, collider_planes_);
+    }
     body = &collider_planes_;
   }
   if (!has_previous_velocity_) {
@@ -199,7 +358,7 @@ StepStats ClothSolver::step(const StepControl &control) {
       candidate = positions_;
       std::vector<Vec3> projected;
       for (int attempt = 0; attempt < kMaxInitialProjections; ++attempt) {
-        const DatResult result = dat_.project(model_, snapshot_, target, candidate, projected);
+        const DatResult result = project(target, candidate, projected);
         stats_.truncated_vertices += result.truncated_vertices;
         candidate.swap(projected);
         if (!result.needs_refresh) {
@@ -213,13 +372,16 @@ StepStats ClothSolver::step(const StepControl &control) {
   } else {
     candidate = separate_target ? target : inertial;
   }
+  if (has_colliders && with_bodies) {
+    build_planes(control, candidate);
+  }
   if (!has_history_) {
     history_ = History::zeros(n, weights_.initial_scale);
     has_history_ = true;
   }
 
   // --- iterate ---------------------------------------------------------------------------------
-  const ContactPairs *pairs = config_.self_collision ? &snapshot_.pairs : nullptr;
+  const ContactPairs *pairs = config_.self_collision ? &energy_pairs() : nullptr;
   std::vector<Vec3> gradient;
   std::vector<Vec3> update;
   std::vector<Vec3> proposal(n);
@@ -247,7 +409,10 @@ StepStats ClothSolver::step(const StepControl &control) {
     }
     history_ = next;
     candidate.swap(projected);
-    pairs = config_.self_collision ? &snapshot_.pairs : nullptr; // snapshot may have been refreshed
+    pairs = config_.self_collision ? &energy_pairs() : nullptr; // snapshot may have been refreshed
+    if (has_colliders && bodies_moved_) {
+      build_planes(control, candidate);
+    }
   }
 
   // --- finish ----------------------------------------------------------------------------------
@@ -260,6 +425,9 @@ StepStats ClothSolver::step(const StepControl &control) {
     has_snapshot_ = false;
   }
   stats_.iterations = config_.iterations;
+  for (const DatBodyState &b : bodies_) {
+    stats_.held_bodies += b.reached < 1.0F ? 1 : 0;
+  }
   stats_.vt_pairs = snapshot_.pairs.vt_count();
   stats_.ee_pairs = snapshot_.pairs.ee_count();
   return stats_;

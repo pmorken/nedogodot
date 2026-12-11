@@ -17,6 +17,7 @@
 #include "colliders.h"
 #include "contact_detection.h"
 #include "dat.h"
+#include "dat_bodies.h"
 #include "network.h"
 #include "parallel.h"
 #include "predict.h"
@@ -63,6 +64,11 @@ struct StepControl {
   const std::vector<Collider> *colliders = nullptr;
   // Attachment springs (compliant pins, grabbing), targets at the end of the step (may be null).
   const Attachments *attachments = nullptr;
+  // Colliders whose triangles take part in DAT (dat_bodies.h; needs self_collision). Their copies
+  // carry over between steps by key. With any, every collider's contact planes are built after the
+  // start-of-step projection, from the candidate (upstream JointBody), and again after any
+  // iteration in which a copy moved.
+  const std::vector<DatBody> *dat_bodies = nullptr;
 };
 
 // Complete dynamic state, for save/restore and step-by-step comparison against references.
@@ -72,6 +78,9 @@ struct SolverState {
   std::vector<Vec3> previous_velocity;  // empty: none yet (first step uses velocity)
   History history;                      // empty last_gradient: none yet (first step starts fresh)
   std::vector<Vec3> snapshot_reference; // empty: no snapshot yet; pairs are re-detected on restore
+  // With DAT colliders the reference also holds their copies' vertices; restored only when the next
+  // step has the same colliders (else the pairs are detected afresh). The copies themselves start
+  // over at their colliders' DatBody::start.
 };
 
 struct StepStats {
@@ -80,6 +89,7 @@ struct StepStats {
   size_t vt_pairs = 0;
   size_t ee_pairs = 0;
   size_t truncated_vertices = 0; // summed over iterations
+  size_t held_bodies = 0;        // DAT colliders whose copy ended the step short of the collider
 };
 
 class ClothSolver {
@@ -108,11 +118,19 @@ public:
   [[nodiscard]] const History &history() const { return history_; }
   [[nodiscard]] const std::vector<int32_t> &pin_indices() const { return pin_indices_; }
   [[nodiscard]] const ContactSnapshot &snapshot() const { return snapshot_; }
+  // The snapshot's pairs of simulated primitives (all of them without DAT colliders).
+  [[nodiscard]] const ContactPairs &energy_pairs() const { return bodies_.empty() ? snapshot_.pairs : energy_pairs_; }
   // Vertices that take part in self-contact: all for cloth, the surface for volumetric models.
   [[nodiscard]] const std::vector<int32_t> *contact_vertices() const {
     return model_.is_volumetric() ? &surface_vertices_ : nullptr;
   }
   [[nodiscard]] const ContactFilter &contact_filter() const { return filter_; }
+  // The DAT colliders of the last step, in StepControl::dat_bodies order.
+  [[nodiscard]] const std::vector<DatBodyState> &dat_bodies() const { return bodies_; }
+  // Their copies' vertices (world), body after body.
+  [[nodiscard]] const std::vector<Vec3> &dat_body_positions() const { return body_current_; }
+  // The contact mesh with the DAT colliders' triangles (valid while dat_bodies() is non-empty).
+  [[nodiscard]] const ContactMesh &contact_mesh() const { return contact_mesh_; }
 
   PhysicsParams &physics() { return physics_; }
   SolverConfig &config() { return config_; }
@@ -120,9 +138,18 @@ public:
   ClothModel &mutable_model() { return model_; }
 
 private:
+  // Takes a snapshot at simulated positions `positions` (with the DAT copies where they are).
   void take_snapshot(const std::vector<Vec3> &positions);
+  void take_extended_snapshot(const std::vector<Vec3> &extended);
+  // DAT from `current` towards `proposed` (simulated vertices; the DAT copies move towards their
+  // colliders, each held back as a whole). Refreshes the snapshot when DAT asks.
   void truncate(const std::vector<Vec3> &proposed, const std::vector<Vec3> &current, std::vector<Vec3> &out);
+  DatResult project(const std::vector<Vec3> &proposed, const std::vector<Vec3> &current, std::vector<Vec3> &out);
   void apply_pins(std::vector<Vec3> &x, const StepControl &control) const;
+  // Matches the DAT copies to this step's bodies (carrying copies over by key); a changed set
+  // rebuilds the contact mesh and drops the snapshot.
+  void sync_bodies(const std::vector<DatBody> *bodies);
+  void build_planes(const StepControl &control, const std::vector<Vec3> &at);
 
   ClothModel model_;
   const NetworkWeights &weights_;
@@ -147,6 +174,18 @@ private:
   bool has_snapshot_ = false;
   StepStats stats_;
   BodyPlanes collider_planes_;
+  std::vector<Collider> posed_colliders_;
+
+  std::vector<DatBodyState> bodies_;
+  ContactMesh contact_mesh_;
+  std::vector<Vec3> body_current_; // the copies' vertices
+  std::vector<Vec3> body_target_;  // the colliders' vertices at the end of the step
+  bool bodies_moved_ = false;      // a copy moved in the last projection
+  std::vector<Vec3> ext_current_;
+  std::vector<Vec3> ext_proposed_;
+  std::vector<Vec3> ext_out_;
+  ContactPairs energy_pairs_;
+  std::vector<Vec3> pending_reference_; // set_state's extended snapshot reference, for the next step
 };
 
 } // namespace nedo

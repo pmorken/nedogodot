@@ -8,6 +8,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -67,6 +68,16 @@ struct DetectionInput {
   const std::vector<int32_t> *query_vertices = nullptr;
   float radius = 0.02F;
   float edge_epsilon = 1e-5F; // squared-length threshold for degenerate edges
+  // Collider triangles appended for DAT (dat_bodies.h): vertices, faces and edges at or past these
+  // counts belong to colliders. Pairs of two collider primitives are skipped, and the filter is
+  // consulted only for pairs of simulated primitives.
+  size_t simulated_vertices = SIZE_MAX;
+  size_t simulated_faces = SIZE_MAX;
+  size_t simulated_edges = SIZE_MAX;
+  // Collider faces / edges kept out of the grid (too large for it): every simulated query vertex /
+  // edge tests them directly. Optional.
+  const std::vector<int32_t> *large_faces = nullptr;
+  const std::vector<int32_t> *large_edges = nullptr;
 };
 
 // Spatial-hash detection. Output pairs are sorted (VT by vertex then face; EE by a then b).

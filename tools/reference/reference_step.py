@@ -43,12 +43,17 @@ class StepConfig:
 
 
 class ReferenceSolver:
-    def __init__(self, model, network, detect, config: StepConfig, body=None):
+    def __init__(self, model, network, detect, config: StepConfig, body=None, dat_body=None, body_query=None):
         self.model = model
         self.network = network
-        self.detect = detect  # positions(np) -> Pairs
+        self.detect = detect  # positions(np) -> Pairs (over the extended mesh with a dat_body)
         self.config = config
         self.body = body  # (points, displacement, normals) each (V, S, 3), or None
+        # A static collider's triangles in DAT (upstream BodyDAT with JointBody): (vertices, faces,
+        # edges) appended after the cloth's; body_query(candidate) -> body planes, queried once per
+        # step after the start projection (JointBody._contact while the body does not move).
+        self.dat_body = dat_body
+        self.body_query = body_query
         self.kernels = upstream.module("energy.kernels")
         self.physical = upstream.module("energy.physical")
         self.dat = upstream.module("collision.dat")
@@ -64,6 +69,15 @@ class ReferenceSolver:
         self.pin_indices = model.pinned.nonzero().flatten().numpy()
         self.faces = _wp(model.faces.numpy().astype(np.int32), wp.int32)
         self.edges = _wp(model.edges.numpy().astype(np.int32), wp.int32)
+        self.dat_faces, self.dat_edges = self.faces, self.edges
+        self.dat_face_count, self.dat_edge_count = len(model.faces), len(model.edges)
+        if dat_body is not None:
+            n = len(model.rest)
+            body_vertices, body_faces, body_edges = dat_body
+            faces = np.concatenate([model.faces.numpy(), body_faces + n]).astype(np.int32)
+            edges = np.concatenate([model.edges.numpy(), body_edges + n]).astype(np.int32)
+            self.dat_faces, self.dat_edges = _wp(faces, wp.int32), _wp(edges, wp.int32)
+            self.dat_face_count, self.dat_edge_count = len(faces), len(edges)
         self.snapshot = None  # (reference positions, Pairs)
         self.history = None
 
@@ -141,13 +155,30 @@ class ReferenceSolver:
         return grad.numpy()
 
     # -- DAT ------------------------------------------------------------------------------------
+    def extend(self, positions):
+        """Cloth positions followed by the static DAT body's vertices."""
+        if self.dat_body is None or len(positions) > len(self.model.rest):
+            return positions
+        return np.concatenate([positions, self.dat_body[0]]).astype(np.float32)
+
+    def energy_pairs(self, pairs: Pairs) -> Pairs:
+        """The snapshot's cloth-cloth pairs (upstream BodyDAT.cloth_snapshot)."""
+        if self.dat_body is None:
+            return pairs
+        n, nf, ne = len(self.model.rest), len(self.model.faces), len(self.model.edges)
+        vt = pairs.vt[(pairs.vt[:, 0] < n) & (pairs.vt[:, 1] < nf)] if len(pairs.vt) else pairs.vt
+        ee = pairs.ee[pairs.ee[:, 1] < ne] if len(pairs.ee) else pairs.ee
+        return Pairs(vt, ee)
+
     def project(self, proposed, current):
-        """Upstream DAT.project; returns (positions, needs_refresh)."""
+        """Upstream DAT.project; returns (positions, needs_refresh). The DAT body stays put."""
+        n_cloth = len(current)
+        proposed, current = self.extend(proposed), self.extend(current)
         d, n = self.dat, len(current)
         reference, pairs = self.snapshot
         gamma = self.config.gamma
         radius = gamma * self.config.query_radius * 0.5
-        nf, ne = len(self.model.faces), len(self.model.edges)
+        nf, ne = self.dat_face_count, self.dat_edge_count
         origin = _wp(current, wp.vec3)
         disp = wp.zeros(n, dtype=wp.vec3, device=DEVICE)
         vbounds = wp.zeros((n, 2), dtype=wp.vec3, device=DEVICE)
@@ -164,23 +195,24 @@ class ReferenceSolver:
             wp.launch(
                 d._build_prim_bounds,
                 max(nf, ne),
-                [origin, disp, self.faces, self.edges, fbounds, ebounds],
+                [origin, disp, self.dat_faces, self.dat_edges, fbounds, ebounds],
                 device=DEVICE,
             )
         if len(pairs.vt):
             v, f = _wp(pairs.vt[:, 0].copy(), wp.int32), _wp(pairs.vt[:, 1].copy(), wp.int32)
-            args = [origin, disp, vbounds, fbounds, self.faces, v, f, no_counts, len(pairs.vt), gamma, fractions]
+            args = [origin, disp, vbounds, fbounds, self.dat_faces, v, f, no_counts, len(pairs.vt), gamma, fractions]
             wp.launch(d._vt_truncate, len(pairs.vt), args, device=DEVICE)
         if len(pairs.ee):
             a, b = _wp(pairs.ee[:, 0].copy(), wp.int32), _wp(pairs.ee[:, 1].copy(), wp.int32)
-            args = [origin, disp, ebounds, self.edges, a, b, no_counts, len(pairs.ee), gamma, fractions]
+            args = [origin, disp, ebounds, self.dat_edges, a, b, no_counts, len(pairs.ee), gamma, fractions]
             wp.launch(d._ee_truncate, len(pairs.ee), args, device=DEVICE)
         args = [_wp(reference, wp.vec3), origin, disp, fractions, radius, out, radius * (1 - 1e-6), -1, refresh]
         wp.launch(d._apply_truncation, n, args, device=DEVICE)
-        return out.numpy(), bool(refresh.numpy()[0])
+        return out.numpy()[:n_cloth], bool(refresh.numpy()[0])
 
     def take_snapshot(self, positions):
-        self.snapshot = (positions.copy(), self.detect(positions))
+        extended = self.extend(positions)
+        self.snapshot = (extended.copy(), self.detect(extended))
 
     def truncate(self, proposed, current):
         projected, refresh = self.project(proposed, current)
@@ -235,11 +267,13 @@ class ReferenceSolver:
                     self.take_snapshot(candidate)
             else:
                 candidate = self.truncate(inertial, positions)
+        if self.body_query is not None:
+            self.body = self.body_query(candidate)
         if self.history is None:
             self.history = self.network.initial_history(torch.from_numpy(positions)[None])
 
         for _ in range(self.config.iterations):
-            grad = self.gradient(candidate, inertial, positions, self.snapshot[1])
+            grad = self.gradient(candidate, inertial, positions, self.energy_pairs(self.snapshot[1]))
             with torch.no_grad():
                 update, history = self.network(
                     gradient=torch.from_numpy(grad)[None],
