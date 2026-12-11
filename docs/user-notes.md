@@ -85,6 +85,25 @@ Measured (Soft Stress rig, resolution-4 balls, GPU ms per tick): 4 balls 7.8 sha
 16 balls 11.8 vs 119, 32 balls 17 shared. Larger groups are limited by the network (about 0.2 ms
 per iteration at 5,000 vertices).
 
+## Pins, grabbing and springs
+
+- **Compliant pins:** `pin_stiffness` (N/m per pinned vertex) turns pins into springs, so they give
+  under load; 0 (default) keeps them exact. Switching between 0 and non-zero rebuilds the solver
+  (the motion carries over).
+- **Grabbing with the mouse:** add a `NedoGrabber` node anywhere in the scene: left drag grabs the
+  nearest body under the mouse and drags it at the depth where it was hit. From script:
+  `body.grab(ray_origin, ray_direction)` (then the `grabbed(point, distance)` or `grab_missed()`
+  signal), `body.drag_to(point)`, `body.release()`.
+- **The grab takes hold a frame or two late on the GPU:** the hit is found on the GPU and read back
+  asynchronously (no stall); `is_grab_pending()` is true meanwhile.
+- **How hard a grab pulls:** `grab_stiffness` is per kilogram of the body (400 by default, so a body
+  hanging from the grab sags about g / 400 = 2.5 cm, light or heavy), shared by the vertices within
+  `grab_radius` (3 cm) of the hit point. Heavy soft bodies stretch at the grabbed spot; a larger
+  `grab_radius` spreads the load.
+- **Springs from script:** `set_attachments(vertices, targets, stiffness)` pulls simulated vertices
+  towards world-space targets until `clear_attachments()` (Soft Recover holds bodies flattened this
+  way).
+
 ## Mesh colliders
 
 `ConcavePolygonShape3D` and `ConvexPolygonShape3D` collide with cloth and soft bodies like the

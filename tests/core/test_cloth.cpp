@@ -1,7 +1,10 @@
 #include "cloth_energy.h"
 #include "cloth_model.h"
+#include "mesh_builders.h"
 
 #include "test_support.h"
+
+#include <random>
 
 using namespace nedo;
 using namespace nedo::test;
@@ -351,4 +354,51 @@ TEST_CASE("cloth self-contact is inactive beyond the contact radius and with zer
   c.params.cloth_contact_radius = 0.03F;
   c.params.cloth_contact_stiffness = 0.0F;
   CHECK(cloth_energy(c.model, c.params, c.x, c.x, c.current, nullptr, &c.pairs)[kClothContact] == 0.0);
+}
+
+TEST_CASE("attachment springs: energy and gradient match finite differences") {
+  ClothModel model;
+  REQUIRE(make_grid_cloth(5, 0.1F, ClothMaterial{}, model).ok());
+  std::mt19937 rng(11);
+  std::uniform_real_distribution<float> jitter(-0.01F, 0.01F);
+  std::vector<Vec3d> x(model.vertex_count());
+  for (size_t v = 0; v < x.size(); ++v) {
+    x[v] = Vec3d(model.rest[v] + Vec3{jitter(rng), jitter(rng), jitter(rng)});
+  }
+  const std::vector<Vec3d> inertial = x;
+  Attachments springs;
+  springs.add(0, {0.01F, 0.02F, -0.01F}, 50.0F);
+  springs.add(7, {0.05F, 0.1F, 0.03F}, 300.0F);
+  springs.add(7, {0.06F, 0.0F, 0.02F}, 100.0F); // a vertex held by two springs
+  const PhysicsParams params;
+
+  // Energy of a single spring: 0.5 k |x - t|^2.
+  Attachments one;
+  one.add(0, {0.01F, 0.02F, -0.01F}, 50.0F);
+  const Vec3d d = x[0] - Vec3d(Vec3{0.01F, 0.02F, -0.01F});
+  CHECK(cloth_energy(model, params, x, inertial, x, nullptr, nullptr, &one)[kAttachment] ==
+        doctest::Approx(0.5 * 50.0 * dot(d, d)));
+
+  std::vector<Vec3d> with;
+  std::vector<Vec3d> without;
+  cloth_gradient(model, params, x, inertial, x, nullptr, with, nullptr, &springs);
+  cloth_gradient(model, params, x, inertial, x, nullptr, without);
+  const double h = 1e-7;
+  double worst = 0.0;
+  for (size_t v = 0; v < x.size(); ++v) {
+    for (int k = 0; k < 3; ++k) {
+      const double saved = x[v][k];
+      x[v][k] = saved + h;
+      const double plus = cloth_energy(model, params, x, inertial, x, nullptr, nullptr, &springs)[kAttachment];
+      x[v][k] = saved - h;
+      const double minus = cloth_energy(model, params, x, inertial, x, nullptr, nullptr, &springs)[kAttachment];
+      x[v][k] = saved;
+      const double fd = (plus - minus) / (2 * h);
+      const double analytic = with[v][k] - without[v][k];
+      worst = std::max(worst, std::fabs(fd - analytic) / (1e-3 + std::fabs(analytic)));
+    }
+  }
+  CHECK(worst < 1e-5);
+  // Vertices without springs are unaffected.
+  CHECK(with[1][0] == without[1][0]);
 }

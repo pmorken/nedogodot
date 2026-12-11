@@ -2,8 +2,9 @@
 // Per-vertex gradient of the incremental potential: inertia, gravity and external acceleration,
 // body contact and lagged friction against the per-vertex collider planes, then the vertex's
 // stretching / bending element slots summed in the CPU's order, and (when has_contacts) its cloth
-// self-contact sum (contact_gather.glsl). GPU port of nedo::cloth_gradient
-// (src/core/cloth_energy.cpp).
+// self-contact sum (contact_gather.glsl). Attachment springs add k (x - target) after body contact
+// (one merged spring per vertex, cloth_buffers.h pack_attachments). GPU port of
+// nedo::cloth_gradient (src/core/cloth_energy.cpp).
 
 #include "common.glsl"
 #include "cloth_math.glsl"
@@ -22,6 +23,8 @@ layout(set = 0, binding = 8, std430) restrict readonly buffer BodyDisplacement {
 layout(set = 0, binding = 9, std430) restrict readonly buffer BodyNormals { float body_normals[]; };
 layout(set = 0, binding = 10, std430) restrict writeonly buffer Gradient { float gradient[]; };
 layout(set = 0, binding = 11, std430) restrict readonly buffer ContactSum { float contact_sum[]; };
+layout(set = 0, binding = 12, std430) restrict readonly buffer AttachSlot { int attach_slot[]; };
+layout(set = 0, binding = 13, std430) restrict readonly buffer AttachData { vec4 attach_data[]; };
 
 layout(push_constant, std430) uniform Params {
 	uint vertex_count;
@@ -36,6 +39,10 @@ layout(push_constant, std430) uniform Params {
 	float body_radius;
 	float body_stiffness;
 	uint has_contacts;
+	uint has_attachments;
+	uint pad0;
+	uint pad1;
+	uint pad2;
 }
 params;
 
@@ -69,6 +76,13 @@ void main() {
 			}
 		}
 		g += contact + slip;
+	}
+	if (params.has_attachments != 0u) {
+		int a = attach_slot[i];
+		if (a >= 0) {
+			vec4 spring = attach_data[a];
+			g += spring.w * (xi - spring.xyz);
+		}
 	}
 
 	for (int k = gather_offsets[i]; k < gather_offsets[i + 1u]; ++k) {

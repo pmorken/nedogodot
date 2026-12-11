@@ -60,8 +60,27 @@ naming the settings that differ.
 
 | # | Step | Expected | Pass? |
 |---|------|----------|-------|
-| 11 | Open **Cloth On Softbody**. | A blue sheet drops onto two gel balls (orange, green), drapes over both and sags between them; the balls dent under it and wobble. The HUD lines say "(solver shared by 3 bodies)"; intersections 0, inverted 0. No warning in the Output. || ✅ |
-| 12 | Press M. | The sheet is replaced by one with the cloth defaults ("Sheet (defaults)") and falls straight through the balls onto the floor. The Output shows two warnings, one per ball, naming the differing settings (iterations, damping, query_radius, collider_stiffness) and suggesting copy_solver_settings(). || ✅ |
-| 13 | Press M again, then Space; then B, wait, B. | Matched again: the sheet drapes over the balls; Space drops it again. On the CPU (B) the same, slower; back on the GPU it carries on. || ✅ |
-| 14 | Open **Cloth Layers**, **Cpu Gpu Side By Side** and **Soft Recover** in turn. | They behave as before (each cloth or set of balls as in Phase 2 and 3); no warnings in the Output. || ✅ |
-| 15 | Run `python tools/check.py` (editor closed). | Every step ok. || ✅ |
+| 11 | Open **Cloth On Softbody**. | A blue sheet drops onto two gel balls (orange, green), drapes over both and sags between them; the balls dent under it and wobble. The HUD lines say "(solver shared by 3 bodies)"; intersections 0, inverted 0. No warning in the Output. | ✅ |
+| 12 | Press M. | The sheet is replaced by one with the cloth defaults ("Sheet (defaults)") and falls straight through the balls onto the floor. The Output shows two warnings, one per ball, naming the differing settings (iterations, damping, query_radius, collider_stiffness) and suggesting copy_solver_settings(). | ✅ |
+| 13 | Press M again, then Space; then B, wait, B. | Matched again: the sheet drapes over the balls; Space drops it again. On the CPU (B) the same, slower; back on the GPU it carries on. | ✅ |
+| 14 | Open **Cloth Layers**, **Cpu Gpu Side By Side** and **Soft Recover** in turn. | They behave as before (each cloth or set of balls as in Phase 2 and 3); no warnings in the Output. | ✅ |
+| 15 | Run `python tools/check.py` (editor closed). | Every step ok. | ✅ |
+
+## Chunk 4: attachment springs, compliant pins, grabbing (`rigs/interactive_pull.tscn`)
+
+Attachment springs pull vertices towards targets. They make compliant pins (`pin_stiffness`), mouse
+grabbing (`grab` / `drag_to` / `release`, and the `NedoGrabber` node that every rig now has: left
+drag) and springs from script (`set_attachments`). On the GPU the grab's hit is read back
+asynchronously, so a grab takes hold a frame or two after the click.
+
+| # | Step | Expected | Pass? |
+|---|------|----------|-------|
+| 16 | Open **Interactive Pull**. | A blue curtain hangs from its top edge; a gel ball (orange) and a soft rubber cube (green) rest on the floor to the right. HUD: intersections 0, inverted 0. | |
+| 17 | Left-drag on the curtain and move the mouse around, then let go. | The patch under the mouse follows it at the same depth (a frame or two after the click); the curtain stretches and folds around it without crossing itself; on release it swings back and settles. The FPS stays at the display's rate (the curtain alone runs far faster than that with vsync off). | |
+| 18 | Press K (compliant pins), drag the curtain's middle down hard and let go; then K again and repeat. | With compliant pins the top edge gives and dips a few centimetres where you pull, then springs back up; with hard pins (K again) it does not move at all. | |
+| 19 | Drag the gel ball up off the floor and let go; then the cube. | The ball lifts, hanging and wobbling below the grabbed spot (the spot stretches), and drops and bounces when released; the cube likewise, stiffer. Inverted 0 throughout. | |
+| 20 | Drag the ball into the curtain. | They pass through each other (different solvers: the curtain keeps the fast cloth settings), and the Output shows the warning once, naming the settings that differ. | |
+| 21 | Press B (CPU), wait, and repeat step 17; then B again. | Grabbing works the same on the CPU (the hit is immediate; the rig is slower); back on the GPU it carries on. | |
+| 22 | Open **Soft Recover**; hold F for a second or two, release; repeat a few times quickly. | While F is held the four bodies stay flattened on the floor (about a third of their height); on release they spring back (a little overshoot) and settle in their shapes. Repeated holds behave the same; inverted 0 and intersections 0. | |
+| 23 | Left-drag a body in **Soft Recover** and in **Cloth On Softbody** (lift the sheet off the balls). | Grabbing works in every rig: the bodies follow the mouse and are released on letting go; right drag still orbits the camera. | |
+| 24 | Run `python tools/check.py` (editor closed). | Every step ok. | |

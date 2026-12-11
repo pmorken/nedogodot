@@ -53,7 +53,7 @@ BodyTerms<T> body_contact_terms(size_t i, const Vec3T<T> &x_i, const Vec3T<T> &c
 template <typename T>
 void cloth_gradient(const ClothModel &model, const PhysicsParams &params, const std::vector<Vec3T<T>> &x,
                     const std::vector<Vec3T<T>> &inertial, const std::vector<Vec3T<T>> &current, const BodyPlanes *body,
-                    std::vector<Vec3T<T>> &gradient, const ContactPairs *cloth_pairs) {
+                    std::vector<Vec3T<T>> &gradient, const ContactPairs *cloth_pairs, const Attachments *attachments) {
   const size_t n = x.size();
   const T dt = T(params.dt);
   const T epsilon = T(params.friction_eps) * dt;
@@ -70,6 +70,12 @@ void cloth_gradient(const ClothModel &model, const PhysicsParams &params, const 
       g += bt.contact_gradient + bt.slip_gradient;
     }
     gradient[i] = g;
+  }
+  if (attachments != nullptr) {
+    for (size_t a = 0; a < attachments->size(); ++a) {
+      const auto v = static_cast<size_t>(attachments->vertices[a]);
+      gradient[v] += T(attachments->stiffness[a]) * (x[v] - Vec3T<T>(attachments->targets[a]));
+    }
   }
 
   double bulk = 0.0;
@@ -135,7 +141,7 @@ void cloth_gradient(const ClothModel &model, const PhysicsParams &params, const 
 template <typename T>
 EnergyTerms cloth_energy(const ClothModel &model, const PhysicsParams &params, const std::vector<Vec3T<T>> &x,
                          const std::vector<Vec3T<T>> &inertial, const std::vector<Vec3T<T>> &current,
-                         const BodyPlanes *body, const ContactPairs *cloth_pairs) {
+                         const BodyPlanes *body, const ContactPairs *cloth_pairs, const Attachments *attachments) {
   EnergyTerms terms{};
   const T dt = T(params.dt);
   const T epsilon = T(params.friction_eps) * dt;
@@ -195,6 +201,12 @@ EnergyTerms cloth_energy(const ClothModel &model, const PhysicsParams &params, c
                        T(model.tet_lambda), true, false);
     terms[kTetElasticity] += static_cast<double>(e.value);
   }
+  if (attachments != nullptr) {
+    for (size_t a = 0; a < attachments->size(); ++a) {
+      const Vec3T<T> d = x[static_cast<size_t>(attachments->vertices[a])] - Vec3T<T>(attachments->targets[a]);
+      terms[kAttachment] += static_cast<double>(T(0.5) * T(attachments->stiffness[a]) * dot(d, d));
+    }
+  }
   return terms;
 }
 
@@ -208,15 +220,15 @@ double total(const EnergyTerms &terms) {
 
 template void cloth_gradient<float>(const ClothModel &, const PhysicsParams &, const std::vector<Vec3> &,
                                     const std::vector<Vec3> &, const std::vector<Vec3> &, const BodyPlanes *,
-                                    std::vector<Vec3> &, const ContactPairs *);
+                                    std::vector<Vec3> &, const ContactPairs *, const Attachments *);
 template void cloth_gradient<double>(const ClothModel &, const PhysicsParams &, const std::vector<Vec3d> &,
                                      const std::vector<Vec3d> &, const std::vector<Vec3d> &, const BodyPlanes *,
-                                     std::vector<Vec3d> &, const ContactPairs *);
+                                     std::vector<Vec3d> &, const ContactPairs *, const Attachments *);
 template EnergyTerms cloth_energy<float>(const ClothModel &, const PhysicsParams &, const std::vector<Vec3> &,
                                          const std::vector<Vec3> &, const std::vector<Vec3> &, const BodyPlanes *,
-                                         const ContactPairs *);
+                                         const ContactPairs *, const Attachments *);
 template EnergyTerms cloth_energy<double>(const ClothModel &, const PhysicsParams &, const std::vector<Vec3d> &,
                                           const std::vector<Vec3d> &, const std::vector<Vec3d> &, const BodyPlanes *,
-                                          const ContactPairs *);
+                                          const ContactPairs *, const Attachments *);
 
 } // namespace nedo

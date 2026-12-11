@@ -383,4 +383,69 @@ Ref<Material> GpuBodyRender::material_for(const Ref<Material> &source, int64_t v
   return material;
 }
 
+// ------------------------------------------------------------------------------------------------
+// GpuPick
+// ------------------------------------------------------------------------------------------------
+
+std::unique_ptr<GpuPick> GpuPick::create(GpuSimulation &simulation, const std::vector<std::array<int32_t, 3>> &faces,
+                                         size_t vertex_offset, size_t vertex_count) {
+  std::unique_ptr<GpuPick> p(new GpuPick());
+  p->device_ = simulation.shared_device();
+  std::vector<int32_t> flat;
+  flat.reserve(3 * faces.size());
+  for (const auto &f : faces) {
+    for (const int32_t v : f) {
+      flat.push_back(v + static_cast<int32_t>(vertex_offset));
+    }
+  }
+  if (flat.empty()) {
+    flat.assign(3, static_cast<int32_t>(vertex_offset)); // a degenerate face: never hit
+  }
+  p->faces_ = nedo::gpu::Buffer::from_ints(*p->device_, flat);
+  p->face_count_ = static_cast<uint32_t>(faces.size());
+  p->vertex_offset_ = static_cast<uint32_t>(vertex_offset);
+  p->vertex_count_ = static_cast<uint32_t>(vertex_count);
+  const uint32_t words = nedo::gpu::pick_result_words(kCapacity);
+  p->result_ = nedo::gpu::Buffer(*p->device_, words * static_cast<uint32_t>(sizeof(uint32_t)));
+  p->box_ = std::make_shared<GpuReadbackMailbox>();
+  p->box_->words.assign(words, 0U);
+  return p;
+}
+
+GpuPick::~GpuPick() = default;
+
+bool GpuPick::request(GpuSimulation &simulation, const nedo::Vec3 &origin, const nedo::Vec3 &direction, float radius,
+                      String &error) {
+  if (box_->pending) {
+    return true; // the previous pick is still on its way and answers this one (clicks a frame apart)
+  }
+  bool ok = false;
+  {
+    nedo::gpu::Commands commands(*device_);
+    ok = nedo::gpu::ray_pick(*device_, commands, simulation.solver().positions_buffer(), faces_, face_count_,
+                             vertex_offset_, vertex_count_, origin, direction, radius, result_, kCapacity, error);
+  }
+  if (!ok) {
+    return false;
+  }
+  origin_ = origin;
+  direction_ = direction;
+  box_->fresh = false;
+  godot::request(*device_, result_, box_);
+  requested_ = true;
+  return true;
+}
+
+bool GpuPick::poll(nedo::PickResult &out) {
+  if (!requested_ || box_->pending || !box_->fresh) {
+    return false;
+  }
+  box_->fresh = false;
+  requested_ = false;
+  out = nedo::gpu::decode_pick(box_->words.data(), box_->words.size(), origin_, direction_);
+  return true;
+}
+
+bool GpuPick::waiting() const { return requested_; }
+
 } // namespace godot

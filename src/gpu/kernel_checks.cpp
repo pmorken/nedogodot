@@ -394,6 +394,140 @@ CheckResult check_cloth_gradient(Device &device, uint32_t vertex_count, bool wit
   return result;
 }
 
+// Attachment springs on about one vertex in eight (some vertices held by two springs, which the
+// GPU merges into one), with targets a few centimetres away and stiffness 10-1000 N/m.
+CheckResult check_attachment_gradient(Device &device, uint32_t vertex_count, std::mt19937 &rng) {
+  CheckResult result;
+  result.kernel = "cloth_gradient";
+  result.variant = "attachments";
+  const int side = std::max(2, static_cast<int>(std::ceil(std::sqrt(static_cast<double>(vertex_count)))));
+  ClothModel model;
+  const Status status = make_grid_cloth(side, 0.5F, ClothMaterial{}, model);
+  if (!status.ok()) {
+    result.error = status.message();
+    return result;
+  }
+  const size_t n = model.vertex_count();
+  std::uniform_real_distribution<float> offset(-0.03F, 0.03F);
+  std::uniform_real_distribution<float> log_k(std::log(10.0F), std::log(1000.0F));
+  std::uniform_int_distribution<size_t> pick(0, n - 1);
+  const std::vector<Vec3> &x = model.rest;
+  Attachments springs;
+  for (size_t a = 0; a < std::max<size_t>(1, n / 8); ++a) {
+    const auto v = static_cast<int32_t>(pick(rng));
+    const int count = a % 5 == 0 ? 2 : 1;
+    for (int c = 0; c < count; ++c) {
+      springs.add(v, x[static_cast<size_t>(v)] + Vec3{offset(rng), offset(rng), offset(rng)}, std::exp(log_k(rng)));
+    }
+  }
+  const PhysicsParams params;
+  std::vector<int32_t> scratch(n, -1);
+  std::vector<int32_t> vertices;
+  std::vector<float> data;
+  pack_attachments(springs, scratch, vertices, data);
+  // The float baseline evaluates the merged springs the GPU gets (merging rounds the target).
+  Attachments merged;
+  for (size_t i = 0; i < vertices.size(); ++i) {
+    merged.add(vertices[i], {data[4 * i], data[4 * i + 1], data[4 * i + 2]}, data[4 * i + 3]);
+  }
+  std::vector<Vec3> cpu;
+  cloth_gradient(model, params, x, x, x, nullptr, cpu, nullptr, &merged);
+  std::vector<Vec3d> reference;
+  cloth_gradient(model, params, widen(x), widen(x), widen(x), nullptr, reference, nullptr, &springs);
+  std::vector<int32_t> slots(n, -1);
+  for (size_t i = 0; i < vertices.size(); ++i) {
+    slots[static_cast<size_t>(vertices[i])] = static_cast<int32_t>(i);
+  }
+  const ClothBuffers cloth = ClothBuffers::upload(device, model);
+  const Buffer b_x = Buffer::from_vec3(device, x);
+  const Buffer b_slots = Buffer::from_ints(device, slots);
+  const Buffer b_data = Buffer::from_floats(device, data);
+  const Buffer b_gradient(device, static_cast<uint32_t>(n * sizeof(Vec3)));
+  GradientInputs inputs{&b_x, &b_x, &b_x, {}};
+  inputs.attach_slot = &b_slots;
+  inputs.attach_data = &b_data;
+  result.gpu_ms = timed(device, result, [&](Commands &commands, godot::String &error) {
+    return cloth_gradient(device, commands, cloth, params, inputs, b_gradient, error);
+  });
+  if (result.error.empty()) {
+    result.max_error = max_abs_difference(b_gradient.download_vec3(n), reference);
+    for (const Vec3d &g : reference) {
+      result.max_reference = std::max({result.max_reference, std::fabs(g.x), std::fabs(g.y), std::fabs(g.z)});
+    }
+  }
+  const double cpu_error = max_abs_difference(cpu, reference);
+  result.tolerance = std::max(kFloatErrorFactor * cpu_error, kRoundingTolerance * std::max(1.0, result.max_reference));
+  result.passed = result.error.empty() && result.max_error <= result.tolerance;
+  return result;
+}
+
+// Rays through two jittered sheets (and some past them) against nedo::ray_pick: the same hit,
+// face and vertices; distances and positions to float rounding. The body is the second half of
+// the positions buffer, as a body of a shared solver would be.
+CheckResult check_ray_pick(Device &device, uint32_t vertex_count, std::mt19937 &rng) {
+  CheckResult result;
+  result.kernel = "ray_pick";
+  const int side = std::max(3, static_cast<int>(std::ceil(std::sqrt(static_cast<double>(vertex_count) / 2.0))));
+  ClothModel body;
+  const Status status = make_layered_cloth(side, 0.5F, 2, 0.02F, 0.004F, rng(), ClothMaterial{}, body);
+  if (!status.ok()) {
+    result.error = status.message();
+    return result;
+  }
+  const size_t n = body.vertex_count();
+  const auto offset = static_cast<uint32_t>(n); // an unrelated body first
+  std::vector<Vec3> all(2 * n);
+  for (size_t v = 0; v < n; ++v) {
+    all[v] = body.rest[v] + Vec3{5.0F, 0.0F, 0.0F};
+    all[n + v] = body.rest[v];
+  }
+  std::vector<int32_t> faces;
+  for (const auto &f : body.faces) {
+    for (const int32_t v : f) {
+      faces.push_back(v + static_cast<int32_t>(offset));
+    }
+  }
+  const float spacing = 0.5F / static_cast<float>(side - 1);
+  const float radius = 1.5F * spacing;
+  constexpr uint32_t kCapacity = 64;
+  const Buffer b_positions = Buffer::from_vec3(device, all);
+  const Buffer b_faces = Buffer::from_ints(device, faces);
+  const Buffer b_result(device, pick_result_words(kCapacity) * static_cast<uint32_t>(sizeof(uint32_t)));
+  std::uniform_real_distribution<float> across(-0.1F, 0.6F);
+  std::uniform_real_distribution<float> tilt(-0.3F, 0.3F);
+  int rays = 0;
+  int hits = 0;
+  for (int r = 0; r < 24 && result.error.empty(); ++r) {
+    const Vec3 origin{across(rng), r % 2 == 0 ? 1.0F : -1.0F, across(rng)};
+    const Vec3 direction = normalized(Vec3{tilt(rng), r % 2 == 0 ? -1.0F : 1.0F, tilt(rng)});
+    const PickResult cpu = ray_pick(body.rest, body.faces, origin, direction, radius, kCapacity);
+    result.gpu_ms += timed(device, result, [&](Commands &commands, godot::String &error) {
+      return ray_pick(device, commands, b_positions, b_faces, static_cast<uint32_t>(body.faces.size()), offset,
+                      static_cast<uint32_t>(n), origin, direction, radius, b_result, kCapacity, error);
+    });
+    std::vector<uint32_t> words(pick_result_words(kCapacity));
+    b_result.download(words.data(), static_cast<uint32_t>(words.size() * sizeof(uint32_t)));
+    const PickResult gpu = decode_pick(words.data(), words.size(), origin, direction);
+    ++rays;
+    hits += cpu.hit ? 1 : 0;
+    if (gpu.hit != cpu.hit || gpu.face != cpu.face || gpu.vertices != cpu.vertices) {
+      result.error = "ray " + std::to_string(r) + ": hit / face / vertices differ";
+      break;
+    }
+    if (cpu.hit) {
+      result.max_error = std::max(result.max_error, static_cast<double>(std::fabs(gpu.distance - cpu.distance)));
+      for (size_t i = 0; i < cpu.positions.size(); ++i) {
+        result.max_error = std::max(result.max_error, static_cast<double>(length(gpu.positions[i] - cpu.positions[i])));
+      }
+      result.max_reference = std::max(result.max_reference, static_cast<double>(cpu.distance));
+    }
+  }
+  result.variant = std::to_string(rays) + " rays, " + std::to_string(hits) + " hits";
+  result.tolerance = 1e-5;
+  result.passed = result.error.empty() && hits > 0 && result.max_error <= result.tolerance;
+  return result;
+}
+
 // Exactly collapsed triangles and zero-length hinges (a vertex moved onto its neighbour) take the
 // C^1 extension and the degenerate-hinge branches. Their values are rounding-dominated (the
 // extension slope is ~1e11), so only finiteness is required here; the CPU unit tests check the
@@ -1064,6 +1198,9 @@ std::vector<CheckResult> run_kernel_checks(Device &device, uint32_t vertex_count
   // Its own random stream, so the checks above keep the inputs they were tuned on.
   std::mt19937 mesh_rng(seed ^ 0x6d657368U);
   results.push_back(check_mesh_body_planes(device, vertex_count, mesh_rng));
+  std::mt19937 attach_rng(seed ^ 0x61747463U);
+  results.push_back(check_attachment_gradient(device, vertex_count, attach_rng));
+  results.push_back(check_ray_pick(device, vertex_count, attach_rng));
   return results;
 }
 

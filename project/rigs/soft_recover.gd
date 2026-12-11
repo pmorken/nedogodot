@@ -1,12 +1,15 @@
 extends NedoRig
 ## Phase 3 rig: Godot primitive meshes (torus, capsule, sphere, prism) as gel NedoSoftBody3D Mesh
-## shapes: each is voxelised into tets and drawn embedded in them. F flattens every body onto the
-## floor (keeping its volume), J twists and warps it (smoothly, so the surface never crosses itself); they spring back
+## shapes: each is voxelised into tets and drawn embedded in them. Holding F flattens every body
+## onto the floor (keeping its volume) and holds it there with springs (set_attachments); releasing
+## F lets it go. J twists and warps it (smoothly, so the surface never crosses itself); they spring back
 ## to their shape. T shows the tets instead of the meshes. The bodies share one solver, so they
 ## would collide: they stand far enough apart that a flattened body does not reach its neighbour
 ## (flattening one into another would leave them intersecting, and they could not recover).
 
-const HELP := "F: flatten | J: twist | T: show tets / meshes | Space: drop again"
+const HELP := "F (hold): flatten | J: twist | T: show tets / meshes | Space: drop again"
+## Stiffness of the springs that hold a flattened body (N/m per vertex).
+const HOLD_STIFFNESS := 2000.0
 const COLORS := [
 	Color(0.85, 0.55, 0.3), Color(0.35, 0.6, 0.85), Color(0.5, 0.75, 0.4), Color(0.8, 0.4, 0.65)
 ]
@@ -74,6 +77,16 @@ func _flatten() -> void:
 				centre.z + (p.z - centre.z) * side_scale
 			)
 		body.set_simulated_positions(positions)
+		var vertices := PackedInt32Array()
+		vertices.resize(positions.size())
+		for i in positions.size():
+			vertices[i] = i
+		body.set_attachments(vertices, positions, HOLD_STIFFNESS)
+
+
+func _let_go() -> void:
+	for body in _bodies:
+		body.clear_attachments()
 
 
 ## Twists each body by up to 90 degrees about the vertical through its centre and adds a smooth
@@ -109,6 +122,9 @@ func _twist() -> void:
 
 func _unhandled_input(event: InputEvent) -> void:
 	super(event)
+	if event is InputEventKey and not event.pressed and event.keycode == KEY_F:
+		_let_go()
+		return
 	if not (event is InputEventKey and event.pressed and not event.echo):
 		return
 	match event.keycode:
@@ -120,5 +136,6 @@ func _unhandled_input(event: InputEvent) -> void:
 			for body in _bodies:
 				body.show_tets = not body.show_tets
 		KEY_SPACE:
+			_let_go()
 			for body in _bodies:
 				body.reset_simulation()

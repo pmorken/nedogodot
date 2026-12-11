@@ -128,6 +128,36 @@ ClothBuffers ClothBuffers::upload(Device &device, const ClothModel &model) {
   return out;
 }
 
+void pack_attachments(const Attachments &springs, std::vector<int32_t> &slot_scratch, std::vector<int32_t> &vertices,
+                      std::vector<float> &data) {
+  vertices.clear();
+  std::vector<double> sums; // per vertex: k * target (3), k
+  for (size_t a = 0; a < springs.size(); ++a) {
+    const auto v = static_cast<size_t>(springs.vertices[a]);
+    if (slot_scratch[v] < 0) {
+      slot_scratch[v] = static_cast<int32_t>(vertices.size());
+      vertices.push_back(springs.vertices[a]);
+      sums.insert(sums.end(), 4, 0.0);
+    }
+    double *s = &sums[4 * static_cast<size_t>(slot_scratch[v])];
+    const double k = springs.stiffness[a];
+    s[0] += k * static_cast<double>(springs.targets[a].x);
+    s[1] += k * static_cast<double>(springs.targets[a].y);
+    s[2] += k * static_cast<double>(springs.targets[a].z);
+    s[3] += k;
+  }
+  data.assign(4 * vertices.size(), 0.0F);
+  for (size_t i = 0; i < vertices.size(); ++i) {
+    const double *s = &sums[4 * i];
+    const double k = s[3];
+    for (size_t c = 0; c < 3; ++c) {
+      data[4 * i + c] = static_cast<float>(k != 0.0 ? s[c] / k : 0.0);
+    }
+    data[4 * i + 3] = static_cast<float>(k);
+    slot_scratch[static_cast<size_t>(vertices[i])] = -1;
+  }
+}
+
 std::vector<float> pack_colliders(const std::vector<Collider> &colliders, const MeshPool *pool) {
   std::vector<float> out(colliders.size() * kColliderFloats, 0.0F);
   for (size_t c = 0; c < colliders.size(); ++c) {

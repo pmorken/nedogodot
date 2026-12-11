@@ -98,7 +98,10 @@ private:
   void gather_colliders(double f0, double f1);
   // World box of the members' simulated vertices (late on the GPU); false if none is known.
   bool member_bounds(AABB &out) const;
+  // Hard pins' targets and the attachment springs (compliant pins, grabs) at `fraction` of the tick.
   void update_pin_targets(double fraction);
+  // Starts, polls or finishes the members' grab picks; moves active grabs' targets to this tick.
+  void resolve_grabs();
 
   std::vector<NedoDeformable3D *> members_;
   std::vector<Placed> placed_; // members at the last build, where their vertices are
@@ -108,6 +111,7 @@ private:
   uint64_t last_tick_frame_ = UINT64_MAX;
 
   std::vector<nedo::Vec3> pin_targets_;
+  nedo::Attachments attachments_;
   // Colliders of this tick: every matching shape's transform (for the next tick's motion), and the
   // colliders built from the shapes near the group (a mesh shape gives one per connected part).
   struct TickCollider {

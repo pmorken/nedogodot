@@ -1,5 +1,11 @@
 #include "kernels.h"
 
+#include <algorithm>
+#include <array>
+#include <cstring>
+#include <utility>
+#include <vector>
+
 namespace nedo::gpu {
 
 namespace {
@@ -48,6 +54,8 @@ struct GradientPush {
   float body_radius;
   float body_stiffness;
   uint32_t has_contacts;
+  uint32_t has_attachments;
+  uint32_t pad[3];
 };
 static_assert(sizeof(GradientPush) % 16 == 0, "push constants must be padded to 16 bytes");
 
@@ -157,6 +165,7 @@ bool cloth_gradient(Device &device, Commands &commands, const ClothBuffers &clot
         sizeof(gather_push), contacts->vertex_count); // a workgroup per vertex
     commands.barrier();
   }
+  const bool has_attachments = inputs.attach_slot != nullptr && inputs.attach_data != nullptr;
   const GradientPush push{cloth.vertex_count,
                           inputs.body.shapes,
                           params.dt,
@@ -168,14 +177,86 @@ bool cloth_gradient(Device &device, Commands &commands, const ClothBuffers &clot
                           params.friction_eps * params.dt,
                           params.body_contact_radius,
                           params.body_contact_stiffness,
-                          contacts != nullptr ? 1U : 0U};
+                          contacts != nullptr ? 1U : 0U,
+                          has_attachments ? 1U : 0U,
+                          {0, 0, 0}};
   commands.dispatch(*gather,
                     {inputs.x, inputs.inertial, inputs.current, &cloth.vertex_mass, &cloth.gather_offsets,
                      &cloth.gather_slots, &cloth.element_slots, or_placeholder(device, inputs.body.points),
                      or_placeholder(device, inputs.body.displacement), or_placeholder(device, inputs.body.normals),
-                     &gradient, contacts != nullptr ? &contacts->contact_sum : &device.placeholder()},
+                     &gradient, contacts != nullptr ? &contacts->contact_sum : &device.placeholder(),
+                     has_attachments ? inputs.attach_slot : &device.placeholder(),
+                     has_attachments ? inputs.attach_data : &device.placeholder()},
                     &push, sizeof(push), cloth.vertex_count);
   return true;
+}
+
+namespace {
+
+struct PickPush {
+  uint32_t mode;
+  uint32_t face_count;
+  uint32_t vertex_offset;
+  uint32_t vertex_count;
+  float origin[3];
+  float direction[3];
+  float radius;
+  uint32_t capacity;
+};
+static_assert(sizeof(PickPush) % 16 == 0, "push constants must be padded to 16 bytes");
+
+} // namespace
+
+bool ray_pick(Device &device, Commands &commands, const Buffer &positions, const Buffer &faces, uint32_t face_count,
+              uint32_t vertex_offset, uint32_t vertex_count, const Vec3 &origin, const Vec3 &direction, float radius,
+              const Buffer &result, uint32_t capacity, godot::String &error) {
+  const Kernel *kernel = device.kernel("ray_pick", error);
+  if (kernel == nullptr) {
+    return false;
+  }
+  PickPush push{0,
+                face_count,
+                vertex_offset,
+                vertex_count,
+                {origin.x, origin.y, origin.z},
+                {direction.x, direction.y, direction.z},
+                radius,
+                capacity};
+  const std::array<uint32_t, 4> threads{1, face_count, face_count, vertex_count};
+  for (uint32_t mode = 0; mode < 4; ++mode) {
+    push.mode = mode;
+    commands.dispatch(*kernel, {&positions, &faces, &result}, &push, sizeof(push), threads[mode]);
+    commands.barrier();
+  }
+  return true;
+}
+
+PickResult decode_pick(const uint32_t *words, size_t word_count, const Vec3 &origin, const Vec3 &direction) {
+  PickResult out;
+  if (word_count < kPickHeaderWords || words[0] == 0x7f800000U) {
+    return out;
+  }
+  out.hit = true;
+  std::memcpy(&out.distance, &words[0], sizeof(float));
+  out.face = static_cast<int32_t>(words[1]);
+  out.point = origin + out.distance * direction;
+  const size_t capacity = (word_count - kPickHeaderWords) / 4;
+  const size_t count = std::min<size_t>({words[2], words[3], capacity});
+  std::vector<std::pair<int32_t, Vec3>> entries;
+  for (size_t k = 0; k < count; ++k) {
+    const uint32_t *e = &words[kPickHeaderWords + 4 * k];
+    Vec3 p;
+    std::memcpy(&p.x, &e[1], sizeof(float));
+    std::memcpy(&p.y, &e[2], sizeof(float));
+    std::memcpy(&p.z, &e[3], sizeof(float));
+    entries.emplace_back(static_cast<int32_t>(e[0]), p);
+  }
+  std::sort(entries.begin(), entries.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+  for (const auto &[v, p] : entries) {
+    out.vertices.push_back(v);
+    out.positions.push_back(p);
+  }
+  return out;
 }
 
 } // namespace nedo::gpu

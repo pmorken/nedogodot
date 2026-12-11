@@ -6,6 +6,8 @@
 // default thread model); create() fails with an explanation otherwise.
 #pragma once
 
+#include <array>
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -18,6 +20,7 @@
 
 #include "cloth_render.h"
 #include "gpu_solver.h"
+#include "ray_pick.h"
 
 namespace godot {
 
@@ -117,6 +120,41 @@ private:
   void bind_textures(ShaderMaterial &material, int64_t vertex_offset) const;
 
   std::vector<CachedMaterial> materials_;
+};
+
+// The ray pick of one body of a GpuSimulation (grabbing): recorded on the GPU and read back
+// asynchronously, so the result arrives a frame or two later.
+class GpuPick {
+public:
+  // `faces` are the body's own (indices into its vertices, which start at `vertex_offset`).
+  static std::unique_ptr<GpuPick> create(GpuSimulation &simulation, const std::vector<std::array<int32_t, 3>> &faces,
+                                         size_t vertex_offset, size_t vertex_count);
+  GpuPick(const GpuPick &) = delete;
+  GpuPick &operator=(const GpuPick &) = delete;
+  ~GpuPick();
+
+  // Records the pick at the simulation's current positions and requests its readback.
+  bool request(GpuSimulation &simulation, const nedo::Vec3 &origin, const nedo::Vec3 &direction, float radius,
+               String &error);
+  // True once the requested pick has arrived; `out` then holds it (vertices relative to the body).
+  bool poll(nedo::PickResult &out);
+  [[nodiscard]] bool waiting() const;
+
+  static constexpr uint32_t kCapacity = 128; // vertices held by one grab at most
+
+private:
+  GpuPick() = default;
+
+  std::shared_ptr<nedo::gpu::Device> device_; // declared first: outlives the buffers
+  nedo::gpu::Buffer faces_;
+  nedo::gpu::Buffer result_;
+  std::shared_ptr<GpuReadbackMailbox> box_;
+  uint32_t face_count_ = 0;
+  uint32_t vertex_offset_ = 0;
+  uint32_t vertex_count_ = 0;
+  nedo::Vec3 origin_;
+  nedo::Vec3 direction_;
+  bool requested_ = false;
 };
 
 } // namespace godot

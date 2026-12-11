@@ -575,6 +575,22 @@ a second way to say the same thing; it can come later if per-scene solver settin
    `NedoGrabber` helper turns mouse input into these calls. Rig `interactive_pull.tscn`. Soft Recover
    holds its bodies flat while F is held (attachment targets on the flattened positions) and
    releases them on key-up: an instant flatten springs back in about 0.2 s, too fast to see.
+   *Done:* `nedo::Attachments` (energy term `kAttachment`, 0.5 k |x - target|^2, in
+   `cloth_gradient` / `cloth_energy` and `StepControl::attachments`); on the GPU one merged spring
+   per vertex (`pack_attachments`) read by `cloth_gradient.glsl` through a slot buffer re-uploaded
+   only when the set of attached vertices changes. `pin_stiffness` (0 keeps hard pins; above 0 the
+   pins become springs and the vertices are free in the solver's model). Grabbing:
+   `nedo::ray_pick` (nearest face hit from either side, then the vertices within `grab_radius` and
+   the hit face's corners, at most 128) and its GPU port `ray_pick.glsl` (four passes, read back
+   asynchronously by `GpuPick`); `grab(origin, direction)` -> signal `grabbed(point, distance)` or
+   `grab_missed()`, `drag_to(point)` (interpolated over the substeps), `release()`. The grab's
+   total stiffness is `grab_stiffness` per kilogram of the body (default 400 N/m/kg).
+   `set_attachments(vertices, targets, stiffness)` / `clear_attachments()` for springs from
+   script. `NedoGrabber` (C++ node; every rig gets one through `NedoRigUtil.add_camera`) casts the
+   mouse ray at every body, keeps the nearest hit and drags it at the hit's depth. Rig
+   `interactive_pull.tscn`; Soft Recover holds F to flatten. Tests: finite differences and a
+   solver test (`test_cloth.cpp`, `test_solver.cpp`), `test_ray_pick.cpp`, GPU checks
+   `cloth_gradient / attachments` and `ray_pick`, `tests/test_grab.gd` (and its GPU twin).
 5. Collider triangles in DAT: mesh colliders' triangles are appended to the contact snapshot as
    kinematic primitives (upstream `BodyDAT`), so DAT clips simulated motion against them; collider
    pairs among themselves are excluded; refresh when the collider moves past the budget. Golden
@@ -651,6 +667,16 @@ a second way to say the same thing; it can come later if per-scene solver settin
   inside its neighbour. Intersecting bodies cannot separate (DAT keeps them as they are), so they
   stopped recovering, later flattens compounded, and the fourth tore them apart. The rig now spaces
   them 0.7 m apart; positions set by script must not put a body inside another of its solver.
+
+- *Grabbing costs nothing measurable; the 3K-vertex curtain sustains about 190 fps while pulled:*
+  the interactive-pull curtain (3025 vertices, 6 iterations) takes about 7.7 ms of GPU time per
+  tick at rest and 10.3 ms while pulled (the moving cloth refreshes contacts more often), so 60
+  ticks a second fit with room to spare: 194 fps with vsync off (515 at rest). With vsync on the
+  dev machine's display runs at 50 Hz (an empty rig also shows 50 fps). With the ball and cube in
+  their own solver the rig shows about 35 fps at 50 Hz vsync (two solvers of about 8 ms each).
+- *A lifted coarse sheet falls into a standing heap:* released from 27 cm, the 13 x 13 test sheet
+  (3.3 cm cells) settles as a heap about 14 cm tall: its folds stand on each other. Finer sheets
+  collapse further.
 
 **Open questions**
 - Mesh colliders with many triangles (terrain, level geometry): a BVH per collider is fine for

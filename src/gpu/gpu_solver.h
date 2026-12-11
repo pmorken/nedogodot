@@ -106,13 +106,15 @@ private:
   bool allocate_contacts(godot::String &error);
   bool build_gates(godot::String &error);
   void ensure_colliders(const StepControl &control);
+  // Uploads the step's attachment springs; false when there are none.
+  bool upload_attachments(const StepControl &control);
   bool gate(Commands &commands, uint32_t mode, godot::String &error);
   void mark(Commands &commands, const char *stage);
   bool detect_gated(Commands &commands, const Buffer &x, godot::String &error);
   bool project(Commands &commands, const Buffer &proposed, godot::String &error);
   bool accept(Commands &commands, const Buffer &projected, bool write_update, godot::String &error);
   bool record_step(Commands &commands, bool separate_target, const PredictParams &predict_params,
-                   const BodyPlaneBuffers &body, bool has_pins, godot::String &error);
+                   const BodyPlaneBuffers &body, bool has_pins, bool has_attachments, godot::String &error);
 
   std::shared_ptr<Device> device_; // declared first: destroyed after every buffer below
   ClothModel model_;
@@ -141,6 +143,15 @@ private:
   Buffer pin_slot_;
   Buffer no_pin_slot_;
   Buffer pin_targets_;
+  // Attachment springs: the attached vertices' slots (re-uploaded when the set changes) and their
+  // merged targets and stiffness (uploaded every step).
+  std::vector<int32_t> attach_scratch_; // -1 per vertex (pack_attachments)
+  std::vector<int32_t> attach_vertices_;
+  std::vector<int32_t> attach_uploaded_; // vertices whose slots attach_slot_ holds
+  std::vector<float> attach_packed_;
+  Buffer attach_slot_;
+  Buffer attach_data_;
+  uint32_t attach_capacity_ = 0;
   Buffer colliders_;
   MeshPool mesh_pool_; // mesh colliders' triangles, re-packed when the set of meshes changes
   Buffer mesh_data_;

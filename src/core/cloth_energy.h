@@ -9,10 +9,13 @@
 //        + cloth contact barrier + lagged friction        on VT / EE pairs of a contact snapshot
 //        + sum_t w_t * Psi_snh(F_t)                       volumetric models: Stable Neo-Hookean
 //                                                         (replaces stretching and bending)
+//        + sum_a 0.5 * k_a |x_(v_a) - target_a|^2         attachment springs (compliant pins,
+//                                                         grabbing; not part of upstream NeDO)
 #pragma once
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 
 #include "cloth_model.h"
@@ -34,6 +37,27 @@ struct PhysicsParams {
                               // (accounted in the gravity term; not part of upstream NeDO)
 };
 
+// Attachment springs: spring a pulls vertex vertices[a] towards targets[a] with stiffness[a] (N/m).
+// A vertex may appear more than once (the springs add up).
+struct Attachments {
+  std::vector<int32_t> vertices;
+  std::vector<Vec3> targets;
+  std::vector<float> stiffness;
+
+  [[nodiscard]] size_t size() const { return vertices.size(); }
+  [[nodiscard]] bool empty() const { return vertices.empty(); }
+  void clear() {
+    vertices.clear();
+    targets.clear();
+    stiffness.clear();
+  }
+  void add(int32_t vertex, const Vec3 &target, float k) {
+    vertices.push_back(vertex);
+    targets.push_back(target);
+    stiffness.push_back(k);
+  }
+};
+
 // Per-vertex body contact planes: entries [v * shapes + s].
 struct BodyPlanes {
   size_t shapes = 0;
@@ -52,21 +76,24 @@ enum EnergyTerm : int {
   kClothContact,
   kClothFriction,
   kTetElasticity, // not one of upstream's 8 cloth terms (TetEnergy adds it on top)
+  kAttachment,    // attachment springs (not upstream)
   kTermCount
 };
 using EnergyTerms = std::array<double, kTermCount>;
 
 // Gradient of the incremental potential with respect to x (friction load is lagged, as upstream).
-// `body` and `cloth_pairs` may be null. Outputs `gradient` (resized to vertex count).
+// `body`, `cloth_pairs` and `attachments` may be null. Outputs `gradient` (resized to vertex count).
 template <typename T>
 void cloth_gradient(const ClothModel &model, const PhysicsParams &params, const std::vector<Vec3T<T>> &x,
                     const std::vector<Vec3T<T>> &inertial, const std::vector<Vec3T<T>> &current, const BodyPlanes *body,
-                    std::vector<Vec3T<T>> &gradient, const ContactPairs *cloth_pairs = nullptr);
+                    std::vector<Vec3T<T>> &gradient, const ContactPairs *cloth_pairs = nullptr,
+                    const Attachments *attachments = nullptr);
 
 template <typename T>
 EnergyTerms cloth_energy(const ClothModel &model, const PhysicsParams &params, const std::vector<Vec3T<T>> &x,
                          const std::vector<Vec3T<T>> &inertial, const std::vector<Vec3T<T>> &current,
-                         const BodyPlanes *body, const ContactPairs *cloth_pairs = nullptr);
+                         const BodyPlanes *body, const ContactPairs *cloth_pairs = nullptr,
+                         const Attachments *attachments = nullptr);
 
 double total(const EnergyTerms &terms);
 

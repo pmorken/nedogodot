@@ -24,7 +24,10 @@ STEPS = ("format", "build", "tidy", "unit", "godot", "gpu", "ruff", "gdscript")
 # Godot reports leaks and script errors on stderr/stdout but still exits 0; treat them as failures.
 GODOT_FAILURE_MARKERS = ("ObjectDB instance was leaked", "SCRIPT ERROR:", "ERROR: ")
 # Errors that tests trigger on purpose (error-path tests).
-GODOT_EXPECTED_ERRORS = ("NedoCloth3D: cloth model: non-manifold edge",)
+GODOT_EXPECTED_ERRORS = (
+    "NedoCloth3D: cloth model: non-manifold edge",
+    "NedoSoftBody3D.set_attachments: vertices and targets differ in size",
+)
 
 
 def find_tool(name: str) -> str | None:

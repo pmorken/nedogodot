@@ -9,6 +9,7 @@
 #include "contact_buffers.h"
 #include "gpu_device.h"
 #include "predict.h"
+#include "ray_pick.h"
 
 namespace nedo::gpu {
 
@@ -46,6 +47,9 @@ struct GradientInputs {
   const Buffer *current = nullptr;          // vec3[N], start-of-step positions (friction lag)
   BodyPlaneBuffers body;                    // shapes == 0: no body contact
   const ContactBuffers *contacts = nullptr; // cloth self-contact pairs (null: none)
+  // Attachment springs (pack_attachments): null for none.
+  const Buffer *attach_slot = nullptr; // int[N]: index into attach_data, or -1
+  const Buffer *attach_data = nullptr; // vec4[attached]: target, stiffness
 };
 
 // GPU nedo::cloth_gradient: dispatches stretching and bending into the element slots and (with
@@ -53,5 +57,17 @@ struct GradientInputs {
 // `gradient` (vec3[N]). The caller adds a barrier before reading `gradient` in a later dispatch.
 bool cloth_gradient(Device &device, Commands &commands, const ClothBuffers &cloth, const PhysicsParams &params,
                     const GradientInputs &inputs, const Buffer &gradient, godot::String &error);
+
+// GPU nedo::ray_pick over one body: `faces` (int[3 * face_count]) index `positions` directly;
+// the body's vertices are [vertex_offset, vertex_offset + vertex_count). Writes `result`
+// (pick_result_words(capacity) words); read it with decode_pick. Unlike the CPU, past `capacity`
+// the vertices kept are arbitrary ones, not the nearest.
+constexpr uint32_t kPickHeaderWords = 4;
+constexpr uint32_t pick_result_words(uint32_t capacity) { return kPickHeaderWords + 4 * capacity; }
+bool ray_pick(Device &device, Commands &commands, const Buffer &positions, const Buffer &faces, uint32_t face_count,
+              uint32_t vertex_offset, uint32_t vertex_count, const Vec3 &origin, const Vec3 &direction, float radius,
+              const Buffer &result, uint32_t capacity, godot::String &error);
+// Decodes a ray_pick result (vertices sorted by index, relative to vertex_offset).
+PickResult decode_pick(const uint32_t *words, size_t word_count, const Vec3 &origin, const Vec3 &direction);
 
 } // namespace nedo::gpu

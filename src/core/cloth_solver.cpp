@@ -226,7 +226,7 @@ StepStats ClothSolver::step(const StepControl &control) {
   std::vector<Vec3> projected;
   History next;
   for (int it = 0; it < config_.iterations; ++it) {
-    cloth_gradient(model_, physics_, candidate, inertial, positions_, body, gradient, pairs);
+    cloth_gradient(model_, physics_, candidate, inertial, positions_, body, gradient, pairs, control.attachments);
     optimizer_.forward(gradient, history_, model_.pinned, graph_, update, next, parallel_);
     for (size_t i = 0; i < n; ++i) {
       proposal[i] = candidate[i] + update[i];

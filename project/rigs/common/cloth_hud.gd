@@ -28,7 +28,7 @@ func _process(_delta: float) -> void:
 	var lines := PackedStringArray()
 	lines.append(
 		(
-			"FPS %d   (Esc: back to launcher, R: restart, B: GPU / CPU, W: weights)"
+			"FPS %d   (Esc: back, R: restart, B: GPU / CPU, W: weights, left drag: grab)"
 			% Engine.get_frames_per_second()
 		)
 	)

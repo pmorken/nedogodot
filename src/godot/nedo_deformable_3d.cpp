@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 #include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/core/class_db.hpp>
@@ -130,6 +131,12 @@ void NedoDeformable3D::leave_group(bool keep_state) {
 }
 
 void NedoDeformable3D::release_gpu() {
+  if (gpu_pick_) {
+    gpu_pick_.reset();
+    if (grab_.phase == GrabPhase::Waiting) {
+      grab_.phase = GrabPhase::Requested; // ask the next solver
+    }
+  }
   if (!gpu_render_) {
     return;
   }
@@ -187,6 +194,7 @@ void NedoDeformable3D::settings_changed() {
 }
 
 void NedoDeformable3D::reset_simulation() {
+  release();
   keep_state_ = false;
   handover_.reset();
   dirty_ = true;
@@ -581,6 +589,74 @@ void NedoDeformable3D::set_pinned_vertices(const PackedInt32Array &indices) {
   mark_dirty();
 }
 
+void NedoDeformable3D::set_pin_stiffness(float v) {
+  v = std::max(v, 0.0F);
+  const bool rebuild = (v > 0.0F) != (pin_stiffness_ > 0.0F);
+  pin_stiffness_ = v;
+  if (rebuild) {
+    keep_state_for_rebuild(); // the solver's hard pins change
+    mark_dirty();
+  }
+}
+
+void NedoDeformable3D::set_grab_stiffness(float v) { grab_stiffness_ = std::max(v, 0.0F); }
+
+void NedoDeformable3D::set_grab_radius(float v) { grab_radius_ = std::max(v, 0.0F); }
+
+// ------------------------------------------------------------------------------------------------
+// Grabbing
+// ------------------------------------------------------------------------------------------------
+
+void NedoDeformable3D::grab(const Vector3 &ray_origin, const Vector3 &ray_direction) {
+  if (ray_direction.length_squared() == 0.0) {
+    return;
+  }
+  grab_ = GrabState{};
+  grab_.phase = GrabPhase::Requested;
+  grab_.origin = to_nedo(ray_origin);
+  grab_.direction = to_nedo(ray_direction);
+}
+
+void NedoDeformable3D::drag_to(const Vector3 &point) {
+  grab_.drag = to_nedo(point);
+  grab_.dragged = true;
+}
+
+void NedoDeformable3D::release() { grab_ = GrabState{}; }
+
+Vector3 NedoDeformable3D::get_grab_point() const { return to_godot(grab_.point); }
+
+bool NedoDeformable3D::set_attachments(const PackedInt32Array &vertices, const PackedVector3Array &targets,
+                                       float stiffness) {
+  const int count = get_simulated_vertex_count();
+  if (vertices.size() != targets.size()) {
+    UtilityFunctions::push_error(get_class() + ".set_attachments: vertices and targets differ in size");
+    return false;
+  }
+  nedo::Attachments springs;
+  for (int64_t i = 0; i < vertices.size(); ++i) {
+    if (vertices[i] < 0 || vertices[i] >= count) {
+      UtilityFunctions::push_error(get_class() + ".set_attachments: vertex index out of range");
+      return false;
+    }
+    springs.add(vertices[i], to_nedo(targets[i]), std::max(stiffness, 0.0F));
+  }
+  script_springs_ = std::move(springs);
+  return true;
+}
+
+void NedoDeformable3D::clear_attachments() { script_springs_.clear(); }
+
+PackedInt32Array NedoDeformable3D::get_grabbed_vertices() const {
+  PackedInt32Array out;
+  if (grab_.phase == GrabPhase::Active) {
+    for (const int32_t v : grab_.vertices) {
+      out.push_back(v);
+    }
+  }
+  return out;
+}
+
 void NedoDeformable3D::set_iterations(int v) {
   config_.iterations = std::clamp(v, 1, 100);
   settings_changed();
@@ -700,6 +776,26 @@ void NedoDeformable3D::_bind_methods() {
   ClassDB::bind_method(D_METHOD("get_active_backend"), &NedoDeformable3D::get_active_backend);
   ClassDB::bind_method(D_METHOD("set_pinned_vertices", "indices"), &NedoDeformable3D::set_pinned_vertices);
   ClassDB::bind_method(D_METHOD("get_pinned_vertices"), &NedoDeformable3D::get_pinned_vertices);
+  ClassDB::bind_method(D_METHOD("set_pin_stiffness", "value"), &NedoDeformable3D::set_pin_stiffness);
+  ClassDB::bind_method(D_METHOD("get_pin_stiffness"), &NedoDeformable3D::get_pin_stiffness);
+  ClassDB::bind_method(D_METHOD("set_grab_stiffness", "value"), &NedoDeformable3D::set_grab_stiffness);
+  ClassDB::bind_method(D_METHOD("get_grab_stiffness"), &NedoDeformable3D::get_grab_stiffness);
+  ClassDB::bind_method(D_METHOD("set_grab_radius", "value"), &NedoDeformable3D::set_grab_radius);
+  ClassDB::bind_method(D_METHOD("get_grab_radius"), &NedoDeformable3D::get_grab_radius);
+  ClassDB::bind_method(D_METHOD("grab", "ray_origin", "ray_direction"), &NedoDeformable3D::grab);
+  ClassDB::bind_method(D_METHOD("drag_to", "point"), &NedoDeformable3D::drag_to);
+  ClassDB::bind_method(D_METHOD("release"), &NedoDeformable3D::release);
+  ClassDB::bind_method(D_METHOD("is_grabbed"), &NedoDeformable3D::is_grabbed);
+  ClassDB::bind_method(D_METHOD("is_grab_pending"), &NedoDeformable3D::is_grab_pending);
+  ClassDB::bind_method(D_METHOD("get_grab_point"), &NedoDeformable3D::get_grab_point);
+  ClassDB::bind_method(D_METHOD("get_grab_distance"), &NedoDeformable3D::get_grab_distance);
+  ClassDB::bind_method(D_METHOD("get_grabbed_vertices"), &NedoDeformable3D::get_grabbed_vertices);
+  ClassDB::bind_method(D_METHOD("set_attachments", "vertices", "targets", "stiffness"),
+                       &NedoDeformable3D::set_attachments);
+  ClassDB::bind_method(D_METHOD("clear_attachments"), &NedoDeformable3D::clear_attachments);
+  ClassDB::bind_method(D_METHOD("get_attachment_count"), &NedoDeformable3D::get_attachment_count);
+  ADD_SIGNAL(MethodInfo("grabbed", PropertyInfo(Variant::VECTOR3, "point"), PropertyInfo(Variant::FLOAT, "distance")));
+  ADD_SIGNAL(MethodInfo("grab_missed"));
 
   ClassDB::bind_method(D_METHOD("set_iterations", "value"), &NedoDeformable3D::set_iterations);
   ClassDB::bind_method(D_METHOD("get_iterations"), &NedoDeformable3D::get_iterations);
@@ -759,6 +855,13 @@ void NedoDeformable3D::_bind_methods() {
   ADD_GROUP("Pins", "");
   ADD_PROPERTY(PropertyInfo(Variant::PACKED_INT32_ARRAY, "pinned_vertices"), "set_pinned_vertices",
                "get_pinned_vertices");
+  ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "pin_stiffness", PROPERTY_HINT_RANGE, "0,100000,0.1,or_greater,suffix:N/m"),
+               "set_pin_stiffness", "get_pin_stiffness");
+  ADD_GROUP("Grab", "grab_");
+  ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "grab_stiffness", PROPERTY_HINT_RANGE, "0,10000,1,or_greater"),
+               "set_grab_stiffness", "get_grab_stiffness");
+  ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "grab_radius", PROPERTY_HINT_RANGE, "0,0.5,0.001,or_greater,suffix:m"),
+               "set_grab_radius", "get_grab_radius");
 
   ADD_GROUP("Solver", "");
   ADD_PROPERTY(PropertyInfo(Variant::INT, "iterations", PROPERTY_HINT_RANGE, "1,100,1"), "set_iterations",

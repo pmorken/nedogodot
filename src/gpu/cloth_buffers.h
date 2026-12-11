@@ -5,6 +5,7 @@
 
 #include <vector>
 
+#include "cloth_energy.h"
 #include "cloth_model.h"
 #include "colliders.h"
 #include "gpu_device.h"
@@ -63,5 +64,12 @@ struct MeshPool {
 // need the pool their mesh is packed in.
 constexpr size_t kColliderFloats = 44;
 std::vector<float> pack_colliders(const std::vector<Collider> &colliders, const MeshPool *pool = nullptr);
+
+// Attachment springs as cloth_gradient.glsl reads them: one entry per attached vertex (springs on
+// the same vertex merged: k = sum k_a, target = sum k_a t_a / k, which gives the same gradient),
+// `vertices` in first-seen order and `data` a vec4 (target, k) per vertex. `slot_scratch` has one
+// entry per model vertex, all -1; it is left that way.
+void pack_attachments(const Attachments &springs, std::vector<int32_t> &slot_scratch, std::vector<int32_t> &vertices,
+                      std::vector<float> &data);
 
 } // namespace nedo::gpu

@@ -96,6 +96,10 @@ static func add_camera(parent: Node, target: Vector3, distance: float) -> NedoOr
 	camera.target = target
 	camera.distance = distance
 	parent.add_child(camera)
+	# Every rig can grab its bodies with the left mouse button.
+	var grabber := NedoGrabber.new()
+	grabber.name = "Grabber"
+	parent.add_child(grabber)
 	return camera
 
 

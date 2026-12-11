@@ -25,6 +25,7 @@
 #include "godot_parallel.h"
 #include "gpu_cloth_backend.h"
 #include "nedo_deformable_3d.h"
+#include "ray_pick.h"
 #include "tet_model.h"
 
 namespace godot {
@@ -371,15 +372,24 @@ void BodyGroup::set_full_state(const nedo::SolverState &state) {
 }
 
 bool BodyGroup::merge_models(nedo::ClothModel &out, std::vector<size_t> &offsets) const {
-  if (members_.size() == 1) {
-    out = members_[0]->model_;
-    offsets = {0};
-    return true;
-  }
+  // Compliant pins (pin_stiffness > 0) are springs, not the solver's hard pins.
+  std::vector<nedo::ClothModel> unpinned;
+  unpinned.reserve(members_.size());
   std::vector<const nedo::ClothModel *> parts;
   parts.reserve(members_.size());
   for (const NedoDeformable3D *member : members_) {
-    parts.push_back(&member->model_);
+    if (member->pin_stiffness_ > 0.0F) {
+      unpinned.push_back(member->model_);
+      std::fill(unpinned.back().pinned.begin(), unpinned.back().pinned.end(), 0);
+      parts.push_back(&unpinned.back());
+    } else {
+      parts.push_back(&member->model_);
+    }
+  }
+  if (parts.size() == 1) {
+    out = *parts[0];
+    offsets = {0};
+    return true;
   }
   return nedo::merge_models(parts, out, &offsets).ok();
 }
@@ -597,6 +607,7 @@ void BodyGroup::run(int substeps) {
   collider_previous_ = collider_current_;
   collider_current_.clear();
   tick_gathered_ = false;
+  resolve_grabs();
 
   const auto start = Clock::now();
   const NedoDeformable3D *lead = members_[0];
@@ -609,6 +620,7 @@ void BodyGroup::run(int substeps) {
     nedo::StepControl control;
     control.pin_targets = &pin_targets_;
     control.colliders = &colliders_;
+    control.attachments = attachments_.empty() ? nullptr : &attachments_;
     if (gpu_) {
       gpu_->solver().physics().gravity = physics.gravity;
       gpu_->solver().physics().external_acceleration = physics.external_acceleration;
@@ -769,11 +781,101 @@ bool BodyGroup::member_bounds(AABB &out) const {
 
 void BodyGroup::update_pin_targets(double fraction) {
   pin_targets_.clear();
-  for (const NedoDeformable3D *member : members_) {
+  attachments_.clear();
+  const auto f = static_cast<float>(fraction);
+  for (const Placed &where : placed_) {
+    const NedoDeformable3D *member = where.body;
+    const auto offset = static_cast<int32_t>(where.offset);
     const Transform3D xform =
         member->node_previous_.interpolate_with(member->node_current_, static_cast<real_t>(fraction));
     for (const int32_t p : member->pin_indices_) {
-      pin_targets_.push_back(to_nedo(xform.xform(to_godot(member->rest_local_[static_cast<size_t>(p)]))));
+      const nedo::Vec3 target = to_nedo(xform.xform(to_godot(member->rest_local_[static_cast<size_t>(p)])));
+      if (member->pin_stiffness_ > 0.0F) {
+        attachments_.add(offset + p, target, member->pin_stiffness_);
+      } else {
+        pin_targets_.push_back(target);
+      }
+    }
+    const nedo::Attachments &script = member->script_springs_;
+    for (size_t a = 0; a < script.size(); ++a) {
+      if (static_cast<size_t>(script.vertices[a]) < where.count) {
+        attachments_.add(offset + script.vertices[a], script.targets[a], script.stiffness[a]);
+      }
+    }
+    const NedoDeformable3D::GrabState &grab = member->grab_;
+    if (grab.phase == NedoDeformable3D::GrabPhase::Active && !grab.vertices.empty()) {
+      double mass = 0.0;
+      for (const float m : member->model_.vertex_mass) {
+        mass += m;
+      }
+      const auto k = static_cast<float>(member->grab_stiffness_ * mass / static_cast<double>(grab.vertices.size()));
+      const nedo::Vec3 drag = grab.drag_previous + f * (grab.drag_current - grab.drag_previous);
+      for (size_t i = 0; i < grab.vertices.size(); ++i) {
+        attachments_.add(offset + grab.vertices[i], drag + grab.offsets[i], k);
+      }
+    }
+  }
+}
+
+void BodyGroup::resolve_grabs() {
+  for (const Placed &where : placed_) {
+    NedoDeformable3D *member = where.body;
+    NedoDeformable3D::GrabState &grab = member->grab_;
+    using Phase = NedoDeformable3D::GrabPhase;
+    nedo::PickResult pick;
+    bool arrived = false;
+    if (grab.phase == Phase::Requested) {
+      if (gpu_) {
+        if (!member->gpu_pick_) {
+          member->gpu_pick_ = GpuPick::create(*gpu_, member->model_.faces, where.offset, where.count);
+        }
+        String error;
+        if (member->gpu_pick_->request(*gpu_, grab.origin, grab.direction, member->grab_radius_, error)) {
+          grab.phase = Phase::Waiting;
+        } else {
+          member->last_error_ = member->get_class() + ": " + error;
+          grab.phase = Phase::None;
+        }
+      } else {
+        std::vector<nedo::Vec3> positions;
+        slice_into(positions, cpu_->positions(), where.offset, where.count);
+        pick = nedo::ray_pick(positions, member->model_.faces, grab.origin, grab.direction, member->grab_radius_,
+                              GpuPick::kCapacity);
+        arrived = true;
+      }
+    } else if (grab.phase == Phase::Waiting && member->gpu_pick_) {
+      arrived = member->gpu_pick_->poll(pick);
+    }
+    if (arrived) {
+      if (pick.hit) {
+        grab.phase = Phase::Active;
+        grab.point = pick.point;
+        grab.distance = pick.distance;
+        grab.vertices = pick.vertices;
+        grab.offsets.clear();
+        for (const nedo::Vec3 &p : pick.positions) {
+          grab.offsets.push_back(p - pick.point);
+        }
+        if (!grab.dragged) {
+          grab.drag = pick.point; // else keep a drag_to() made while the pick was on its way
+        }
+        grab.drag_previous = pick.point;
+        grab.drag_current = pick.point;
+        member->emit_signal("grabbed", to_godot(pick.point), pick.distance);
+      } else {
+        grab.phase = Phase::None;
+        member->emit_signal("grab_missed");
+      }
+    }
+    if (grab.phase == Phase::Active) {
+      const bool valid = std::all_of(grab.vertices.begin(), grab.vertices.end(),
+                                     [&](int32_t v) { return static_cast<size_t>(v) < where.count; });
+      if (!valid) {
+        member->grab_ = NedoDeformable3D::GrabState{}; // the body was rebuilt with fewer vertices
+        continue;
+      }
+      grab.drag_previous = grab.drag_current;
+      grab.drag_current = grab.drag;
     }
   }
 }

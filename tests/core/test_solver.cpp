@@ -1,4 +1,5 @@
 #include "cloth_solver.h"
+#include "mesh_builders.h"
 
 #include <cmath>
 
@@ -208,4 +209,51 @@ TEST_CASE("solver without self-collision free-falls under gravity") {
     CHECK(p.y == doctest::Approx(-0.5F * 9.81F * t * t).epsilon(0.1));
   }
   CHECK(length(solver.positions()[1] - solver.positions()[0]) == doctest::Approx(0.1F).epsilon(0.01));
+}
+
+TEST_CASE("a vertex held by an attachment spring follows its moving target") {
+  // A 20 cm sheet hangs from two compliant corner springs; a third spring grabs the opposite
+  // corner and lifts it 10 cm over 0.5 s.
+  ClothModel model;
+  REQUIRE(make_grid_cloth(11, 0.2F, ClothMaterial{}, model).ok());
+  SolverConfig config;
+  config.iterations = 10;
+  ClothSolver solver(model, weights(), PhysicsParams{}, config);
+  const int32_t corner_a = 0;
+  const int32_t corner_b = 10;
+  const int32_t grabbed = 120;
+  const float k = 200.0F;
+  Attachments springs;
+  springs.add(corner_a, model.rest[corner_a], k);
+  springs.add(corner_b, model.rest[corner_b], k);
+  springs.add(grabbed, model.rest[grabbed], k);
+  StepControl control;
+  control.attachments = &springs;
+  const int steps = 150;
+  for (int s = 1; s <= steps; ++s) {
+    springs.targets[2] = model.rest[grabbed] + Vec3{0, 0.1F * static_cast<float>(s) / steps, 0};
+    solver.step(control);
+    REQUIRE(count_intersections(solver.positions(), model.faces, model.edges) == 0);
+  }
+  for (int s = 0; s < 60; ++s) { // settle at the final target
+    solver.step(control);
+  }
+  // Each spring holds about a third of the sheet's weight: sag = weight / (3 k), well under 1 mm.
+  double mass = 0.0;
+  for (const float m : model.vertex_mass) {
+    mass += m;
+  }
+  const double sag = mass * 9.81 / (3.0 * k);
+  CAPTURE(sag);
+  for (size_t a = 0; a < springs.size(); ++a) {
+    const Vec3 &p = solver.positions()[static_cast<size_t>(springs.vertices[a])];
+    CAPTURE(a);
+    CHECK(length(p - springs.targets[a]) < 3.0 * sag + 1e-3);
+  }
+  // Without the springs the sheet falls.
+  StepControl free_fall;
+  for (int s = 0; s < 30; ++s) {
+    solver.step(free_fall);
+  }
+  CHECK(solver.positions()[grabbed].y < springs.targets[2].y - 0.02F);
 }

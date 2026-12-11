@@ -61,6 +61,8 @@ struct StepControl {
   // Analytic colliders; when non-empty they replace `body` with planes built at the start-of-step
   // positions (as upstream queries body contact once per step).
   const std::vector<Collider> *colliders = nullptr;
+  // Attachment springs (compliant pins, grabbing), targets at the end of the step (may be null).
+  const Attachments *attachments = nullptr;
 };
 
 // Complete dynamic state, for save/restore and step-by-step comparison against references.

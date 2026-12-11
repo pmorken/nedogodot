@@ -248,6 +248,35 @@ void GpuClothSolver::ensure_colliders(const StepControl &control) {
   colliders_.upload(packed.data(), static_cast<uint32_t>(packed.size() * sizeof(float)));
 }
 
+bool GpuClothSolver::upload_attachments(const StepControl &control) {
+  const Attachments *springs = control.attachments;
+  if (springs == nullptr || springs->empty()) {
+    return false;
+  }
+  if (attach_scratch_.size() != n_) {
+    attach_scratch_.assign(n_, -1);
+    attach_slot_ = Buffer::from_ints(*device_, attach_scratch_);
+    attach_uploaded_.clear();
+  }
+  pack_attachments(*springs, attach_scratch_, attach_vertices_, attach_packed_);
+  if (attach_vertices_ != attach_uploaded_) {
+    // Clear the old slots, set the new ones (a grab or release: rare).
+    std::vector<int32_t> slots(n_, -1);
+    for (size_t i = 0; i < attach_vertices_.size(); ++i) {
+      slots[static_cast<size_t>(attach_vertices_[i])] = static_cast<int32_t>(i);
+    }
+    attach_slot_.upload(slots.data(), static_cast<uint32_t>(slots.size() * sizeof(int32_t)));
+    attach_uploaded_ = attach_vertices_;
+  }
+  const auto count = static_cast<uint32_t>(attach_vertices_.size());
+  if (count > attach_capacity_) {
+    attach_capacity_ = std::max(count, 2 * attach_capacity_);
+    attach_data_ = Buffer(*device_, attach_capacity_ * 4 * static_cast<uint32_t>(sizeof(float)));
+  }
+  attach_data_.upload(attach_packed_.data(), static_cast<uint32_t>(attach_packed_.size() * sizeof(float)));
+  return true;
+}
+
 bool GpuClothSolver::gate(Commands &commands, uint32_t mode, godot::String &error) {
   const Kernel *kernel = device_->kernel("solver_gate", error);
   if (kernel == nullptr) {
@@ -324,6 +353,7 @@ bool GpuClothSolver::accept(Commands &commands, const Buffer &projected, bool wr
 
 bool GpuClothSolver::step(const StepControl &control, godot::String &error) {
   ensure_colliders(control);
+  const bool has_attachments = upload_attachments(control);
   const bool has_pins = !pin_indices_.empty() && control.pin_targets != nullptr;
   if (has_pins) {
     pin_targets_.upload(control.pin_targets->data(), static_cast<uint32_t>(pin_indices_.size() * sizeof(Vec3)));
@@ -349,13 +379,14 @@ bool GpuClothSolver::step(const StepControl &control, godot::String &error) {
   bool ok = false;
   {
     Commands commands(*device_);
-    ok = record_step(commands, separate_target, predict_params, body, has_pins, error);
+    ok = record_step(commands, separate_target, predict_params, body, has_pins, has_attachments, error);
   }
   return ok;
 }
 
 bool GpuClothSolver::record_step(Commands &commands, bool separate_target, const PredictParams &predict_params,
-                                 const BodyPlaneBuffers &body, bool has_pins, godot::String &error) {
+                                 const BodyPlaneBuffers &body, bool has_pins, bool has_attachments,
+                                 godot::String &error) {
   Device &d = *device_;
   const Kernel *copy = d.kernel("copy_uint", error);
   const Kernel *propose = copy != nullptr ? d.kernel("solver_propose", error) : nullptr;
@@ -451,6 +482,10 @@ bool GpuClothSolver::record_step(Commands &commands, bool separate_target, const
   inputs.current = &positions_;
   inputs.body = body;
   inputs.contacts = self_collision ? contacts_.get() : nullptr;
+  if (has_attachments) {
+    inputs.attach_slot = &attach_slot_;
+    inputs.attach_data = &attach_data_;
+  }
   const CountPush propose_push{n_, 0, {0, 0}};
   network_state_->max_log_scale = max_log_scale(config_);
   for (int it = 0; it < config_.iterations; ++it) {

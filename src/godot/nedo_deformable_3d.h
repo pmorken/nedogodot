@@ -13,7 +13,9 @@
 // Switching backend or weights at runtime carries the simulation state over.
 // The solver lives in a BodyGroup (body_group.h): the body's own, or one shared with other bodies
 // (cloth or soft) of the same settings (share_solver).
-// Pinned vertices follow the node's transform. Colliders are the CollisionShape3D children of
+// Pinned vertices follow the node's transform: exactly (pin_stiffness 0), or pulled by springs.
+// grab() / drag_to() / release() hold the vertices around a ray's hit point with springs (mouse
+// grabbing, see NedoGrabber). Colliders are the CollisionShape3D children of
 // CollisionObject3D nodes whose collision layer intersects `collision_mask` (sphere, capsule,
 // box and world-boundary shapes).
 #pragma once
@@ -35,6 +37,7 @@ namespace godot {
 
 class BodyGroup;
 class GpuBodyRender;
+class GpuPick;
 
 class NedoDeformable3D : public MeshInstance3D {
   GDCLASS(NedoDeformable3D, MeshInstance3D)
@@ -65,6 +68,18 @@ public:
   // Indices into the source vertices (the cloth mesh's vertices, the tet mesh's vertices).
   void set_pinned_vertices(const PackedInt32Array &indices);
   [[nodiscard]] PackedInt32Array get_pinned_vertices() const { return pinned_vertices_; }
+  // 0 (default): pinned vertices follow their pins exactly. Above 0: each is pulled towards its
+  // pin by a spring of this stiffness (N/m), so pins can give, and the pinned vertices take part
+  // in the simulation (switching between 0 and non-zero rebuilds the solver, keeping its state).
+  void set_pin_stiffness(float v);
+  [[nodiscard]] float get_pin_stiffness() const { return pin_stiffness_; }
+  // Grabbing: the springs' total stiffness per kilogram of the body (N/m/kg, so light and heavy
+  // bodies follow alike: 400 lets a hanging body sag g / 400, about 2.5 cm), and the radius around
+  // the hit point within which vertices are held (besides the hit face's corners).
+  void set_grab_stiffness(float v);
+  [[nodiscard]] float get_grab_stiffness() const { return grab_stiffness_; }
+  void set_grab_radius(float v);
+  [[nodiscard]] float get_grab_radius() const { return grab_radius_; }
 
   void set_iterations(int v);
   [[nodiscard]] int get_iterations() const { return config_.iterations; }
@@ -129,6 +144,29 @@ public:
   [[nodiscard]] PackedVector3Array get_rendered_positions() const;
   [[nodiscard]] PackedVector3Array get_rendered_normals() const;
   [[nodiscard]] String get_last_error() const { return last_error_; }
+
+  // Grabs the body where the ray (world space) first hits its surface, at the next tick (on the
+  // GPU a frame or two later: the hit is read back asynchronously). Then emits `grabbed(point,
+  // distance)` and holds the vertices there, or emits `grab_missed()`. A new grab replaces the old.
+  void grab(const Vector3 &ray_origin, const Vector3 &ray_direction);
+  // Moves the grab's target: the grabbed vertices are pulled to keep their offsets from `point`.
+  void drag_to(const Vector3 &point);
+  void release();
+  [[nodiscard]] bool is_grabbed() const { return grab_.phase == GrabPhase::Active; }
+  [[nodiscard]] bool is_grab_pending() const {
+    return grab_.phase == GrabPhase::Requested || grab_.phase == GrabPhase::Waiting;
+  }
+  // Where the ray hit, and the distance along it (in units of the direction's length).
+  [[nodiscard]] Vector3 get_grab_point() const;
+  [[nodiscard]] float get_grab_distance() const { return grab_.distance; }
+  [[nodiscard]] PackedInt32Array get_grabbed_vertices() const;
+
+  // Springs from script: pulls each simulated vertex `vertices[i]` towards `targets[i]` (world
+  // space) with `stiffness` (N/m), until replaced or cleared (e.g. holding a shape, then letting go).
+  // False if the sizes differ or an index is out of range.
+  bool set_attachments(const PackedInt32Array &vertices, const PackedVector3Array &targets, float stiffness);
+  void clear_attachments();
+  [[nodiscard]] int get_attachment_count() const { return static_cast<int>(script_springs_.size()); }
 
 protected:
   static void _bind_methods();
@@ -195,6 +233,21 @@ protected:
   String last_error_;
 
 private:
+  enum class GrabPhase { None, Requested, Waiting, Active };
+  struct GrabState {
+    GrabPhase phase = GrabPhase::None;
+    nedo::Vec3 origin;
+    nedo::Vec3 direction;
+    nedo::Vec3 point;
+    float distance = 0.0F;
+    std::vector<int32_t> vertices;   // simulated vertices held
+    std::vector<nedo::Vec3> offsets; // their offsets from the hit point when grabbed
+    nedo::Vec3 drag;                 // requested target
+    bool dragged = false;            // drag_to() was called since the grab
+    nedo::Vec3 drag_previous;        // target at the start and end of the current tick
+    nedo::Vec3 drag_current;
+  };
+
   struct ColliderSource {
     uint64_t shape_id = 0;
     Transform3D previous;
@@ -219,6 +272,12 @@ private:
   Vector3 external_acceleration_;
   uint32_t collision_mask_ = 1;
   bool share_solver_ = true;
+  float pin_stiffness_ = 0.0F;
+  float grab_stiffness_ = 400.0F;
+  float grab_radius_ = 0.03F;
+  GrabState grab_;
+  nedo::Attachments script_springs_;  // set_attachments (body-local vertex indices)
+  std::unique_ptr<GpuPick> gpu_pick_; // GPU groups: the grab's ray query
 
   // Runtime.
   bool dirty_ = true;
