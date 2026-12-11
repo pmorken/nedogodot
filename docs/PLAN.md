@@ -572,7 +572,9 @@ a second way to say the same thing; it can come later if per-scene solver settin
    finite-difference tests), used for compliant pins (`pin_stiffness`; 0 keeps hard pins) and for
    grabbing: `grab(ray)` picks the nearest surface point by a small GPU ray query read back
    asynchronously (a frame late, no stall), `drag_to(point)` moves the target, `release()`. A
-   `NedoGrabber` helper turns mouse input into these calls. Rig `interactive_pull.tscn`.
+   `NedoGrabber` helper turns mouse input into these calls. Rig `interactive_pull.tscn`. Soft Recover
+   holds its bodies flat while F is held (attachment targets on the flattened positions) and
+   releases them on key-up: an instant flatten springs back in about 0.2 s, too fast to see.
 5. Collider triangles in DAT: mesh colliders' triangles are appended to the contact snapshot as
    kinematic primitives (upstream `BodyDAT`), so DAT clips simulated motion against them; collider
    pairs among themselves are excluded; refresh when the collider moves past the budget. Golden
