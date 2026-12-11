@@ -151,6 +151,21 @@ boundaries keep the contact planes only (they are round or unbounded, and cannot
 - When the set of colliders in DAT changes (one comes within 0.5 m, or leaves), the GPU solver
   rebuilds its contact buffers and reads the colliders' state back: a short stall.
 
+## Contact signals
+
+A body reports the colliders it touches: `collider_entered(node)` and `collider_exited(node)` when
+that changes, and `get_colliders_in_contact()` for the current set. `node` is the collision object
+(StaticBody3D, AnimatableBody3D, RigidBody3D, ...) whose shape is touched; several shapes of one
+body count as one.
+
+- **Touching** means a simulated vertex ends the physics tick within 1.5 x `collider_radius` of the
+  collider's surface (the contact force acts within 1 x).
+- **On the GPU the signals come a frame or two late** (the counts are read back asynchronously) and
+  sample every frame or two, so a very brief touch (a bounce) can be missed, or a resting body that
+  bounces be reported as leaving and touching again.
+- Bodies sharing a solver each report their own contacts.
+- A collider waiting to join DAT (it crosses the cloth) touches nothing until it joins.
+
 ## Reading GPU positions stalls the game
 
 With the GPU backend (the default), a cloth or soft body lives in graphics memory and is drawn

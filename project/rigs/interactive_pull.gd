@@ -53,6 +53,9 @@ func _ready() -> void:
 	cube.size = Vector3(0.2, 0.2, 0.2)
 	cube.resolution = 6
 	cube.material_preset = NedoSoftBody3D.PRESET_SOFT_RUBBER
+	# The gel's Poisson's ratio (soft rubber's is 0.4): bodies whose ratios differ cannot share a
+	# solver, and sharing one with the ball costs about as much as the ball alone.
+	cube.poisson_ratio = 0.45
 	cube.damping = 2.0
 	cube.surface_material = NedoRigUtil.solid_material(Color(0.45, 0.8, 0.4))
 	cube.position = Vector3(0.95, 0.101, -0.1)

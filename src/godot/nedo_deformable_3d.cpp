@@ -6,6 +6,7 @@
 
 #include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/core/class_db.hpp>
+#include <godot_cpp/core/object.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
 #include "body_group.h"
@@ -727,6 +728,35 @@ void NedoDeformable3D::set_collision_mask(uint32_t mask) {
   settings_changed();
 }
 
+TypedArray<Node3D> NedoDeformable3D::get_colliders_in_contact() const {
+  TypedArray<Node3D> out;
+  for (const uint64_t id : contacts_) {
+    if (auto *node = Object::cast_to<Node3D>(ObjectDB::get_instance(ObjectID(id)))) {
+      out.push_back(node);
+    }
+  }
+  return out;
+}
+
+void NedoDeformable3D::set_contacts(const std::vector<uint64_t> &touching) {
+  const std::vector<uint64_t> before = contacts_;
+  contacts_ = touching;
+  for (const uint64_t id : before) {
+    if (std::find(touching.begin(), touching.end(), id) == touching.end()) {
+      if (auto *node = Object::cast_to<Node3D>(ObjectDB::get_instance(ObjectID(id)))) {
+        emit_signal("collider_exited", node);
+      }
+    }
+  }
+  for (const uint64_t id : touching) {
+    if (std::find(before.begin(), before.end(), id) == before.end()) {
+      if (auto *node = Object::cast_to<Node3D>(ObjectDB::get_instance(ObjectID(id)))) {
+        emit_signal("collider_entered", node);
+      }
+    }
+  }
+}
+
 void NedoDeformable3D::set_colliders_in_dat(bool enabled) {
   colliders_in_dat_ = enabled;
   settings_changed();
@@ -834,6 +864,11 @@ void NedoDeformable3D::_bind_methods() {
   ClassDB::bind_method(D_METHOD("get_collision_mask"), &NedoDeformable3D::get_collision_mask);
   ClassDB::bind_method(D_METHOD("set_colliders_in_dat", "enabled"), &NedoDeformable3D::set_colliders_in_dat);
   ClassDB::bind_method(D_METHOD("get_colliders_in_dat"), &NedoDeformable3D::get_colliders_in_dat);
+  ClassDB::bind_method(D_METHOD("get_colliders_in_contact"), &NedoDeformable3D::get_colliders_in_contact);
+  ADD_SIGNAL(
+      MethodInfo("collider_entered", PropertyInfo(Variant::OBJECT, "collider", PROPERTY_HINT_RESOURCE_TYPE, "Node3D")));
+  ADD_SIGNAL(
+      MethodInfo("collider_exited", PropertyInfo(Variant::OBJECT, "collider", PROPERTY_HINT_RESOURCE_TYPE, "Node3D")));
 
   ClassDB::bind_method(D_METHOD("set_share_solver", "enabled"), &NedoDeformable3D::set_share_solver);
   ClassDB::bind_method(D_METHOD("get_share_solver"), &NedoDeformable3D::get_share_solver);

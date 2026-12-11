@@ -30,6 +30,18 @@ const SOFT_BENCH_LOG_HEADER := (
 	"date,device,bodies,solvers,vertices,resolution,state,iterations,substeps,frame_ms,record_ms,"
 	+ "dispatches,detections_per_frame"
 )
+## Phase 4 rigs run as they are (the GPU backend, their own settings): [scene, frames to wait,
+## frames to measure]. The rotating sphere is measured while it turns.
+const SCENE_BENCH := [
+	["rotating_sphere_layers", 120, 240],
+	["interactive_pull", 120, 180],
+	["collider_sweep", 120, 180],
+	["cloth_on_softbody", 120, 180],
+]
+const SCENE_BENCH_LOG := "user://nedo_scene_benchmarks.csv"
+const SCENE_BENCH_LOG_HEADER := (
+	"date,device,scene,simulated_vertices,solvers,gpu_ms_mean,gpu_ms_max,fps_mean"
+)
 ## Whole-frame benchmark results accumulate here, one row per run, to compare builds over time.
 const BENCH_LOG := "user://nedo_benchmarks.csv"
 const BENCH_LOG_HEADER := (
@@ -43,6 +55,7 @@ func _ready() -> void:
 	%RunButton.pressed.connect(_run_checks)
 	%BenchButton.pressed.connect(_run_benchmark)
 	%SoftBenchButton.pressed.connect(_run_soft_benchmark)
+	%SceneBenchButton.pressed.connect(_run_scene_benchmark)
 	%SolverButton.pressed.connect(_run_solver_checks)
 	_show_device()
 
@@ -435,3 +448,97 @@ func _log_soft_benchmark(device: String, bodies: int, state: String, r: Dictiona
 		)
 	)
 	file.close()
+
+
+func _run_scene_benchmark() -> void:
+	%SceneBenchButton.disabled = true
+	_line(
+		(
+			"
+[b]Phase 4 scenes[/b] (each rig as it is, on the GPU: GPU time per tick summed over its"
+			+ " solvers, measured after it has run a while). Rows are appended to %s"
+		)
+		% ProjectSettings.globalize_path(SCENE_BENCH_LOG)
+	)
+	_line("[code]scene                      verts  solvers   GPU ms/tick (mean / max)   fps[/code]")
+	var device: String = NedoGpuDiagnostics.get_device_info()["device_name"]
+	for entry in SCENE_BENCH:
+		var scene_name: String = entry[0]
+		_status("Running %s..." % scene_name)
+		var rig: Node = load("res://rigs/%s.tscn" % scene_name).instantiate()
+		add_child(rig)
+		for i in int(entry[1]):
+			await get_tree().process_frame
+		var total := 0.0
+		var worst := 0.0
+		var fps := 0.0
+		var samples := 0
+		var vertices := 0
+		var solvers := 0
+		for i in int(entry[2]):
+			await get_tree().process_frame
+			var groups := {}
+			for node in rig.find_children("*", "NedoDeformable3D", true, false):
+				var s: Dictionary = (node as NedoDeformable3D).get_last_step_stats()
+				if s.has("group_id") and s.has("gpu_ms"):
+					groups[s["group_id"]] = [s["gpu_ms"], s.get("group_vertices", 0)]
+			var tick := 0.0
+			vertices = 0
+			for g in groups.values():
+				tick += g[0]
+				vertices += g[1]
+			solvers = groups.size()
+			total += tick
+			worst = maxf(worst, tick)
+			fps += Engine.get_frames_per_second()
+			samples += 1
+		rig.queue_free()
+		await get_tree().process_frame
+		var mean := total / maxi(samples, 1)
+		fps /= maxi(samples, 1)
+		_line(
+			(
+				"[code]%-24s %7d  %7d   %8.2f / %8.2f       %5.1f[/code]"
+				% [scene_name, vertices, solvers, mean, worst, fps]
+			)
+		)
+		_log_scene_benchmark(device, scene_name, vertices, solvers, mean, worst, fps)
+	_status("Phase 4 scene benchmark done.")
+	%SceneBenchButton.disabled = false
+
+
+func _log_scene_benchmark(
+	device: String,
+	scene_name: String,
+	vertices: int,
+	solvers: int,
+	mean: float,
+	worst: float,
+	fps: float
+) -> void:
+	var exists := FileAccess.file_exists(SCENE_BENCH_LOG)
+	var file := FileAccess.open(
+		SCENE_BENCH_LOG, FileAccess.READ_WRITE if exists else FileAccess.WRITE
+	)
+	if file == null:
+		_line("[color=orange]cannot write %s[/color]" % SCENE_BENCH_LOG)
+		return
+	if exists:
+		file.seek_end()
+	else:
+		file.store_line(SCENE_BENCH_LOG_HEADER)
+	file.store_line(
+		(
+			"%s,%s,%s,%d,%d,%.3f,%.3f,%.1f"
+			% [
+				Time.get_datetime_string_from_system(),
+				device.replace(",", " "),
+				scene_name,
+				vertices,
+				solvers,
+				mean,
+				worst,
+				fps,
+			]
+		)
+	)

@@ -332,6 +332,25 @@ void ClothSolver::build_planes(const StepControl &control, const std::vector<Vec
   build_body_planes(posed_colliders_, at, collider_planes_);
 }
 
+size_t ClothSolver::count_collider_contacts(const std::vector<int32_t> &member_of_vertex, size_t members,
+                                            float distance, std::vector<uint32_t> &counts) const {
+  const size_t shapes = collider_planes_used_ ? collider_planes_.shapes : 0;
+  counts.assign(members * shapes, 0);
+  for (size_t v = 0; v < positions_.size() && v < member_of_vertex.size(); ++v) {
+    const int32_t member = member_of_vertex[v];
+    if (member < 0 || static_cast<size_t>(member) >= members) {
+      continue;
+    }
+    for (size_t c = 0; c < shapes; ++c) {
+      const size_t idx = v * shapes + c;
+      if (dot(positions_[v] - collider_planes_.points[idx], collider_planes_.normals[idx]) < distance) {
+        ++counts[static_cast<size_t>(member) * shapes + c];
+      }
+    }
+  }
+  return shapes;
+}
+
 void ClothSolver::apply_pins(std::vector<Vec3> &x, const StepControl &control) const {
   if (pin_indices_.empty() || control.pin_targets == nullptr) {
     return;
@@ -358,6 +377,7 @@ StepStats ClothSolver::step(const StepControl &control) {
     pending_reference_.clear();
   }
   const bool has_colliders = control.colliders != nullptr && !control.colliders->empty();
+  collider_planes_used_ = has_colliders;
   const BodyPlanes *body = control.body;
   if (has_colliders) {
     if (bodies_.empty()) {

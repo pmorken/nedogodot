@@ -53,6 +53,15 @@ public:
   // the capacity limit is reached.
   bool poll(Dictionary &stats, String &warning);
 
+  // Contact signals: after the tick's last substep, counts the vertices of each member touching
+  // each collider (GpuClothSolver::record_collider_contacts) and requests the counts' readback,
+  // tagged with `sequence` (skipped while an earlier readback is in flight).
+  void request_contacts(const std::vector<int32_t> &member_of_vertex, uint32_t members, float distance,
+                        uint32_t sequence);
+  // The newest counts read back: [sequence, member x collider counts]; false if none arrived since
+  // the last call.
+  bool poll_contacts(std::vector<uint32_t> &words);
+
 private:
   GpuSimulation() = default;
   void read_timestamps();
@@ -60,6 +69,10 @@ private:
   std::shared_ptr<nedo::gpu::Device> device_;
   std::unique_ptr<nedo::gpu::GpuClothSolver> solver_;
   std::shared_ptr<GpuReadbackMailbox> stats_box_;
+  std::vector<int32_t> contact_members_; // what member_buffer_ holds
+  nedo::gpu::Buffer member_buffer_;
+  nedo::gpu::Buffer contact_counts_;
+  std::shared_ptr<GpuReadbackMailbox> contacts_box_;
   String timestamp_begin_;
   String timestamp_end_;
   double gpu_ms_ = -1.0;

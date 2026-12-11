@@ -620,6 +620,15 @@ a second way to say the same thing; it can come later if per-scene solver settin
 6. Contact signals and exit: per-collider contact counts reduced on the GPU and read back
    asynchronously; `collider_entered(node)` / `collider_exited(node)` signals and
    `get_colliders_in_contact()`. Exit measurements, benchmarks appended to the CSV logs, findings.
+   *Done:* after each tick a vertex touches a collider when it ends within 1.5 x collider_radius of
+   the collider's contact plane; `ClothSolver::count_collider_contacts` counts per (group member,
+   collider), on the GPU `collider_contacts.glsl` into a buffer read back asynchronously, tagged
+   with the tick's sequence number (the colliders of that tick are kept by sequence, so the counts
+   map to nodes a frame or two later). Colliders are reported by their CollisionObject3D (a body's
+   shapes count as one): `collider_entered(node)` / `collider_exited(node)`,
+   `get_colliders_in_contact()`. Colliders waiting to join DAT touch nothing. The sweep rig's
+   colliders glow while touched. Gpu Diagnostics' Phase 4 scene benchmark runs the rigs and appends
+   to `user://nedo_scene_benchmarks.csv`. Tests: `tests/test_contact_signals.gd` (and its GPU twin).
 7. Skipping work (later; mitigates chunk 1's unmet network goal in scenes with bodies at rest or out
    of view, not in the always-moving rotating-sphere rig). In order:
    - *Measure first:* do the learned optimizer's updates shrink at rest, or does it keep making small
@@ -693,8 +702,10 @@ a second way to say the same thing; it can come later if per-scene solver settin
   the interactive-pull curtain (3025 vertices, 6 iterations) takes about 7.7 ms of GPU time per
   tick at rest and 10.3 ms while pulled (the moving cloth refreshes contacts more often), so 60
   ticks a second fit with room to spare: 194 fps with vsync off (515 at rest). With vsync on the
-  dev machine's display runs at 50 Hz (an empty rig also shows 50 fps). With the ball and cube in
-  their own solver the rig shows about 35 fps at 50 Hz vsync (two solvers of about 8 ms each).
+  dev machine's display runs at 50 Hz (an empty rig also shows 50 fps). The whole rig showed about
+  35 fps: the ball and the cube did not share a solver as intended (gel and soft rubber differ in
+  Poisson's ratio, which merged models must share), so three solvers of about 8 ms each ran.
+  Chunk 6 gives the cube the gel's ratio: two solvers, about 17 ms, 47 fps at 50 Hz.
 - *A lifted coarse sheet falls into a standing heap:* released from 27 cm, the 13 x 13 test sheet
   (3.3 cm cells) settles as a heap about 14 cm tall: its folds stand on each other. Finer sheets
   collapse further.
@@ -730,6 +741,25 @@ a second way to say the same thing; it can come later if per-scene solver settin
   grid (coarser cells). Separately, buffers replaced while recorded work still used them (contact
   capacity growth on the main device, whose work runs at frame end) lost the device:
   `Device::retire` now keeps them until that work has run.
+
+- *Exit measurements (RTX 5070 Ti, 50 Hz display, Phase 4 scene benchmark):*
+
+  | Rig | Simulated vertices | Solvers | GPU ms per tick (mean / max) | FPS |
+  |-----|-------------------:|--------:|-----------------------------:|----:|
+  | rotating_sphere_layers (turning) | 13,005 | 1 | 99.3 / 119.4 | 9.5 |
+  | interactive_pull | 3,711 | 2 | 17.0 / 19.6 | 47.5 |
+  | collider_sweep | 2,178 | 1 | 9.7 / 12.2 | 50 |
+  | cloth_on_softbody | 1,710 | 1 | 12.9 / 14.4 | 50 |
+
+  The rotating-sphere scene runs at about 10 fps, not the 20 hoped for: the network takes about
+  34 ms per tick (chunk 1), and five layers 8 mm apart at the 2 cm query radius hold about 1.5
+  million contact pairs whose forces and DAT clipping take most of the rest (the sphere in DAT adds
+  10-15%). Behaviour matches upstream's scene (layers carried round by friction, no
+  intersections). The mouse-pull criterion is met: the 3,025-vertex curtain takes about 7.4 ms
+  (194 fps with vsync off, chunk 4); the sweep rig shows no penetration.
+- *GPU contact readbacks need the mailbox read before the next request:* the request assigned the
+  mailbox's words before the readback, so a result that had arrived but was not yet read was
+  zeroed (all counts read 0). A request now waits until the last result has been read.
 
 **Open questions**
 - Mesh colliders with many triangles (terrain, level geometry): a BVH per collider is fine for

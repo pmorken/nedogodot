@@ -679,6 +679,36 @@ bool GpuClothSolver::accept(Commands &commands, const Buffer &projected, bool wr
   return true;
 }
 
+uint32_t GpuClothSolver::record_collider_contacts(const Buffer &member_of_vertex, uint32_t members, float distance,
+                                                  uint32_t sequence, Buffer &counts, godot::String &error) {
+  const Kernel *fill = device_->kernel("fill_uint", error);
+  const Kernel *kernel = fill != nullptr ? device_->kernel("collider_contacts", error) : nullptr;
+  if (kernel == nullptr || collider_count_ == 0 || members == 0) {
+    return 0;
+  }
+  const uint32_t words = 1 + members * collider_count_;
+  const uint32_t padded = (words + 3) / 4 * 4; // readbacks of whole 16-byte blocks
+  if (counts.size() < padded * sizeof(uint32_t)) {
+    replace(counts, Buffer(*device_, padded * static_cast<uint32_t>(sizeof(uint32_t))));
+  }
+  struct ContactsPush {
+    uint32_t vertex_count;
+    uint32_t collider_count;
+    uint32_t member_count;
+    uint32_t sequence;
+    float distance;
+    uint32_t pad[3];
+  };
+  const ContactsPush push{n_, collider_count_, members, sequence, distance, {0, 0, 0}};
+  const CountPush zero{words, 0, {0, 0}};
+  Commands commands(*device_);
+  commands.dispatch(*fill, {&counts}, &zero, sizeof(zero), words);
+  commands.barrier();
+  commands.dispatch(*kernel, {&positions_, &body_points_, &body_normals_, &member_of_vertex, &counts}, &push,
+                    sizeof(push), std::max<uint32_t>(n_ * collider_count_, 1));
+  return collider_count_;
+}
+
 bool GpuClothSolver::step(const StepControl &control, godot::String &error) {
   const bool with_bodies = config_.self_collision && control.dat_bodies != nullptr && !control.dat_bodies->empty();
   if (!sync_bodies(with_bodies ? control.dat_bodies : nullptr, error)) {

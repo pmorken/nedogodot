@@ -136,6 +136,12 @@ public:
   [[nodiscard]] const std::vector<DatBodyState> &dat_bodies() const { return bodies_; }
   // Their copies' vertices (world), body after body.
   [[nodiscard]] const std::vector<Vec3> &dat_body_positions() const { return body_current_; }
+  // Contact with colliders (contact signals): for each group member m and collider c of the last
+  // step, the number of simulated vertices that end it within `distance` of c's contact plane,
+  // into counts[m * colliders + c]. `member_of_vertex` gives each vertex's member (-1: none).
+  // Returns the number of colliders (0 when the last step had none).
+  size_t count_collider_contacts(const std::vector<int32_t> &member_of_vertex, size_t members, float distance,
+                                 std::vector<uint32_t> &counts) const;
   // The contact mesh with the DAT colliders' triangles (valid while dat_bodies() is non-empty).
   [[nodiscard]] const ContactMesh &contact_mesh() const { return contact_mesh_; }
 
@@ -181,6 +187,7 @@ private:
   bool has_snapshot_ = false;
   StepStats stats_;
   BodyPlanes collider_planes_;
+  bool collider_planes_used_ = false; // the last step's contact planes came from colliders
   std::vector<Collider> posed_colliders_;
 
   std::vector<DatBodyState> bodies_;

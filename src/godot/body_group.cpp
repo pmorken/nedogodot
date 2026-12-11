@@ -544,9 +544,14 @@ bool BodyGroup::ensure_built(String &error) {
   }
 
   placed_.clear();
+  member_of_vertex_.assign(model.vertex_count(), -1);
+  contact_owners_.clear();
   for (size_t m = 0; m < members_.size(); ++m) {
     NedoDeformable3D *member = members_[m];
     placed_.push_back({member, offsets[m], member->model_.vertex_count()});
+    std::fill(member_of_vertex_.begin() + static_cast<std::ptrdiff_t>(offsets[m]),
+              member_of_vertex_.begin() + static_cast<std::ptrdiff_t>(offsets[m] + member->model_.vertex_count()),
+              static_cast<int32_t>(m));
     member->handover_.reset();
     member->pin_indices_.clear();
     for (size_t v = 0; v < member->model_.pinned.size(); ++v) {
@@ -678,6 +683,7 @@ void BodyGroup::run(int substeps) {
         member->last_error_ = member->get_class() + ": " + error;
       }
     }
+    request_gpu_contacts();
     gpu_->finish_tick();
     String warning;
     if (!gpu_->poll(stats_, warning)) {
@@ -714,7 +720,71 @@ void BodyGroup::run(int substeps) {
     member->last_stats_ = stats_.duplicate();
     member->update_render_mesh();
   }
+  update_contacts();
   warn_about_separate_groups();
+}
+
+void BodyGroup::update_contacts() {
+  // A vertex touches a collider when it ends the tick within 1.5 x the collider contact radius of
+  // the collider's contact plane (the contact force acts within 1 x). The GPU's counts were recorded
+  // by request_gpu_contacts and arrive a frame or two late.
+  const auto members = static_cast<uint32_t>(placed_.size());
+  if (cpu_) {
+    const float distance = 1.5F * lead_physics().body_contact_radius;
+    std::vector<uint64_t> owners;
+    owners.reserve(tick_colliders_.size());
+    for (const TickCollider &entry : tick_colliders_) {
+      owners.push_back(entry.owner_id);
+    }
+    std::vector<uint32_t> counts;
+    const size_t colliders = cpu_->count_collider_contacts(member_of_vertex_, members, distance, counts);
+    apply_contacts(owners, counts.data(), colliders);
+    return;
+  }
+  if (!gpu_) {
+    return;
+  }
+  if (!gpu_->poll_contacts(contact_words_) || contact_words_.empty() || members == 0) {
+    return;
+  }
+  const auto found = std::find_if(contact_owners_.begin(), contact_owners_.end(),
+                                  [&](const auto &entry) { return entry.first == contact_words_[0]; });
+  if (found == contact_owners_.end()) {
+    return; // from before a rebuild
+  }
+  const size_t colliders = found->second.size();
+  if (contact_words_.size() < 1 + members * colliders) {
+    return;
+  }
+  apply_contacts(found->second, contact_words_.data() + 1, colliders);
+}
+
+void BodyGroup::request_gpu_contacts() {
+  std::vector<uint64_t> owners;
+  owners.reserve(tick_colliders_.size());
+  for (const TickCollider &entry : tick_colliders_) {
+    owners.push_back(entry.owner_id);
+  }
+  const uint32_t sequence = ++contact_sequence_;
+  contact_owners_.emplace_back(sequence, std::move(owners));
+  while (contact_owners_.size() > 16) {
+    contact_owners_.pop_front();
+  }
+  gpu_->request_contacts(member_of_vertex_, static_cast<uint32_t>(placed_.size()),
+                         1.5F * lead_physics().body_contact_radius, sequence);
+}
+
+void BodyGroup::apply_contacts(const std::vector<uint64_t> &owners, const uint32_t *counts, size_t colliders) {
+  for (size_t m = 0; m < placed_.size(); ++m) {
+    std::vector<uint64_t> touching;
+    for (size_t c = 0; c < colliders && c < owners.size(); ++c) {
+      if (counts[m * colliders + c] > 0 && owners[c] != 0 &&
+          std::find(touching.begin(), touching.end(), owners[c]) == touching.end()) {
+        touching.push_back(owners[c]);
+      }
+    }
+    placed_[m].body->set_contacts(touching);
+  }
 }
 
 void BodyGroup::warn_about_separate_groups() {
@@ -791,6 +861,8 @@ void BodyGroup::gather_colliders(double f0, double f1) {
     for (CollisionShape3D *shape : shapes) {
       const Transform3D xform = shape->get_global_transform();
       const uint64_t id = shape->get_instance_id();
+      const Node *owner = shape->get_parent();
+      const uint64_t owner_id = owner != nullptr ? static_cast<uint64_t>(owner->get_instance_id()) : 0;
       collider_current_[id] = xform;
       shape_to_colliders(shape->get_shape(), built);
       int body = -1;
@@ -806,7 +878,7 @@ void BodyGroup::gather_colliders(double f0, double f1) {
             }
           }
           c.dat_body = body;
-          tick_colliders_.push_back({id, c});
+          tick_colliders_.push_back({id, owner_id, c});
         }
       }
     }

@@ -5,7 +5,8 @@ extends NedoRig
 ## curtain folds over the blade's edge and is carried along, the paddle slaps the curtain aside.
 ## D switches colliders_in_dat off: then only the contact planes act and both cut through. When the
 ## cloth cannot get out of the way (pinned above, pressed hard), the collider's DAT copy is held
-## back and the HUD reports it ("held": more than 1 mm behind the collider). Turning DAT back on
+## back and the HUD reports it ("held": more than 1 mm behind the collider). A collider glows while
+## a curtain touches it (contact signals: collider_entered / collider_exited). Turning DAT back on
 ## while a collider pierces the cloth: it waits ("waiting") until the cloth has fallen free of it.
 
 const HELP := "D: colliders in DAT on / off | S: speed | Space: reset"
@@ -18,6 +19,7 @@ var _blade: AnimatableBody3D
 var _paddle: AnimatableBody3D
 var _speed_index := 0
 var _time := 0.0
+var _touching := {}  # collider -> how many curtains touch it
 
 
 func _ready() -> void:
@@ -44,9 +46,21 @@ func _ready() -> void:
 		curtain.pin_vertices_in_box(AABB(Vector3(-0.5, 0.39, -0.01), Vector3(1.0, 0.02, 0.02)))
 		add_child(curtain)
 		_curtains.append(curtain)
+		curtain.collider_entered.connect(_on_contact.bind(1))
+		curtain.collider_exited.connect(_on_contact.bind(-1))
 	_blade = _collider("Blade", BLADE_HALF, Color(0.8, 0.8, 0.85))
 	_paddle = _collider("Paddle", PADDLE_HALF, Color(0.95, 0.75, 0.3))
 	_place(0.0)
+
+
+func _on_contact(collider: Node3D, change: int) -> void:
+	_touching[collider] = _touching.get(collider, 0) + change
+	var mesh := collider.get_node_or_null("Mesh") as MeshInstance3D
+	if mesh != null:
+		var material := mesh.material_override as StandardMaterial3D
+		material.emission_enabled = _touching[collider] > 0
+		material.emission = material.albedo_color
+		material.emission_energy_multiplier = 0.8
 
 
 func _collider(collider_name: String, half: Vector3, color: Color) -> AnimatableBody3D:
@@ -59,6 +73,7 @@ func _collider(collider_name: String, half: Vector3, color: Color) -> Animatable
 	collision.shape = box
 	body.add_child(collision)
 	var mesh := MeshInstance3D.new()
+	mesh.name = "Mesh"
 	var box_mesh := BoxMesh.new()
 	box_mesh.size = half * 2.0
 	mesh.mesh = box_mesh

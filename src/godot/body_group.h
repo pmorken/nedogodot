@@ -16,8 +16,10 @@
 #pragma once
 
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <godot_cpp/variant/aabb.hpp>
@@ -116,6 +118,7 @@ private:
   // colliders built from the shapes near the group (a mesh shape gives one per connected part).
   struct TickCollider {
     uint64_t shape_id = 0;
+    uint64_t owner_id = 0;   // the CollisionObject3D the shape belongs to (contact signals)
     nedo::Collider collider; // shape only; poses are set per substep (dat_body: tick_bodies_ index)
   };
   // Box and polygon shapes whose triangles take part in DAT this tick (colliders_in_dat).
@@ -131,6 +134,16 @@ private:
   std::unordered_map<uint64_t, Transform3D> collider_previous_;
   std::unordered_map<uint64_t, Transform3D> collider_current_;
   Dictionary stats_;
+
+  // Contact signals: after each tick, which colliders each member touches. On the GPU the counts
+  // arrive a frame or two late, tagged with the sequence of the tick they belong to.
+  void update_contacts();
+  void request_gpu_contacts(); // GPU: records the count for this tick (before finish_tick)
+  void apply_contacts(const std::vector<uint64_t> &owners, const uint32_t *counts, size_t colliders);
+  std::vector<int32_t> member_of_vertex_; // the placed_ index of each vertex of the model
+  uint32_t contact_sequence_ = 0;
+  std::deque<std::pair<uint32_t, std::vector<uint64_t>>> contact_owners_; // per requested tick
+  std::vector<uint32_t> contact_words_;
   std::vector<AABB> member_boxes_; // members' world bounds at the end of the last tick
 };
 

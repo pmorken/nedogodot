@@ -153,6 +153,7 @@ std::unique_ptr<GpuSimulation> GpuSimulation::create(const nedo::ClothModel &mod
     return nullptr;
   }
   s->stats_box_ = std::make_shared<GpuReadbackMailbox>();
+  s->contacts_box_ = std::make_shared<GpuReadbackMailbox>();
   s->stats_box_->words.assign(nedo::gpu::GpuClothSolver::kStatsWords, 0);
   const String id = String::num_uint64(reinterpret_cast<uintptr_t>(s.get()), 16);
   s->timestamp_begin_ = "nedo_cloth_" + id + "_begin";
@@ -194,6 +195,38 @@ void GpuSimulation::read_timestamps() {
   if (begin >= 0 && end >= begin) {
     gpu_ms_ = static_cast<double>(end - begin) / 1.0e6; // nanoseconds
   }
+}
+
+void GpuSimulation::request_contacts(const std::vector<int32_t> &member_of_vertex, uint32_t members, float distance,
+                                     uint32_t sequence) {
+  if (contacts_box_->pending || contacts_box_->fresh) {
+    return; // one in flight, or one arrived and not read yet (the words would be overwritten)
+  }
+  if (member_of_vertex != contact_members_ || !member_buffer_.valid()) {
+    contact_members_ = member_of_vertex;
+    device_->retire(std::move(member_buffer_));
+    member_buffer_ = nedo::gpu::Buffer::from_ints(*device_, member_of_vertex);
+  }
+  String error;
+  const uint32_t colliders =
+      solver_->record_collider_contacts(member_buffer_, members, distance, sequence, contact_counts_, error);
+  if (colliders == 0) {
+    // No colliders: report empty counts for this sequence at once.
+    contacts_box_->words.assign(1, sequence);
+    contacts_box_->fresh = true;
+    return;
+  }
+  contacts_box_->words.assign((1 + static_cast<size_t>(members) * colliders + 3) / 4 * 4, 0);
+  request(*device_, contact_counts_, contacts_box_);
+}
+
+bool GpuSimulation::poll_contacts(std::vector<uint32_t> &words) {
+  if (!contacts_box_->fresh) {
+    return false;
+  }
+  contacts_box_->fresh = false;
+  words = contacts_box_->words;
+  return true;
 }
 
 bool GpuSimulation::poll(Dictionary &stats, String &warning) {

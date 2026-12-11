@@ -32,6 +32,7 @@
 #include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/packed_int32_array.hpp>
 #include <godot_cpp/variant/packed_vector3_array.hpp>
+#include <godot_cpp/variant/typed_array.hpp>
 
 #include "cloth_solver.h"
 #include "tet_embedding.h"
@@ -115,6 +116,11 @@ public:
   [[nodiscard]] Vector3 get_external_acceleration() const { return external_acceleration_; }
   void set_collision_mask(uint32_t mask);
   void set_colliders_in_dat(bool enabled);
+  // Contact signals: the collision objects (StaticBody3D, AnimatableBody3D, ...) whose shapes this
+  // body touched in the last tick (on the GPU a frame or two late). collider_entered(node) /
+  // collider_exited(node) are emitted when that set changes.
+  [[nodiscard]] TypedArray<Node3D> get_colliders_in_contact() const;
+  void set_contacts(const std::vector<uint64_t> &touching);
   [[nodiscard]] bool get_colliders_in_dat() const { return colliders_in_dat_; }
   // Share one solver with the other bodies (cloth or soft) of the same settings: on the GPU the
   // group costs about as much as one body, and its bodies collide with each other. Off: this body
@@ -277,6 +283,7 @@ private:
   Vector3 external_acceleration_;
   uint32_t collision_mask_ = 1;
   bool colliders_in_dat_ = true;
+  std::vector<uint64_t> contacts_; // object ids of the colliders touched in the last tick
   bool share_solver_ = true;
   float pin_stiffness_ = 0.0F;
   float grab_stiffness_ = 400.0F;

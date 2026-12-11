@@ -45,6 +45,11 @@ unique_name_in_owner = true
 layout_mode = 2
 text = "Run soft body benchmark"
 
+[node name="SceneBenchButton" type="Button" parent="UI/VBox/Buttons"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Run Phase 4 scene benchmark"
+
 [node name="Status" type="Label" parent="UI/VBox"]
 unique_name_in_owner = true
 layout_mode = 2

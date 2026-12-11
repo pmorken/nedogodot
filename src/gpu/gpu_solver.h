@@ -105,6 +105,11 @@ public:
   [[nodiscard]] const std::vector<int32_t> &pin_indices() const { return pin_indices_; }
   [[nodiscard]] const Buffer &positions_buffer() const { return positions_; }
   [[nodiscard]] const Buffer &stats_buffer() const { return stats_; }
+  // Contact with colliders (ClothSolver::count_collider_contacts) after the last step, recorded into
+  // `counts` (uint[1 + members x colliders], grown as needed; [0] = `sequence`). `member_of_vertex`
+  // is int[N]. Returns the number of colliders counted (0: none, nothing recorded).
+  uint32_t record_collider_contacts(const Buffer &member_of_vertex, uint32_t members, float distance, uint32_t sequence,
+                                    Buffer &counts, godot::String &error);
   // DAT colliders kept out at the last step because they cross the cloth (admit_dat_bodies).
   [[nodiscard]] size_t waiting_bodies() const { return waiting_bodies_; }
 

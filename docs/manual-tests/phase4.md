@@ -100,3 +100,18 @@ of the way, the collider's copy in the simulation is held back (HUD: "held").
 | 29 | Press B (CPU), wait a few seconds, then B again. | On the CPU the same (slower); back on the GPU it carries on. | ✅ |
 | 30 | Open **Rotating Sphere Layers** and let it run once (Space restarts). | As in chunk 2: the five layers settle on the sphere and turn with it, intersections 0; the HUD shows "in DAT 1". The GPU time per tick is a little higher than before (about 90-115 ms). | ✅ |
 | 31 | Run `python tools/check.py` (editor closed). | Every step ok. | ✅ |
+
+## Chunk 6: contact signals and Phase 4 exit
+
+Bodies report the colliders they touch (`collider_entered` / `collider_exited`,
+`get_colliders_in_contact()`); on the GPU a frame or two late. Gpu Diagnostics gains a Phase 4
+scene benchmark.
+
+| # | Step | Expected | Pass? |
+|---|------|----------|-------|
+| 32 | Open **Collider Sweep** and watch a few passes. | The blade glows while the left curtain touches it and stops glowing when it slides clear; the paddle likewise with the right curtain. Press D (DAT off): they still glow while they pass through the cloth's surface. | |
+| 33 | Press B (CPU), watch, then B again. | The glow behaves the same on the CPU (a little earlier: no readback delay). | |
+| 34 | Open **Interactive Pull**. | The ball and the cube now share a solver: their HUD lines say "(solver shared by 2 bodies)". Drag the ball onto the cube: they collide instead of passing through. The FPS is higher than before (about 47 at a 50 Hz display, from about 35). | |
+| 35 | Open **Gpu Diagnostics**, press "Run Phase 4 scene benchmark" and wait (about 30 s; each rig appears in turn). | Four rows: rotating_sphere_layers about 100 ms per tick (about 10 fps), interactive_pull about 17 ms, collider_sweep about 10 ms, cloth_on_softbody about 13 ms (on the dev GPU). The rows are appended to the CSV file named above them. | |
+| 36 | Run `python tools/check.py` (editor closed). | Every step ok. | |
+
