@@ -109,9 +109,9 @@ scene benchmark.
 
 | # | Step | Expected | Pass? |
 |---|------|----------|-------|
-| 32 | Open **Collider Sweep** and watch a few passes. | The blade glows while the left curtain touches it and stops glowing when it slides clear; the paddle likewise with the right curtain. Press D (DAT off): they still glow while they pass through the cloth's surface. | |
-| 33 | Press B (CPU), watch, then B again. | The glow behaves the same on the CPU (a little earlier: no readback delay). | |
-| 34 | Open **Interactive Pull**. | The ball and the cube now share a solver: their HUD lines say "(solver shared by 2 bodies)". Drag the ball onto the cube: they collide instead of passing through. The FPS is higher than before (about 47 at a 50 Hz display, from about 35). | |
-| 35 | Open **Gpu Diagnostics**, press "Run Phase 4 scene benchmark" and wait (about 30 s; each rig appears in turn). | Four rows: rotating_sphere_layers about 100 ms per tick (about 10 fps), interactive_pull about 17 ms, collider_sweep about 10 ms, cloth_on_softbody about 13 ms (on the dev GPU). The rows are appended to the CSV file named above them. | |
-| 36 | Run `python tools/check.py` (editor closed). | Every step ok. | |
+| 32 | Open **Collider Sweep** and watch a few passes. | The blade glows while the left curtain touches it and stops glowing when it slides clear; the paddle likewise with the right curtain. Press D (DAT off): they still glow while they pass through the cloth's surface. | ✅ |
+| 33 | Press B (CPU), watch, then B again. | The glow behaves the same on the CPU (a little earlier: no readback delay). | ✅ |
+| 34 | Open **Interactive Pull**. | The ball and the cube now share a solver: their HUD lines say "(solver shared by 2 bodies)". Drag the ball onto the cube: they collide instead of passing through. The FPS is higher than before (about 47 at a 50 Hz display, from about 35). | ✅ |
+| 35 | Open **Gpu Diagnostics**, press "Run Phase 4 scene benchmark" and wait (about 30 s; each rig appears in turn). | Four rows: rotating_sphere_layers about 100 ms per tick (about 10 fps), interactive_pull about 17 ms, collider_sweep about 10 ms, cloth_on_softbody about 13 ms (on the dev GPU). The rows are appended to the CSV file named above them. | ✅ |
+| 36 | Run `python tools/check.py` (editor closed). | Every step ok. | ✅ |
 
