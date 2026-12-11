@@ -252,16 +252,23 @@ void ClothSolver::truncate(const std::vector<Vec3> &proposed, const std::vector<
 }
 
 void ClothSolver::sync_bodies(const std::vector<DatBody> *bodies) {
-  const size_t count = bodies != nullptr ? bodies->size() : 0;
+  const std::vector<const DatBody *> admitted = admit_dat_bodies(
+      bodies,
+      [&](const DatBody &in) {
+        return std::any_of(bodies_.begin(), bodies_.end(),
+                           [&](const DatBodyState &o) { return o.key == in.key && o.mesh == in.mesh; });
+      },
+      [&]() -> const std::vector<Vec3> & { return positions_; }, model_, body_slots_, stats_.waiting_bodies);
+  const size_t count = admitted.size();
   bool same = count == bodies_.size();
   for (size_t b = 0; same && b < count; ++b) {
-    same = (*bodies)[b].key == bodies_[b].key && (*bodies)[b].mesh == bodies_[b].mesh;
+    same = admitted[b]->key == bodies_[b].key && admitted[b]->mesh == bodies_[b].mesh;
   }
   std::vector<DatBodyState> next(count);
   std::vector<Vec3> vertices;
   size_t first = 0;
   for (size_t b = 0; b < count; ++b) {
-    const DatBody &in = (*bodies)[b];
+    const DatBody &in = *admitted[b];
     DatBodyState &state = next[b];
     state.key = in.key;
     state.mesh = in.mesh;
@@ -309,8 +316,15 @@ void ClothSolver::sync_bodies(const std::vector<DatBody> *bodies) {
 void ClothSolver::build_planes(const StepControl &control, const std::vector<Vec3> &at) {
   posed_colliders_ = *control.colliders;
   for (Collider &c : posed_colliders_) {
-    if (c.dat_body >= 0 && static_cast<size_t>(c.dat_body) < bodies_.size()) {
-      const DatBodyState &body = bodies_[static_cast<size_t>(c.dat_body)];
+    if (c.dat_body < 0) {
+      continue;
+    }
+    const int slot =
+        static_cast<size_t>(c.dat_body) < body_slots_.size() ? body_slots_[static_cast<size_t>(c.dat_body)] : -1;
+    if (slot < 0) {
+      make_inert(c); // waiting to join DAT (it crosses the cloth)
+    } else {
+      const DatBodyState &body = bodies_[static_cast<size_t>(slot)];
       c.previous = rigid_part(body.start);
       c.current = rigid_part(body.pose());
     }
@@ -346,8 +360,12 @@ StepStats ClothSolver::step(const StepControl &control) {
   const bool has_colliders = control.colliders != nullptr && !control.colliders->empty();
   const BodyPlanes *body = control.body;
   if (has_colliders) {
-    if (!with_bodies) {
-      build_body_planes(*control.colliders, positions_, collider_planes_);
+    if (bodies_.empty()) {
+      if (with_bodies) {
+        build_planes(control, positions_); // every DAT collider waits: inert
+      } else {
+        build_body_planes(*control.colliders, positions_, collider_planes_);
+      }
     }
     body = &collider_planes_;
   }
@@ -389,7 +407,7 @@ StepStats ClothSolver::step(const StepControl &control) {
   } else {
     candidate = separate_target ? target : inertial;
   }
-  if (has_colliders && with_bodies) {
+  if (has_colliders && !bodies_.empty()) {
     build_planes(control, candidate);
   }
   if (!has_history_) {

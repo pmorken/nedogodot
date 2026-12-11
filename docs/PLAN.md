@@ -610,8 +610,9 @@ a second way to say the same thing; it can come later if per-scene solver settin
    friction with the collider contact radius and stiffness. GPU: the collider vertices follow the
    simulated ones in the buffers DAT and detection use, `dat_bodies.glsl` keeps the copies on the
    GPU; a changed set of colliders reads them back (a stall). `colliders_in_dat` (default on) puts
-   box, concave and convex polygon shapes into DAT; stats `dat_colliders`, `held_colliders` (copies
-   over 1 mm behind). Tests: golden steps against BodyDAT / JointBody with cross contact on a static
+   box, concave and convex polygon shapes into DAT; a collider joins only when clear of the cloth
+   (`admit_dat_bodies`; inert until then); stats `dat_colliders`, `held_colliders` (copies over
+   1 mm behind), `waiting_colliders`. Tests: golden steps against BodyDAT / JointBody with cross contact on a static
    box (`step_body_dat.nta`, upstream's own rounding sensitivity sets the tolerance), finite
    differences of the cross barrier, a swept plate (`test_dat_bodies.cpp`), GPU checks
    `detect_contacts / ... in DAT` and `solver step / plate in DAT`, `tests/test_collider_dat.gd`
@@ -712,8 +713,13 @@ a second way to say the same thing; it can come later if per-scene solver settin
   vertices hit their budget every projection: 16 detections and 43 ms per tick.
 - *Colliders in DAT cost little in the rotating-sphere rig:* with the 5120-triangle icosphere in DAT,
   89-116 ms of GPU time per tick instead of 80-100 (the contact pairs grow by a third).
-- *A collider that starts inside cloth jams:* DAT keeps the crossing as it is (its copy cannot move
-  through the cloth), so the copy stays held. Rigs start their colliders clear of the cloth.
+- *A collider that joins DAT across the cloth jams:* DAT keeps the crossing as it is, so its copy
+  stays held, and the cloth snagged on it never recovers (found at the checklist: turning
+  colliders_in_dat back on while the blade pierced the curtain). A collider now joins DAT only
+  once no cloth edge crosses its triangles and none of its edges crosses the cloth
+  (`count_crossings`); until then it is inert (no contact planes either: with planes alone a thin
+  blade that has pierced cloth keeps it skewered, so it would never come clear). In the sweep rig
+  both colliders rejoin within about a second.
 - *GPU bugs found on the way:* the contact buffers took their "simulated" counts from the whole
   contact mesh, so collider primitives paired with each other; with a dense mesh collider that
   made detection 50 x slower, and long incidence lists' serial sorts ran past Windows' 2 s GPU

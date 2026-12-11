@@ -93,9 +93,9 @@ of the way, the collider's copy in the simulation is held back (HUD: "held").
 
 | # | Step | Expected | Pass? |
 |---|------|----------|-------|
-| 25 | Open **Collider Sweep**. | Two curtains hang side by side. A thin grey blade slides back and forth through the left one at mid-height; a yellow paddle swings through the right one's lower part. HUD: "colliders 3 (in DAT 2, held 0)" most of the time; intersections 0. | |
+| 25 | Open **Collider Sweep**. | Two curtains hang side by side. A thin grey blade slides back and forth through the left one at mid-height; a yellow paddle swings through the right one's lower part. HUD: "colliders 3 (in DAT 2, held 0, waiting 0)" most of the time; intersections 0. | |
 | 26 | Watch the blade for a few passes, orbiting the camera to look along it. | The curtain folds over the blade's edge and is carried forward and back; the blade never comes out through the cloth (a fold of cloth always lies on its front edge). The paddle slaps the right curtain aside without cutting it. | |
-| 27 | Press D (colliders in DAT off), watch, then D again. | Off: both colliders cut straight through their curtains (the cloth stays almost still while the blade and the paddle pass through it); "in DAT 0". On again: after the next pass they push the cloth again. | |
+| 27 | Press D (colliders in DAT off), watch, then D again. | Off: both colliders cut straight through their curtains (the blade may skewer its curtain and drag it along); "in DAT 0". On again: a collider still through the cloth shows as "waiting" and passes through it without contact, so the curtain falls free and hangs normally; within about a second "waiting 0", and from then on they push the cloth again. | |
 | 28 | Press S twice (2x speed, then 0.5x), then S again (1x). | At 2x the cloth is thrown further and "held" may show 1-2 for moments; the FPS may drop (more contact detections); still no cutting. At 0.5x the cloth is pushed gently. | |
 | 29 | Press B (CPU), wait a few seconds, then B again. | On the CPU the same (slower); back on the GPU it carries on. | |
 | 30 | Open **Rotating Sphere Layers** and let it run once (Space restarts). | As in chunk 2: the five layers settle on the sphere and turn with it, intersections 0; the HUD shows "in DAT 1". The GPU time per tick is a little higher than before (about 90-115 ms). | |

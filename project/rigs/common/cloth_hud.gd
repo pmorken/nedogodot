@@ -79,7 +79,7 @@ func _process(_delta: float) -> void:
 				(
 					(
 						"    contacts VT %d / EE %d | detections %d | truncated %d | colliders %d"
-						+ " (in DAT %d, held %d) | intersections %d"
+						+ " (in DAT %d, held %d, waiting %d) | intersections %d"
 					)
 					% [
 						s.get("vt_pairs", 0),
@@ -89,6 +89,7 @@ func _process(_delta: float) -> void:
 						s.get("colliders", 0),
 						s.get("dat_colliders", 0),
 						s.get("held_colliders", 0),
+						s.get("waiting_colliders", 0),
 						_intersections[id],
 					]
 				)

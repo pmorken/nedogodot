@@ -693,6 +693,10 @@ void BodyGroup::run(int substeps) {
     stats_["detections"] = cpu_stats.detections;
     stats_["truncated_vertices"] = static_cast<int64_t>(cpu_stats.truncated_vertices);
     stats_["held_colliders"] = static_cast<int64_t>(cpu_stats.held_bodies);
+    stats_["waiting_colliders"] = static_cast<int64_t>(cpu_stats.waiting_bodies);
+  }
+  if (gpu_) {
+    stats_["waiting_colliders"] = static_cast<int64_t>(gpu_->solver().waiting_bodies());
   }
   const double ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
   stats_["iterations"] = iterations;

@@ -105,6 +105,8 @@ public:
   [[nodiscard]] const std::vector<int32_t> &pin_indices() const { return pin_indices_; }
   [[nodiscard]] const Buffer &positions_buffer() const { return positions_; }
   [[nodiscard]] const Buffer &stats_buffer() const { return stats_; }
+  // DAT colliders kept out at the last step because they cross the cloth (admit_dat_bodies).
+  [[nodiscard]] size_t waiting_bodies() const { return waiting_bodies_; }
 
 private:
   GpuClothSolver(std::shared_ptr<Device> device, const ClothModel &model, const PhysicsParams &physics,
@@ -112,9 +114,11 @@ private:
   bool allocate_contacts(godot::String &error);
   bool build_gates(godot::String &error);
   void ensure_colliders(const StepControl &control);
-  // Matches the DAT bodies to `bodies` (null: none); a changed set reads the copies back and
-  // rebuilds the contact mesh and buffers. Then uploads this step's targets.
+  // Matches the DAT bodies to `bodies` (null: none), admitting new ones only when clear of the
+  // cloth (admit_dat_bodies); a changed set reads the copies back and rebuilds the contact mesh and
+  // buffers. upload_body_targets then uploads this step's targets (after ensure_colliders).
   bool sync_bodies(const std::vector<DatBody> *bodies, godot::String &error);
+  bool upload_body_targets(godot::String &error);
   // Grows the buffers DAT and detection read to `count` vertices, keeping their contents.
   void ensure_vertex_capacity(uint32_t count);
   bool bodies_kernel(Commands &commands, uint32_t mode, const std::vector<const Buffer *> &buffers, uint32_t elements,
@@ -213,6 +217,10 @@ private:
     uint32_t first = 0; // first body vertex (after the simulated ones)
   };
   std::vector<BodySlot> bodies_;
+  std::vector<const DatBody *> admitted_; // this step's admitted bodies (StepControl::dat_bodies entries)
+  std::vector<int> body_slots_;           // per StepControl::dat_bodies entry: its index in bodies_, or -1
+  size_t waiting_bodies_ = 0;
+  uint32_t admission_countdown_ = 0; // steps until waiting colliders are checked again
   uint32_t body_vertices_ = 0;
   uint32_t vertex_capacity_ = 0; // size of the DAT / detection position buffers
   ContactMesh contact_mesh_;

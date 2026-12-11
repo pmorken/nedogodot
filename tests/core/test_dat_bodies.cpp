@@ -401,3 +401,44 @@ TEST_CASE("cross contact: the barrier's gradient matches finite differences of t
   CHECK(scale > 1e-3);
   CHECK(worst < 1e-4 * scale + 1e-8);
 }
+
+TEST_CASE("a collider crossing the cloth waits outside DAT until it is clear") {
+  // A thin vertical plate stuck through the middle of a pinned sheet: DAT would keep it stuck, so
+  // it acts through its contact planes only; lifted clear, it joins.
+  ClothModel sheet = pinned_sheet(9, 0.2F);
+  SolverConfig config;
+  config.iterations = 4;
+  ClothSolver solver(sheet, weights(), PhysicsParams{}, config);
+  const std::vector<Vec3> pins = pin_targets_of(solver, sheet);
+  const Vec3 half{0.002F, 0.05F, 0.06F};
+  std::vector<DatBody> bodies(1);
+  bodies[0].key = 5;
+  bodies[0].mesh = std::make_shared<DatMesh>(DatMesh::box(half));
+  bodies[0].start = translation({0.1F, 0.0F, 0.1F});
+  bodies[0].target = bodies[0].start;
+  std::vector<Collider> colliders(1);
+  colliders[0].shape = ColliderShape::Box;
+  colliders[0].half_extents = half;
+  colliders[0].dat_body = 0;
+  colliders[0].previous = bodies[0].start;
+  colliders[0].current = bodies[0].start;
+  StepControl control;
+  control.pin_targets = &pins;
+  control.colliders = &colliders;
+  control.dat_bodies = &bodies;
+  const StepStats crossing = solver.step(control);
+  CHECK(crossing.waiting_bodies == 1);
+  CHECK(solver.dat_bodies().empty());
+  // Lift it 10 cm above the sheet: clear, so it joins.
+  bodies[0].start = translation({0.1F, 0.1F, 0.1F});
+  bodies[0].target = bodies[0].start;
+  colliders[0].previous = bodies[0].start;
+  colliders[0].current = bodies[0].start;
+  const StepStats clear = solver.step(control);
+  CHECK(clear.waiting_bodies == 0);
+  REQUIRE(solver.dat_bodies().size() == 1);
+  const ContactMesh &mesh = solver.contact_mesh();
+  std::vector<Vec3> x = solver.positions();
+  x.insert(x.end(), solver.dat_body_positions().begin(), solver.dat_body_positions().end());
+  CHECK(count_intersections(x, mesh.faces, mesh.edges) == 0);
+}

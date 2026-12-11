@@ -93,6 +93,7 @@ struct StepStats {
   size_t ee_pairs = 0;
   size_t truncated_vertices = 0; // summed over iterations
   size_t held_bodies = 0;        // DAT colliders whose copy ends the step over 1 mm behind the collider
+  size_t waiting_bodies = 0;     // DAT colliders kept out because they cross the cloth (planes only)
 };
 
 class ClothSolver {
@@ -130,7 +131,8 @@ public:
     return model_.is_volumetric() ? &surface_vertices_ : nullptr;
   }
   [[nodiscard]] const ContactFilter &contact_filter() const { return filter_; }
-  // The DAT colliders of the last step, in StepControl::dat_bodies order.
+  // The DAT colliders of the last step, in StepControl::dat_bodies order (those admitted: a collider
+  // crossing the cloth waits outside DAT until it is clear).
   [[nodiscard]] const std::vector<DatBodyState> &dat_bodies() const { return bodies_; }
   // Their copies' vertices (world), body after body.
   [[nodiscard]] const std::vector<Vec3> &dat_body_positions() const { return body_current_; }
@@ -182,6 +184,7 @@ private:
   std::vector<Collider> posed_colliders_;
 
   std::vector<DatBodyState> bodies_;
+  std::vector<int> body_slots_; // per StepControl::dat_bodies entry: its index in bodies_, or -1
   ContactMesh contact_mesh_;
   std::vector<Vec3> body_current_; // the copies' vertices
   std::vector<Vec3> body_target_;  // the colliders' vertices at the end of the step

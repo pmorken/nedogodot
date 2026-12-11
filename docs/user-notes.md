@@ -132,8 +132,12 @@ boundaries keep the contact planes only (they are round or unbounded, and cannot
   hard, or trapped between two colliders), the simulation holds the collider's copy back until the
   cloth gives way: on screen the collider seems to pass into the cloth for a moment. The step
   statistics' `held_colliders` counts colliders more than 1 mm behind (the HUD shows "held").
-- **Do not start a collider inside cloth.** DAT keeps a crossing that is already there, so such a
-  collider's copy stays stuck. Move colliders into the cloth, not onto it.
+- **A collider that crosses the cloth waits.** DAT keeps a crossing that is already there, so a
+  collider that crosses the cloth when it would join DAT (it starts inside it, it pierced the cloth
+  while colliders_in_dat was off, or it comes near already through it) stays out: it passes
+  through the cloth without any contact until the two are apart, then joins. The HUD shows it as
+  "waiting" (`waiting_colliders` in the step statistics). On the GPU each check reads the cloth
+  back (a short stall, every 5th substep while one waits).
 - **Fast colliders cost more:** a collider moving farther than DAT's motion budget (about 8.5 mm
   per substep at the default 2 cm query_radius) makes the contacts be detected again (about 2 ms
   each for a few thousand vertices). Slower colliders, or more substeps, avoid that.

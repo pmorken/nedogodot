@@ -91,4 +91,11 @@ void detect_contacts_brute_force(const DetectionInput &input, ContactPairs &out)
 size_t count_intersections(const std::vector<Vec3> &positions, const std::vector<std::array<int32_t, 3>> &faces,
                            const std::vector<std::array<int32_t, 2>> &edges);
 
+// Counts strict crossings (as count_intersections) between two meshes: edges of `a` through faces
+// of `b` and edges of `b` through faces of `a`. For checking that a collider is clear of cloth.
+size_t count_crossings(const std::vector<Vec3> &a, const std::vector<std::array<int32_t, 3>> &a_faces,
+                       const std::vector<std::array<int32_t, 2>> &a_edges, const std::vector<Vec3> &b,
+                       const std::vector<std::array<int32_t, 3>> &b_faces,
+                       const std::vector<std::array<int32_t, 2>> &b_edges);
+
 } // namespace nedo

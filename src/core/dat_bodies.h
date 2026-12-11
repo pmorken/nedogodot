@@ -19,9 +19,11 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <vector>
 
+#include "cloth_model.h"
 #include "colliders.h"
 #include "vec3.h"
 
@@ -91,6 +93,23 @@ struct ContactMesh {
                            const std::vector<std::array<int32_t, 2>> &edges,
                            const std::vector<int32_t> *simulated_queries, const std::vector<DatBodyState> &bodies);
 };
+
+// The bodies that take part in DAT this step. A collider joins only once it is clear of the cloth:
+// DAT keeps any crossing there is, so a copy that starts across the cloth would stay stuck in it.
+// Until then it is inert (make_inert: no contact at all, so cloth it has pierced falls free) and
+// it is checked again; bodies already in DAT (`known`) stay. `positions` (the simulated vertices
+// now) is called only when a new body is checked; with `check` false new bodies wait unchecked.
+// `slots` gets, per entry of `bodies`, its index among the admitted or -1; `waiting` counts those
+// kept out.
+std::vector<const DatBody *> admit_dat_bodies(const std::vector<DatBody> *bodies,
+                                              const std::function<bool(const DatBody &)> &known,
+                                              const std::function<const std::vector<Vec3> &()> &positions,
+                                              const ClothModel &model, std::vector<int> &slots, size_t &waiting,
+                                              bool check = true);
+
+// Turns a collider into one that exerts no contact (a plane far below everything), for colliders
+// waiting to join DAT.
+void make_inert(Collider &collider);
 
 // Upstream's large-primitive threshold for a simulated mesh at rest.
 float large_primitive_extent(const std::vector<Vec3> &rest, const std::vector<std::array<int32_t, 3>> &faces);

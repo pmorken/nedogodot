@@ -1,7 +1,9 @@
 #include "contact_detection.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdint>
 #include <numeric>
 #include <unordered_map>
 
@@ -477,6 +479,115 @@ size_t count_intersections(const std::vector<Vec3> &positions, const std::vector
     });
   }
   return count;
+}
+
+namespace {
+
+// Uniform grid of boxes bucketed by every cell they overlap (cell = the largest box extent, so each
+// box touches at most 8 cells); `for_each_overlapping` visits the boxes overlapping a query box,
+// each once. A query much larger than the cells (a large collider face) is clamped to the cells the
+// boxes occupy.
+class OverlapGrid {
+public:
+  explicit OverlapGrid(const std::vector<Aabb> &boxes) : boxes_(boxes), seen_(boxes.size(), 0) {
+    for (const Aabb &b : boxes) {
+      cell_ = std::max(cell_, b.extent());
+    }
+    cell_ = std::max(cell_, 1e-4F);
+    for (const Aabb &b : boxes) {
+      const std::array<int64_t, 3> lo = cell_of(b.lo);
+      const std::array<int64_t, 3> hi = cell_of(b.hi);
+      for (size_t k = 0; k < 3; ++k) {
+        range_lo_[k] = std::min(range_lo_[k], lo[k]);
+        range_hi_[k] = std::max(range_hi_[k], hi[k]);
+      }
+    }
+    for (size_t i = 0; i < boxes.size(); ++i) {
+      for_cells(boxes[i], [&](int64_t key) { cells_[key].push_back(static_cast<int32_t>(i)); });
+    }
+  }
+
+  template <typename F> void for_each_overlapping(const Aabb &query, F &&fn) {
+    ++stamp_;
+    for_cells(query, [&](int64_t key) {
+      const auto it = cells_.find(key);
+      if (it == cells_.end()) {
+        return;
+      }
+      for (const int32_t i : it->second) {
+        const auto index = static_cast<size_t>(i);
+        if (seen_[index] != stamp_ && aabb_gap_sq(query, boxes_[index]) <= 0.0F) {
+          seen_[index] = stamp_;
+          fn(i);
+        }
+      }
+    });
+  }
+
+private:
+  [[nodiscard]] std::array<int64_t, 3> cell_of(const Vec3 &p) const {
+    return {static_cast<int64_t>(std::floor(p.x / cell_)), static_cast<int64_t>(std::floor(p.y / cell_)),
+            static_cast<int64_t>(std::floor(p.z / cell_))};
+  }
+
+  template <typename F> void for_cells(const Aabb &box, F &&fn) const {
+    std::array<int64_t, 3> lo = cell_of(box.lo);
+    std::array<int64_t, 3> hi = cell_of(box.hi);
+    for (size_t k = 0; k < 3; ++k) {
+      lo[k] = std::max(lo[k], range_lo_[k]);
+      hi[k] = std::min(hi[k], range_hi_[k]);
+    }
+    for (int64_t z = lo[2]; z <= hi[2]; ++z) {
+      for (int64_t y = lo[1]; y <= hi[1]; ++y) {
+        for (int64_t x = lo[0]; x <= hi[0]; ++x) {
+          fn(pack_key(static_cast<int32_t>(x), static_cast<int32_t>(y), static_cast<int32_t>(z)));
+        }
+      }
+    }
+  }
+
+  const std::vector<Aabb> &boxes_;
+  float cell_ = 0.0F;
+  std::array<int64_t, 3> range_lo_ = {INT64_MAX, INT64_MAX, INT64_MAX};
+  std::array<int64_t, 3> range_hi_ = {INT64_MIN, INT64_MIN, INT64_MIN};
+  std::unordered_map<int64_t, std::vector<int32_t>> cells_;
+  std::vector<uint32_t> seen_;
+  uint32_t stamp_ = 0;
+};
+
+// Edges of `e` through faces of `f`.
+size_t edges_through_faces(const std::vector<Vec3> &ex, const std::vector<std::array<int32_t, 2>> &edges,
+                           const std::vector<Vec3> &fx, const std::vector<std::array<int32_t, 3>> &faces) {
+  if (edges.empty() || faces.empty()) {
+    return 0;
+  }
+  std::vector<Aabb> boxes(edges.size());
+  for (size_t e = 0; e < edges.size(); ++e) {
+    boxes[e] = edge_box(ex, edges[e]);
+  }
+  OverlapGrid grid(boxes);
+  size_t count = 0;
+  for (const auto &f : faces) {
+    const Vec3 &a = fx[static_cast<size_t>(f[0])];
+    const Vec3 &b = fx[static_cast<size_t>(f[1])];
+    const Vec3 &c = fx[static_cast<size_t>(f[2])];
+    grid.for_each_overlapping(face_box(fx, f), [&](int32_t e) {
+      const auto &edge = edges[static_cast<size_t>(e)];
+      if (segment_hits_triangle(ex[static_cast<size_t>(edge[0])], ex[static_cast<size_t>(edge[1])], a, b, c)) {
+        ++count;
+      }
+    });
+  }
+  return count;
+}
+
+} // namespace
+
+size_t count_crossings(const std::vector<Vec3> &a, const std::vector<std::array<int32_t, 3>> &a_faces,
+                       const std::vector<std::array<int32_t, 2>> &a_edges, const std::vector<Vec3> &b,
+                       const std::vector<std::array<int32_t, 3>> &b_faces,
+                       const std::vector<std::array<int32_t, 2>> &b_edges) {
+  return edges_through_faces(a, a_edges, b, b_faces) + edges_through_faces(b, b_edges, a, a_faces);
 }
 
 } // namespace nedo

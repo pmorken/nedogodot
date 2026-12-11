@@ -57,7 +57,8 @@ struct BodiesPush {
 };
 static_assert(sizeof(BodiesPush) == 32, "must match dat_bodies.glsl");
 
-constexpr uint32_t kBodyStateFloats = 36; // 9 vec4
+constexpr uint32_t kBodyStateFloats = 36;  // 9 vec4
+constexpr uint32_t kAdmissionInterval = 5; // steps between checks of a collider waiting to join DAT
 
 void put_pose(std::vector<float> &out, size_t at, const RigidTransform &pose) {
   for (size_t k = 0; k < 3; ++k) {
@@ -330,11 +331,26 @@ void GpuClothSolver::ensure_colliders(const StepControl &control) {
     mesh_pool_ = MeshPool::build(*colliders);
     replace(mesh_data_, mesh_pool_.data.empty() ? Buffer() : Buffer::from_floats(*device_, mesh_pool_.data));
   }
-  const std::vector<float> packed = pack_colliders(*colliders, &mesh_pool_);
+  // Colliders waiting to join DAT (they cross the cloth) exert no contact until they do.
+  const std::vector<Collider> *posed = colliders;
+  std::vector<Collider> inert;
+  for (size_t c = 0; c < colliders->size(); ++c) {
+    const int body = (*colliders)[c].dat_body;
+    if (body >= 0 && (static_cast<size_t>(body) >= body_slots_.size() || body_slots_[static_cast<size_t>(body)] < 0)) {
+      if (inert.empty()) {
+        inert = *colliders;
+        posed = &inert;
+      }
+      make_inert(inert[c]);
+    }
+  }
+  const std::vector<float> packed = pack_colliders(*posed, &mesh_pool_);
   colliders_.upload(packed.data(), static_cast<uint32_t>(packed.size() * sizeof(float)));
   std::vector<int32_t> links(collider_count_, -1);
   for (size_t c = 0; c < colliders->size(); ++c) {
-    links[c] = (*colliders)[c].dat_body;
+    const int body = (*colliders)[c].dat_body;
+    links[c] =
+        body >= 0 && static_cast<size_t>(body) < body_slots_.size() ? body_slots_[static_cast<size_t>(body)] : -1;
   }
   if (collider_body_.size() < links.size() * sizeof(int32_t)) {
     replace(collider_body_, Buffer::from_ints(*device_, links));
@@ -365,10 +381,34 @@ void GpuClothSolver::ensure_vertex_capacity(uint32_t count) {
 }
 
 bool GpuClothSolver::sync_bodies(const std::vector<DatBody> *bodies, godot::String &error) {
-  const size_t count = bodies != nullptr ? bodies->size() : 0;
+  // A new collider is checked against the cloth's positions (read back: a stall, while one waits).
+  std::vector<Vec3> cloth_positions;
+  bool have_positions = false;
+  waiting_bodies_ = 0;
+  admitted_ = admit_dat_bodies(
+      bodies,
+      [&](const DatBody &in) {
+        return std::any_of(bodies_.begin(), bodies_.end(),
+                           [&](const BodySlot &o) { return o.key == in.key && o.mesh == in.mesh; });
+      },
+      [&]() -> const std::vector<Vec3> & {
+        if (!have_positions) {
+          cloth_positions = positions_.download_vec3(n_);
+          have_positions = true;
+        }
+        return cloth_positions;
+      },
+      model_, body_slots_, waiting_bodies_, admission_countdown_ == 0);
+  // While a collider waits, check again every kAdmissionInterval steps (each check reads back).
+  if (waiting_bodies_ == 0) {
+    admission_countdown_ = 0;
+  } else {
+    admission_countdown_ = admission_countdown_ == 0 ? kAdmissionInterval - 1 : admission_countdown_ - 1;
+  }
+  const size_t count = admitted_.size();
   bool same = count == bodies_.size();
   for (size_t b = 0; same && b < count; ++b) {
-    same = (*bodies)[b].key == bodies_[b].key && (*bodies)[b].mesh == bodies_[b].mesh;
+    same = admitted_[b]->key == bodies_[b].key && admitted_[b]->mesh == bodies_[b].mesh;
   }
   if (!same) {
     // Where each remaining copy is (a stall: the set changes rarely).
@@ -385,7 +425,7 @@ bool GpuClothSolver::sync_bodies(const std::vector<DatBody> *bodies, godot::Stri
     std::vector<Vec3> world;
     uint32_t first = 0;
     for (size_t b = 0; b < count; ++b) {
-      const DatBody &in = (*bodies)[b];
+      const DatBody &in = *admitted_[b];
       next[b] = {in.key, in.mesh, first};
       RigidTransform start = in.start;
       RigidTransform target = in.start;
@@ -457,6 +497,10 @@ bool GpuClothSolver::sync_bodies(const std::vector<DatBody> *bodies, godot::Stri
     }
     pending_reference_.clear();
   }
+  return true;
+}
+
+bool GpuClothSolver::upload_body_targets(godot::String &error) {
   if (bodies_.empty()) {
     return true;
   }
@@ -465,7 +509,7 @@ bool GpuClothSolver::sync_bodies(const std::vector<DatBody> *bodies, godot::Stri
   }
   body_targets_data_.assign(bodies_.size() * 16, 0.0F);
   for (size_t b = 0; b < bodies_.size(); ++b) {
-    put_pose(body_targets_data_, b * 16, (*bodies)[b].target);
+    put_pose(body_targets_data_, b * 16, admitted_[b]->target);
   }
   body_targets_.upload(body_targets_data_.data(), static_cast<uint32_t>(body_targets_data_.size() * sizeof(float)));
   return true;
@@ -636,9 +680,12 @@ bool GpuClothSolver::accept(Commands &commands, const Buffer &projected, bool wr
 }
 
 bool GpuClothSolver::step(const StepControl &control, godot::String &error) {
-  ensure_colliders(control);
   const bool with_bodies = config_.self_collision && control.dat_bodies != nullptr && !control.dat_bodies->empty();
   if (!sync_bodies(with_bodies ? control.dat_bodies : nullptr, error)) {
+    return false;
+  }
+  ensure_colliders(control); // after sync_bodies: colliders link to the admitted bodies
+  if (!upload_body_targets(error)) {
     return false;
   }
   const bool has_attachments = upload_attachments(control);

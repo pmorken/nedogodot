@@ -5,7 +5,8 @@ extends NedoRig
 ## curtain folds over the blade's edge and is carried along, the paddle slaps the curtain aside.
 ## D switches colliders_in_dat off: then only the contact planes act and both cut through. When the
 ## cloth cannot get out of the way (pinned above, pressed hard), the collider's DAT copy is held
-## back and the HUD reports it ("held": more than 1 mm behind the collider).
+## back and the HUD reports it ("held": more than 1 mm behind the collider). Turning DAT back on
+## while a collider pierces the cloth: it waits ("waiting") until the cloth has fallen free of it.
 
 const HELP := "D: colliders in DAT on / off | S: speed | Space: reset"
 const SPEEDS := [1.0, 2.0, 0.5]
@@ -69,7 +70,7 @@ func _collider(collider_name: String, half: Vector3, color: Color) -> Animatable
 
 ## The blade slides along z through the left curtain (peak 1.1 m/s at speed 1); the paddle swings
 ## +-60 degrees about a vertical axis beside the right curtain (tip up to about 1.6 m/s). Both start
-## away from the cloth: a collider that starts inside cloth jams (DAT keeps the crossing as it is).
+## away from the cloth (one that crosses it waits outside DAT, without contact, until it is clear).
 ## Faster colliders move more than DAT's motion budget per substep, so the contacts are detected
 ## again more often (the cost grows with the speed).
 func _place(t: float) -> void:

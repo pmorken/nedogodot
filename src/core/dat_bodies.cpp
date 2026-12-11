@@ -1,5 +1,7 @@
 #include "dat_bodies.h"
 
+#include "contact_detection.h"
+
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -89,6 +91,43 @@ RigidTransform rigid_part(const RigidTransform &pose) {
   out.basis = {x * scale, y * scale, z * scale};
   out.origin = pose.origin;
   return out;
+}
+
+std::vector<const DatBody *> admit_dat_bodies(const std::vector<DatBody> *bodies,
+                                              const std::function<bool(const DatBody &)> &known,
+                                              const std::function<const std::vector<Vec3> &()> &positions,
+                                              const ClothModel &model, std::vector<int> &slots, size_t &waiting,
+                                              bool check) {
+  std::vector<const DatBody *> admitted;
+  const size_t count = bodies != nullptr ? bodies->size() : 0;
+  slots.assign(count, -1);
+  for (size_t b = 0; b < count; ++b) {
+    const DatBody &in = (*bodies)[b];
+    if (!known(in)) {
+      std::vector<Vec3> world;
+      world.reserve(in.mesh->vertices.size());
+      for (const Vec3 &p : in.mesh->vertices) {
+        world.push_back(in.start.apply(p));
+      }
+      if (!check || count_crossings(positions(), model.faces, model.edges, world, in.mesh->faces, in.mesh->edges) > 0) {
+        ++waiting;
+        continue;
+      }
+    }
+    slots[b] = static_cast<int>(admitted.size());
+    admitted.push_back(&in);
+  }
+  return admitted;
+}
+
+void make_inert(Collider &collider) {
+  collider.shape = ColliderShape::Plane;
+  collider.plane_normal = {0, 1, 0};
+  collider.plane_d = -1e8F;
+  collider.margin = 0.0F;
+  collider.dat_body = -1;
+  collider.previous = RigidTransform{};
+  collider.current = RigidTransform{};
 }
 
 float large_primitive_extent(const std::vector<Vec3> &rest, const std::vector<std::array<int32_t, 3>> &faces) {

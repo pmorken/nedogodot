@@ -90,3 +90,44 @@ func test_thin_plate_folds_the_curtain_instead_of_cutting_it() -> void:
 		check_eq(curtain.count_self_intersections(), 0, "self-intersections (in_dat %s)" % in_dat)
 		curtain.free()
 		plate.free()
+
+
+func test_a_collider_across_the_cloth_waits_until_clear() -> void:
+	# Pushed through the curtain with colliders_in_dat off, the plate pierces it. Turned on again,
+	# the plate cannot join DAT across the cloth (it would stay stuck): it waits, passing through
+	# the cloth without contact, and joins once it is clear.
+	var curtain := _curtain(false)
+	var plate := _plate()
+	add_to_tree(plate)
+	add_to_tree(curtain)
+	var rest := curtain.get_simulated_positions()
+	check(curtain.simulate_steps(20), curtain.get_last_error())
+	for s in 35:  # into the curtain: its middle now crosses the plate
+		plate.position.z += STEP_Z
+		check(curtain.simulate_steps(1), curtain.get_last_error())
+	check(
+		_cuts(rest, curtain.get_simulated_positions(), plate.position) > 0,
+		"the plate should cross the cloth"
+	)
+	curtain.colliders_in_dat = true
+	check(curtain.simulate_steps(1), curtain.get_last_error())
+	check_eq(
+		curtain.get_last_step_stats().get("waiting_colliders", 0),
+		1,
+		"waiting colliders across the cloth"
+	)
+	var joined := false
+	for s in 90:  # back out, 36 cm
+		plate.position.z -= STEP_Z
+		check(curtain.simulate_steps(1), curtain.get_last_error())
+		var stats := curtain.get_last_step_stats()
+		if stats.get("waiting_colliders", 1) == 0:
+			joined = true
+		if joined and stats.get("held_colliders", 0) == 0:
+			check_eq(
+				_cuts(rest, curtain.get_simulated_positions(), plate.position),
+				0,
+				"cuts after joining"
+			)
+	check(joined, "the plate never joined DAT")
+	check_eq(curtain.count_self_intersections(), 0, "self-intersections")
