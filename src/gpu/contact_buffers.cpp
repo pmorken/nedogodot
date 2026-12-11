@@ -44,7 +44,8 @@ struct GridPush {
   uint32_t extent_index;
   float radius;
   float extent_factor;
-  uint32_t pad[2];
+  uint32_t mask_offset;
+  uint32_t pad;
 };
 static_assert(sizeof(GridPush) == 32, "must match contact_grid.glsl");
 
@@ -57,8 +58,12 @@ struct PairsPush {
   float edge_epsilon;
   uint32_t capacity;
   uint32_t flags; // 1: filter, 2: query mask
+  uint32_t simulated_vertices;
+  uint32_t simulated_faces;
+  uint32_t simulated_edges;
+  uint32_t large_count;
 };
-static_assert(sizeof(PairsPush) == 32, "must match contact_pairs.glsl");
+static_assert(sizeof(PairsPush) == 48, "must match contact_pairs.glsl");
 
 struct IncidencePush {
   uint32_t count;
@@ -66,7 +71,9 @@ struct IncidencePush {
   uint32_t mode;
   uint32_t pair_base;
   uint32_t capacity;
-  uint32_t pad[3];
+  uint32_t simulated_a;
+  uint32_t simulated_b;
+  uint32_t pad;
 };
 static_assert(sizeof(IncidencePush) == 32, "must match contact_incidence.glsl");
 
@@ -76,11 +83,40 @@ constexpr uint32_t kStatusScratch = 3; // status slot written by the bucket scan
 
 ContactBuffers ContactBuffers::create(Device &device, const ClothModel &model, const ContactFilter *filter,
                                       float radius, float edge_epsilon, uint32_t pairs_per_owner,
-                                      const std::vector<int32_t> *query_vertices) {
+                                      const std::vector<int32_t> *query_vertices, const ContactMesh *contact_mesh) {
   ContactBuffers c;
   c.vertex_count = static_cast<uint32_t>(model.vertex_count());
   c.face_count = static_cast<uint32_t>(model.faces.size());
   c.edge_count = static_cast<uint32_t>(model.edges.size());
+  c.simulated_vertices = c.vertex_count;
+  c.simulated_faces = c.face_count;
+  c.simulated_edges = c.edge_count;
+  std::vector<int32_t> large_mask;
+  if (contact_mesh != nullptr) {
+    c.vertex_count = static_cast<uint32_t>(contact_mesh->vertex_count);
+    c.face_count = static_cast<uint32_t>(contact_mesh->faces.size());
+    c.edge_count = static_cast<uint32_t>(contact_mesh->edges.size());
+    c.simulated_vertices = static_cast<uint32_t>(contact_mesh->simulated_vertices);
+    c.simulated_faces = static_cast<uint32_t>(contact_mesh->simulated_faces);
+    c.simulated_edges = static_cast<uint32_t>(contact_mesh->simulated_edges);
+    query_vertices = &contact_mesh->query_vertices;
+    c.large_face_count = static_cast<uint32_t>(contact_mesh->large_faces.size());
+    c.large_edge_count = static_cast<uint32_t>(contact_mesh->large_edges.size());
+    large_mask.assign(static_cast<size_t>(c.face_count) + c.edge_count, 0);
+    for (const int32_t f : contact_mesh->large_faces) {
+      large_mask[static_cast<size_t>(f)] = 1;
+    }
+    for (const int32_t e : contact_mesh->large_edges) {
+      large_mask[c.face_count + static_cast<size_t>(e)] = 1;
+    }
+    c.large_faces = c.large_face_count > 0 ? Buffer::from_ints(device, contact_mesh->large_faces) : uints(device, 1);
+    c.large_edges = c.large_edge_count > 0 ? Buffer::from_ints(device, contact_mesh->large_edges) : uints(device, 1);
+  } else {
+    large_mask.assign(static_cast<size_t>(c.face_count) + c.edge_count, 0);
+    c.large_faces = uints(device, 1);
+    c.large_edges = uints(device, 1);
+  }
+  c.large_mask = large_mask.empty() ? uints(device, 1) : Buffer::from_ints(device, large_mask);
   c.face_table = table_size_for(c.face_count);
   c.edge_table = table_size_for(c.edge_count);
   c.vt_capacity = std::max<uint32_t>(pairs_per_owner * c.vertex_count, 1024);
@@ -89,7 +125,7 @@ ContactBuffers ContactBuffers::create(Device &device, const ClothModel &model, c
   c.edge_epsilon = edge_epsilon;
   c.use_filter = filter != nullptr;
   if (filter != nullptr) {
-    const ContactFilter::Rows rows = filter->rows(model.vertex_count());
+    const ContactFilter::Rows rows = filter->rows(c.vertex_count);
     c.filter_vt_offsets = Buffer::from_ints(device, rows.vt_offsets);
     c.filter_vt_faces = Buffer::from_ints(device, rows.vt_faces);
     c.filter_ee_offsets = Buffer::from_ints(device, rows.ee_offsets);
@@ -223,8 +259,8 @@ bool build_contact_incidence(Device &device, Commands &commands, const ClothBuff
                                                             &c.inc_count, &c.inc_offsets, &c.inc_cursor, &c.inc_slots};
   const std::initializer_list<const Buffer *> ee_buffers = {&cloth.faces, &cloth.edges,   &c.ee_offsets, &c.ee_others,
                                                             &c.inc_count, &c.inc_offsets, &c.inc_cursor, &c.inc_slots};
-  IncidencePush vt{c.vertex_count, 0, 0, 0, c.vt_capacity, {0, 0, 0}};
-  IncidencePush ee{c.edge_count, 1, 0, c.vt_capacity, c.ee_capacity, {0, 0, 0}};
+  IncidencePush vt{c.vertex_count, 0, 0, 0, c.vt_capacity, c.simulated_vertices, c.simulated_faces, 0};
+  IncidencePush ee{c.edge_count, 1, 0, c.vt_capacity, c.ee_capacity, c.simulated_edges, 0, 0};
   commands.dispatch(*incidence, vt_buffers, &vt, sizeof(vt), c.vertex_count);
   commands.dispatch(*incidence, ee_buffers, &ee, sizeof(ee), c.edge_count);
   commands.barrier();
@@ -273,19 +309,20 @@ bool detect_contacts(Device &device, Commands &commands, const ClothBuffers &clo
   commands.barrier();
 
   const CountPush bounds_push{c.face_count, c.edge_count, {0, 0}};
-  commands.dispatch(*bounds, {&x, &cloth.faces, &cloth.edges, &c.face_bounds, &c.edge_bounds, &c.extents}, &bounds_push,
-                    sizeof(bounds_push), c.face_count + c.edge_count);
+  commands.dispatch(*bounds,
+                    {&x, &cloth.faces, &cloth.edges, &c.face_bounds, &c.edge_bounds, &c.extents, &c.large_mask},
+                    &bounds_push, sizeof(bounds_push), c.face_count + c.edge_count);
   commands.barrier();
 
   // Hash grids: count, scan, fill.
-  GridPush face_grid{c.face_count, 0, c.face_table, 0, c.radius, 0.5F, {0, 0}};
-  GridPush edge_grid{c.edge_count, 0, c.edge_table, 1, c.radius, 1.0F, {0, 0}};
+  GridPush face_grid{c.face_count, 0, c.face_table, 0, c.radius, 0.5F, 0, 0};
+  GridPush edge_grid{c.edge_count, 0, c.edge_table, 1, c.radius, 1.0F, c.face_count, 0};
   const std::initializer_list<const Buffer *> face_grid_buffers = {
       &c.face_bounds,        &c.extents,    &c.face_bucket_count, &c.face_bucket_offsets,
-      &c.face_bucket_cursor, &c.face_items, &c.face_slot_bounds};
+      &c.face_bucket_cursor, &c.face_items, &c.face_slot_bounds,  &c.large_mask};
   const std::initializer_list<const Buffer *> edge_grid_buffers = {
       &c.edge_bounds,        &c.extents,    &c.edge_bucket_count, &c.edge_bucket_offsets,
-      &c.edge_bucket_cursor, &c.edge_items, &c.edge_slot_bounds};
+      &c.edge_bucket_cursor, &c.edge_items, &c.edge_slot_bounds,  &c.large_mask};
   commands.dispatch(*grid, face_grid_buffers, &face_grid, sizeof(face_grid), c.face_count);
   commands.dispatch(*grid, edge_grid_buffers, &edge_grid, sizeof(edge_grid), c.edge_count);
   commands.barrier();
@@ -301,8 +338,30 @@ bool detect_contacts(Device &device, Commands &commands, const ClothBuffers &clo
   // Pair rows: count, scan (with overflow check), fill + sort.
   const uint32_t filter = c.use_filter ? 1U : 0U;
   const uint32_t query = c.use_query ? 2U : 0U;
-  PairsPush vt{c.vertex_count, 0, 0, c.face_table, c.radius, c.edge_epsilon, c.vt_capacity, filter | query};
-  PairsPush ee{c.edge_count, 1, 0, c.edge_table, c.radius, c.edge_epsilon, c.ee_capacity, filter};
+  PairsPush vt{c.vertex_count,
+               0,
+               0,
+               c.face_table,
+               c.radius,
+               c.edge_epsilon,
+               c.vt_capacity,
+               filter | query,
+               c.simulated_vertices,
+               c.simulated_faces,
+               c.simulated_edges,
+               c.large_face_count};
+  PairsPush ee{c.edge_count,
+               1,
+               0,
+               c.edge_table,
+               c.radius,
+               c.edge_epsilon,
+               c.ee_capacity,
+               filter,
+               c.simulated_vertices,
+               c.simulated_faces,
+               c.simulated_edges,
+               c.large_edge_count};
   const std::initializer_list<const Buffer *> vt_buffers = {&x,
                                                             &cloth.faces,
                                                             &cloth.edges,
@@ -319,7 +378,8 @@ bool detect_contacts(Device &device, Commands &commands, const ClothBuffers &clo
                                                             &c.vt_owner,
                                                             &c.face_slot_bounds,
                                                             &c.vt_scratch,
-                                                            &c.query_mask};
+                                                            &c.query_mask,
+                                                            &c.large_faces};
   const std::initializer_list<const Buffer *> ee_buffers = {&x,
                                                             &cloth.faces,
                                                             &cloth.edges,
@@ -336,7 +396,8 @@ bool detect_contacts(Device &device, Commands &commands, const ClothBuffers &clo
                                                             &c.ee_owner,
                                                             &c.edge_slot_bounds,
                                                             &c.ee_scratch,
-                                                            &c.query_mask};
+                                                            &c.query_mask,
+                                                            &c.large_edges};
   commands.dispatch_groups(*pairs, vt_buffers, &vt, sizeof(vt), c.vertex_count); // a workgroup per row
   commands.dispatch_groups(*pairs, ee_buffers, &ee, sizeof(ee), c.edge_count);
   commands.barrier();

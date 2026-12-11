@@ -262,10 +262,17 @@ void ClothSolver::sync_bodies(const std::vector<DatBody> *bodies) {
     const auto old = std::find_if(bodies_.begin(), bodies_.end(),
                                   [&](const DatBodyState &o) { return o.key == in.key && o.mesh == in.mesh; });
     if (old != bodies_.end()) {
-      // The copy starts where it ended (behind the collider if it was held back).
+      // The copy starts where it ended (behind the collider if it was held back). One that reached
+      // its collider is placed at that pose exactly, so a still collider proposes no motion at all.
       state.start = old->pose();
-      const auto from = body_current_.begin() + static_cast<std::ptrdiff_t>(old->first_vertex);
-      vertices.insert(vertices.end(), from, from + static_cast<std::ptrdiff_t>(old->mesh->vertices.size()));
+      if (old->reached >= 1.0F) {
+        for (const Vec3 &p : in.mesh->vertices) {
+          vertices.push_back(old->target.apply(p));
+        }
+      } else {
+        const auto from = body_current_.begin() + static_cast<std::ptrdiff_t>(old->first_vertex);
+        vertices.insert(vertices.end(), from, from + static_cast<std::ptrdiff_t>(old->mesh->vertices.size()));
+      }
     } else {
       state.start = in.start;
       for (const Vec3 &p : in.mesh->vertices) {

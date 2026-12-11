@@ -12,6 +12,11 @@
 //           fall back to one thread and an insertion sort in global memory
 // Flattened, the rows give exactly the CPU's pair order (VT by vertex then face; EE by a then b).
 // Rows past `capacity` are dropped; the scan between the passes flags that as overflow.
+//
+// Collider triangles in DAT (dat_bodies.h): primitives at or past the simulated counts belong to
+// colliders. No pair joins two of them (collider edges own empty rows), the filter applies only
+// between simulated primitives, and simulated owners also test the `large_items` (collider faces /
+// edges kept out of the grid) directly.
 
 #include "common.glsl"
 #include "contact_grid.glsl"
@@ -39,6 +44,7 @@ layout(set = 0, binding = 13, std430) restrict writeonly buffer RowOwner { int r
 layout(set = 0, binding = 14, std430) restrict readonly buffer SlotBounds { float slot_bounds[]; };
 layout(set = 0, binding = 15, std430) restrict buffer Scratch { int scratch[]; };
 layout(set = 0, binding = 16, std430) restrict readonly buffer QueryMask { uint query_mask[]; };
+layout(set = 0, binding = 17, std430) restrict readonly buffer LargeItems { int large_items[]; };
 
 #define NEDO_PAIRS_FILTER 1u // flags: the filter rows apply
 #define NEDO_PAIRS_QUERY 2u  // flags: VT rows only for vertices with query_mask[v] != 0
@@ -52,6 +58,10 @@ layout(push_constant, std430) uniform Params {
 	float edge_epsilon;
 	uint capacity;
 	uint flags;
+	uint simulated_vertices;
+	uint simulated_faces;
+	uint simulated_edges;
+	uint large_count; // large_items of this kind
 }
 params;
 
@@ -83,6 +93,10 @@ float aabb_gap_sq(vec3 lo_a, vec3 hi_a, vec3 lo_b, vec3 hi_b) {
 }
 
 bool vt_hit(uint v, int f, vec3 p) {
+	bool simulated = v < params.simulated_vertices && uint(f) < params.simulated_faces;
+	if (v >= params.simulated_vertices && uint(f) >= params.simulated_faces) {
+		return false;
+	}
 	int a = faces[3 * f];
 	int b = faces[3 * f + 1];
 	int c = faces[3 * f + 2];
@@ -95,10 +109,14 @@ bool vt_hit(uint v, int f, vec3 p) {
 	if (!(length(p - point) < params.radius)) {
 		return false;
 	}
-	return !filtered(v, f);
+	return !simulated || !filtered(v, f);
 }
 
 bool ee_hit(uint e, int other) {
+	if (uint(other) >= params.simulated_edges && e >= params.simulated_edges) {
+		return false;
+	}
+	bool simulated = uint(other) < params.simulated_edges;
 	int a0 = edges[2u * e];
 	int a1 = edges[2u * e + 1u];
 	int b0 = edges[2 * other];
@@ -111,7 +129,7 @@ bool ee_hit(uint e, int other) {
 	if (!(c.z < params.radius)) {
 		return false;
 	}
-	return !filtered(e, other);
+	return !simulated || !filtered(e, other);
 }
 
 shared uint s_bucket_start[27];
@@ -126,15 +144,35 @@ struct Query {
 	float pad_sq;
 };
 
-// Candidate `item` in bucket slot `slot` (its bounds are slot_bounds[2 slot], [2 slot + 1]).
-bool candidate_hit(uint owner, Query q, uint slot, int item) {
+// Candidate `item` with bounds [lo, hi].
+bool candidate_hit_bounds(uint owner, Query q, vec3 lo, vec3 hi, int item) {
 	if (params.kind == 1u && uint(item) <= owner) {
 		return false;
 	}
-	if (!(aabb_gap_sq(q.lo, q.hi, LOAD3(slot_bounds, 2u * slot), LOAD3(slot_bounds, 2u * slot + 1u)) < q.pad_sq)) {
+	if (!(aabb_gap_sq(q.lo, q.hi, lo, hi) < q.pad_sq)) {
 		return false;
 	}
 	return params.kind == 0u ? vt_hit(owner, item, q.lo) : ee_hit(owner, item);
+}
+
+// Candidate `item` in bucket slot `slot` (its bounds are slot_bounds[2 slot], [2 slot + 1]).
+bool candidate_hit(uint owner, Query q, uint slot, int item) {
+	return candidate_hit_bounds(owner, q, LOAD3(slot_bounds, 2u * slot), LOAD3(slot_bounds, 2u * slot + 1u), item);
+}
+
+// Large candidate `k` (large_items[k], bounds from the face / edge bounds).
+bool large_hit(uint owner, Query q, uint k, out int item) {
+	item = large_items[k];
+	uint at = 2u * uint(item);
+	vec3 lo = params.kind == 0u ? LOAD3(face_bounds, at) : LOAD3(edge_bounds, at);
+	vec3 hi = params.kind == 0u ? LOAD3(face_bounds, at + 1u) : LOAD3(edge_bounds, at + 1u);
+	return candidate_hit_bounds(owner, q, lo, hi, item);
+}
+
+// Simulated owners also test the large collider primitives.
+uint large_candidates(uint owner) {
+	bool simulated = params.kind == 0u ? owner < params.simulated_vertices : owner < params.simulated_edges;
+	return simulated ? params.large_count : 0u;
 }
 
 // One thread fills and insertion-sorts a row in global memory (rows too long for shared memory).
@@ -151,6 +189,16 @@ void fill_row_serial(uint owner, Query q, uint base) {
 				}
 				found += 1u;
 			}
+		}
+	}
+	for (uint k = 0u; k < large_candidates(owner); ++k) {
+		int item;
+		if (large_hit(owner, q, k, item)) {
+			if (base + found < params.capacity) {
+				row_items[base + found] = item;
+				row_owner[base + found] = int(owner);
+			}
+			found += 1u;
 		}
 	}
 	uint end = min(base + found, params.capacity);
@@ -174,6 +222,12 @@ void main() {
 	if (params.kind == 0u && (params.flags & NEDO_PAIRS_QUERY) != 0u && query_mask[owner] == 0u) {
 		if (params.mode == 0u && tid == 0u) {
 			row_count[owner] = 0u; // mode 1 then copies the empty row
+		}
+		return; // uniform across the workgroup
+	}
+	if (params.kind == 1u && owner >= params.simulated_edges) {
+		if (params.mode == 0u && tid == 0u) {
+			row_count[owner] = 0u; // collider edges own no pairs
 		}
 		return; // uniform across the workgroup
 	}
@@ -221,14 +275,22 @@ void main() {
 	barrier();
 
 	uint candidates = s_prefix[s_bucket_total];
+	uint total = candidates + large_candidates(owner);
 	uint k = 0u;
-	for (uint c = tid; c < candidates; c += NEDO_GROUP_SIZE) {
-		while (s_prefix[k + 1u] <= c) {
-			k += 1u;
+	for (uint c = tid; c < total; c += NEDO_GROUP_SIZE) {
+		int item;
+		bool hit;
+		if (c < candidates) {
+			while (s_prefix[k + 1u] <= c) {
+				k += 1u;
+			}
+			uint slot = s_bucket_start[k] + (c - s_prefix[k]);
+			item = items[slot];
+			hit = candidate_hit(owner, q, slot, item);
+		} else {
+			hit = large_hit(owner, q, c - candidates, item);
 		}
-		uint slot = s_bucket_start[k] + (c - s_prefix[k]);
-		int item = items[slot];
-		if (candidate_hit(owner, q, slot, item)) {
+		if (hit) {
 			uint hit = atomicAdd(s_found, 1u);
 			if (hit < ROW_SHARED_MAX) {
 				s_hits[hit] = item;

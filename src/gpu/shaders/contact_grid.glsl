@@ -18,6 +18,7 @@ layout(set = 0, binding = 5, std430) restrict writeonly buffer Items { int items
 // Mode 1 also copies each primitive's bounds into its slot (lo, hi), so queries scanning a bucket
 // read contiguous memory.
 layout(set = 0, binding = 6, std430) restrict writeonly buffer SlotBounds { float slot_bounds[]; };
+layout(set = 0, binding = 7, std430) restrict readonly buffer LargeMask { uint large_mask[]; };
 
 layout(push_constant, std430) uniform Params {
 	uint count;
@@ -26,15 +27,15 @@ layout(push_constant, std430) uniform Params {
 	uint extent_index; // 0: faces (VT grid), 1: edges (EE grid)
 	float radius;
 	float extent_factor; // 0.5 for the VT grid, 1.0 for the EE grid
-	uint pad0;
+	uint mask_offset;    // primitive id's entry in large_mask: 0 for faces, F for edges
 	uint pad1;
 }
 params;
 
 void main() {
 	uint id = NEDO_GLOBAL_INDEX;
-	if (id >= params.count) {
-		return;
+	if (id >= params.count || large_mask[params.mask_offset + id] != 0u) {
+		return; // large primitives stay out of the grid
 	}
 	float cell = grid_cell_size(params.radius, uintBitsToFloat(extents[params.extent_index]), params.extent_factor);
 	vec3 center = (LOAD3(bounds, 2u * id) + LOAD3(bounds, 2u * id + 1u)) * 0.5;

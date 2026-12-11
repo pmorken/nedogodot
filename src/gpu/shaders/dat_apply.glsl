@@ -1,6 +1,7 @@
 #version 450
 // DAT step 3 (end of Dat::project), one thread per vertex: scale the step by its fraction, then
-// limit it to the motion budget, a ball of `budget_radius` around the snapshot reference.
+// limit it to the motion budget, a ball of `budget_radius` around the snapshot reference. steps[i]
+// gets the fraction of the step finally taken (Dat::steps, float bits).
 // result[0] |= 1 when the snapshot needs refreshing; result[1] counts truncated vertices.
 // If the last detection overflowed its pair capacity (status[0] or status[1]), the pair rows are
 // incomplete and no step is certified: every vertex stays where it is until the caller enlarges
@@ -17,6 +18,7 @@ layout(set = 0, binding = 3, std430) restrict readonly buffer Reference { float 
 layout(set = 0, binding = 4, std430) restrict writeonly buffer Out { float out_positions[]; };
 layout(set = 0, binding = 5, std430) restrict buffer Result { uint result[]; };
 layout(set = 0, binding = 6, std430) restrict readonly buffer Status { uint status[]; };
+layout(set = 0, binding = 7, std430) restrict writeonly buffer Steps { uint steps[]; };
 
 layout(push_constant, std430) uniform Params {
 	uint vertex_count;
@@ -34,6 +36,7 @@ void main() {
 	vec3 point = LOAD3(current, i);
 	if ((status[0] | status[1]) != 0u) {
 		STORE3(out_positions, i, point);
+		steps[i] = floatBitsToUint(0.0);
 		atomicAdd(result[1], 1u);
 		return;
 	}
@@ -54,6 +57,7 @@ void main() {
 	}
 	vec3 moved = point + direction * budget;
 	STORE3(out_positions, i, moved);
+	steps[i] = floatBitsToUint(fraction * budget);
 	if (budget < 1.0 || length(moved - ref) >= params.refresh_radius) {
 		atomicOr(result[0], 1u);
 	}

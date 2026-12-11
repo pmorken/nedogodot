@@ -17,7 +17,10 @@
 // grab() / drag_to() / release() hold the vertices around a ray's hit point with springs (mouse
 // grabbing, see NedoGrabber). Colliders are the CollisionShape3D children of
 // CollisionObject3D nodes whose collision layer intersects `collision_mask` (sphere, capsule,
-// box and world-boundary shapes).
+// box, world-boundary, concave and convex polygon shapes). With colliders_in_dat, the triangles of
+// box and polygon colliders also take part in DAT: no simulated vertex or edge passes through
+// them, however thin or fast they are (a collider blocked by pinned or trapped cloth lags behind
+// in the simulation until the cloth gives way).
 #pragma once
 
 #include <memory>
@@ -111,6 +114,8 @@ public:
   void set_external_acceleration(const Vector3 &v);
   [[nodiscard]] Vector3 get_external_acceleration() const { return external_acceleration_; }
   void set_collision_mask(uint32_t mask);
+  void set_colliders_in_dat(bool enabled);
+  [[nodiscard]] bool get_colliders_in_dat() const { return colliders_in_dat_; }
   // Share one solver with the other bodies (cloth or soft) of the same settings: on the GPU the
   // group costs about as much as one body, and its bodies collide with each other. Off: this body
   // is simulated on its own and passes through other bodies.
@@ -122,7 +127,7 @@ public:
   // Copies every solver setting that bodies must share to share a solver (and so to collide):
   // backend, weights, iterations, time step, substeps, damping, self-collision, query radius,
   // filter rings, contact and collider radius and stiffness, rest exclusion, gravity scale,
-  // external acceleration and collision mask. Materials stay as they are.
+  // external acceleration, collision mask and colliders_in_dat. Materials stay as they are.
   void copy_solver_settings(NedoDeformable3D *from);
   void reset_simulation();
   // Runs `count` solver substeps immediately (ignores `simulating`); returns false if not ready.
@@ -271,6 +276,7 @@ private:
   float gravity_scale_ = 1.0F;
   Vector3 external_acceleration_;
   uint32_t collision_mask_ = 1;
+  bool colliders_in_dat_ = true;
   bool share_solver_ = true;
   float pin_stiffness_ = 0.0F;
   float grab_stiffness_ = 400.0F;

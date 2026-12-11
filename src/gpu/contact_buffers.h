@@ -13,6 +13,7 @@
 #include "cloth_buffers.h"
 #include "cloth_model.h"
 #include "contact_detection.h"
+#include "dat_bodies.h"
 #include "gpu_device.h"
 
 namespace nedo::gpu {
@@ -33,6 +34,15 @@ struct ContactBuffers {
   float edge_epsilon = 1e-5F;
   bool use_filter = false;
   bool use_query = false; // VT rows only for query_mask vertices
+  // Collider triangles in DAT (a ContactMesh): primitives at or past these counts are colliders'.
+  uint32_t simulated_vertices = 0;
+  uint32_t simulated_faces = 0;
+  uint32_t simulated_edges = 0;
+  uint32_t large_face_count = 0;
+  uint32_t large_edge_count = 0;
+  Buffer large_mask;  // uint[F + E]: 1 for faces, then edges, kept out of the grids
+  Buffer large_faces; // int[]: those faces (simulated vertices test them directly)
+  Buffer large_edges; // int[]: those edges
 
   // Topological exclusions (ContactFilter::Rows).
   Buffer filter_vt_offsets;
@@ -84,9 +94,12 @@ struct ContactBuffers {
   // average (total capacity = per_owner * owners). Snapshots at the default 2 cm query radius hold
   // about 100 pairs per vertex where cloth lies on itself; each pair of capacity costs 72 bytes.
   // `query_vertices` (DetectionInput::query_vertices) may be null: every vertex is queried.
+  // With `contact_mesh` (collider triangles in DAT) the pairs are over that mesh instead of the
+  // model's, and its query vertices replace `query_vertices`.
   static ContactBuffers create(Device &device, const ClothModel &model, const ContactFilter *filter, float radius,
                                float edge_epsilon, uint32_t pairs_per_owner = 64,
-                               const std::vector<int32_t> *query_vertices = nullptr);
+                               const std::vector<int32_t> *query_vertices = nullptr,
+                               const ContactMesh *contact_mesh = nullptr);
 
   // Reads the pair rows back (stalls); `overflow` is set when a detection overflowed.
   [[nodiscard]] ContactPairs download_pairs(bool *overflow = nullptr) const;

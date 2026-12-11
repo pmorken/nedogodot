@@ -131,7 +131,7 @@ func test_solver_matches_cpu() -> void:
 
 func test_solver_check_runs_one_at_a_time() -> void:
 	var count := NedoGpuDiagnostics.get_solver_check_count()
-	check(count == 8, "expected 8 solver checks, got %d" % count)
+	check(count == 9, "expected 9 solver checks, got %d" % count)
 	# The cheapest check (gravity, no self-contact) alone gives exactly one row.
 	var report := NedoGpuDiagnostics.check_solver(200, 1, 2)
 	check(report["results"].size() == 1, "check 2 alone: %d rows" % report["results"].size())

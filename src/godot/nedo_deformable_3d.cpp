@@ -727,6 +727,11 @@ void NedoDeformable3D::set_collision_mask(uint32_t mask) {
   settings_changed();
 }
 
+void NedoDeformable3D::set_colliders_in_dat(bool enabled) {
+  colliders_in_dat_ = enabled;
+  settings_changed();
+}
+
 void NedoDeformable3D::copy_solver_settings(NedoDeformable3D *from) {
   if (from == nullptr || from == this) {
     return;
@@ -745,6 +750,7 @@ void NedoDeformable3D::copy_solver_settings(NedoDeformable3D *from) {
   gravity_scale_ = from->gravity_scale_;
   external_acceleration_ = from->external_acceleration_;
   collision_mask_ = from->collision_mask_;
+  colliders_in_dat_ = from->colliders_in_dat_;
   if (rebuild) {
     mark_dirty(); // the filter and exclusions are built with the solver
   } else {
@@ -826,6 +832,8 @@ void NedoDeformable3D::_bind_methods() {
   ClassDB::bind_method(D_METHOD("get_external_acceleration"), &NedoDeformable3D::get_external_acceleration);
   ClassDB::bind_method(D_METHOD("set_collision_mask", "mask"), &NedoDeformable3D::set_collision_mask);
   ClassDB::bind_method(D_METHOD("get_collision_mask"), &NedoDeformable3D::get_collision_mask);
+  ClassDB::bind_method(D_METHOD("set_colliders_in_dat", "enabled"), &NedoDeformable3D::set_colliders_in_dat);
+  ClassDB::bind_method(D_METHOD("get_colliders_in_dat"), &NedoDeformable3D::get_colliders_in_dat);
 
   ClassDB::bind_method(D_METHOD("set_share_solver", "enabled"), &NedoDeformable3D::set_share_solver);
   ClassDB::bind_method(D_METHOD("get_share_solver"), &NedoDeformable3D::get_share_solver);
@@ -892,6 +900,7 @@ void NedoDeformable3D::_bind_methods() {
                "set_self_contact_filter_rings", "get_self_contact_filter_rings");
   ADD_PROPERTY(PropertyInfo(Variant::INT, "collision_mask", PROPERTY_HINT_LAYERS_3D_PHYSICS), "set_collision_mask",
                "get_collision_mask");
+  ADD_PROPERTY(PropertyInfo(Variant::BOOL, "colliders_in_dat"), "set_colliders_in_dat", "get_colliders_in_dat");
 }
 
 } // namespace godot

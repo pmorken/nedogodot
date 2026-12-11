@@ -15,6 +15,11 @@
 // Contact capacity: when a detection finds more pairs than fit, DAT holds every vertex still (so
 // the cloth stays intersection-free) and the stats report overflow; the owner then calls
 // grow_contacts() and the next step detects again with the larger capacity.
+//
+// Collider triangles in DAT (StepControl::dat_bodies, src/core/dat_bodies.h): the colliders'
+// vertices follow the simulated ones in the position buffers DAT and detection use, and their
+// copies' poses live on the GPU (dat_bodies.glsl). When the set of bodies changes, the copies'
+// state is read back (a stall) and the contact buffers are rebuilt for the new contact mesh.
 #pragma once
 
 #include <cstdint>
@@ -40,6 +45,7 @@ struct GpuStepStats {
   uint32_t ee_pairs = 0;
   bool overflow = false;
   uint32_t total_detections = 0; // since the solver was created
+  uint32_t held_bodies = 0;      // DAT colliders whose copy ended the step short of the collider
 
   // Decodes stats_buffer() contents (at least kStatsWords words).
   static GpuStepStats from_words(const uint32_t *words);
@@ -106,12 +112,30 @@ private:
   bool allocate_contacts(godot::String &error);
   bool build_gates(godot::String &error);
   void ensure_colliders(const StepControl &control);
+  // Matches the DAT bodies to `bodies` (null: none); a changed set reads the copies back and
+  // rebuilds the contact mesh and buffers. Then uploads this step's targets.
+  bool sync_bodies(const std::vector<DatBody> *bodies, godot::String &error);
+  // Grows the buffers DAT and detection read to `count` vertices, keeping their contents.
+  void ensure_vertex_capacity(uint32_t count);
+  bool bodies_kernel(Commands &commands, uint32_t mode, const std::vector<const Buffer *> &buffers, uint32_t elements,
+                     godot::String &error);
+  // Replaces `slot` with `next`, keeping the old value alive until recorded work no longer uses it.
+  template <typename T> void replace(T &slot, T &&next) {
+    device_->retire(std::move(slot));
+    slot = std::move(next);
+  }
+  [[nodiscard]] uint32_t contact_vertex_count() const { return n_ + body_vertices_; }
+  [[nodiscard]] const ClothBuffers &contact_cloth() const { return contact_cloth_ ? *contact_cloth_ : *cloth_; }
   // Uploads the step's attachment springs; false when there are none.
   bool upload_attachments(const StepControl &control);
   bool gate(Commands &commands, uint32_t mode, godot::String &error);
   void mark(Commands &commands, const char *stage);
   bool detect_gated(Commands &commands, const Buffer &x, godot::String &error);
-  bool project(Commands &commands, const Buffer &proposed, godot::String &error);
+  bool project(Commands &commands, const Buffer &proposed, godot::String &error) {
+    return project_from(commands, proposed, candidate_, error);
+  }
+  bool project_from(Commands &commands, const Buffer &proposed, const Buffer &current, godot::String &error);
+  bool build_planes(Commands &commands, const BodyPlaneBuffers &body, godot::String &error);
   bool accept(Commands &commands, const Buffer &projected, bool write_update, godot::String &error);
   bool record_step(Commands &commands, bool separate_target, const PredictParams &predict_params,
                    const BodyPlaneBuffers &body, bool has_pins, bool has_attachments, godot::String &error);
@@ -179,6 +203,28 @@ private:
   Buffer gate_args_;
   uint32_t refresh_slots_ = 0;
   uint32_t project_slots_ = 0;
+  uint32_t planes_slots_ = 0;
+  uint32_t gated_planes_shapes_ = 0; // collider count the planes region's grid was built for
+
+  // Collider triangles in DAT.
+  struct BodySlot {
+    uint64_t key = 0;
+    std::shared_ptr<const DatMesh> mesh;
+    uint32_t first = 0; // first body vertex (after the simulated ones)
+  };
+  std::vector<BodySlot> bodies_;
+  uint32_t body_vertices_ = 0;
+  uint32_t vertex_capacity_ = 0; // size of the DAT / detection position buffers
+  ContactMesh contact_mesh_;
+  std::unique_ptr<ClothBuffers> contact_cloth_; // faces / edges of contact_mesh_; null without bodies
+  Buffer body_local_;                           // vec3 per body vertex (local)
+  Buffer body_index_;                           // int per body vertex
+  Buffer body_targets_;                         // 4 vec4 per body: the colliders' poses at the end of the step
+  Buffer body_state_;                           // 9 vec4 per body (dat_bodies.glsl)
+  Buffer body_scratch_;                         // 2 uint per body
+  Buffer collider_body_;                        // int per collider: its body, or -1
+  std::vector<float> body_targets_data_;
+  std::vector<Vec3> pending_reference_; // set_state's extended snapshot reference
 };
 
 } // namespace nedo::gpu

@@ -209,6 +209,7 @@ bool GpuSimulation::poll(Dictionary &stats, String &warning) {
     stats["ee_pairs"] = static_cast<int64_t>(s.ee_pairs);
     stats["detections"] = static_cast<int64_t>(s.detections);
     stats["truncated_vertices"] = static_cast<int64_t>(s.truncated_vertices);
+    stats["held_colliders"] = static_cast<int64_t>(s.held_bodies);
     stats["contact_overflow"] = s.overflow;
     if (s.overflow) {
       ok = solver_->grow_contacts(s);

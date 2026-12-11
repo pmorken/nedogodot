@@ -21,6 +21,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include <godot_cpp/classes/rendering_device.hpp>
@@ -76,6 +77,17 @@ public:
   // A small zeroed buffer to bind where a kernel's optional input is absent (e.g. no colliders).
   const Buffer &placeholder();
 
+  // Keeps `resource` (buffers being replaced, or an object holding them) alive until the work
+  // recorded so far has run: on a local device until the next wait(), on the main device for a few
+  // frames (its work runs at the end of the frame, after the caller has moved on). Freeing a buffer
+  // that recorded work still uses loses the device.
+  template <typename T> void retire(T &&resource) {
+    retire_any(std::make_shared<std::decay_t<T>>(std::forward<T>(resource)));
+  }
+  void retire_any(std::shared_ptr<void> resource);
+  // Frees what retire() kept once it is safe (also called by wait() and Commands).
+  void release_retired();
+
   // Dispatches recorded so far (including gated ones), for benchmarks.
   [[nodiscard]] uint64_t dispatch_count() const { return dispatch_count_; }
   void count_dispatch() { ++dispatch_count_; }
@@ -89,6 +101,11 @@ private:
   std::map<std::vector<int64_t>, godot::RID> uniform_sets_;
   std::unique_ptr<Buffer> placeholder_;
   uint64_t dispatch_count_ = 0;
+  struct Retired {
+    uint64_t frame = 0; // Engine frames drawn when retired
+    std::shared_ptr<void> resource;
+  };
+  std::vector<Retired> retired_;
 };
 
 class Buffer {
@@ -167,6 +184,8 @@ public:
   // the kernel's push constant block. Nothing is dispatched for elements == 0.
   void dispatch(const Kernel &kernel, std::initializer_list<const Buffer *> buffers, const void *push,
                 uint32_t push_bytes, uint32_t elements);
+  void dispatch(const Kernel &kernel, const std::vector<const Buffer *> &buffers, const void *push, uint32_t push_bytes,
+                uint32_t elements);
   // As dispatch(), with storage images bound after the buffers.
   void dispatch_images(const Kernel &kernel, std::initializer_list<const Buffer *> buffers,
                        std::initializer_list<const Texture *> images, const void *push, uint32_t push_bytes,

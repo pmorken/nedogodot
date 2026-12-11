@@ -47,6 +47,9 @@ struct GradientInputs {
   const Buffer *current = nullptr;          // vec3[N], start-of-step positions (friction lag)
   BodyPlaneBuffers body;                    // shapes == 0: no body contact
   const ContactBuffers *contacts = nullptr; // cloth self-contact pairs (null: none)
+  // The faces / edges the pairs index when they differ from the cloth's (collider triangles in DAT:
+  // the contact mesh); null: the cloth's.
+  const ClothBuffers *contact_mesh = nullptr;
   // Attachment springs (pack_attachments): null for none.
   const Buffer *attach_slot = nullptr; // int[N]: index into attach_data, or -1
   const Buffer *attach_data = nullptr; // vec4[attached]: target, stiffness

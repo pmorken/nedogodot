@@ -1,7 +1,8 @@
 #version 450
 // AABBs of every face (ids 0..F-1) and edge (ids F..F+E-1), and the largest extent of each kind
 // (extents[0] faces, extents[1] edges; float bits, maxed with atomicMax: valid for non-negative
-// floats, and exact regardless of order). `extents` must be zeroed first.
+// floats, and exact regardless of order). Primitives flagged in large_mask (collider triangles too
+// large for the grid) do not count. `extents` must be zeroed first.
 
 #include "common.glsl"
 
@@ -13,6 +14,7 @@ layout(set = 0, binding = 2, std430) restrict readonly buffer Edges { int edges[
 layout(set = 0, binding = 3, std430) restrict writeonly buffer FaceBounds { float face_bounds[]; };
 layout(set = 0, binding = 4, std430) restrict writeonly buffer EdgeBounds { float edge_bounds[]; };
 layout(set = 0, binding = 5, std430) restrict buffer Extents { uint extents[]; };
+layout(set = 0, binding = 6, std430) restrict readonly buffer LargeMask { uint large_mask[]; };
 
 layout(push_constant, std430) uniform Params {
 	uint face_count;
@@ -45,6 +47,9 @@ void main() {
 		hi = max(a, b);
 		STORE3(edge_bounds, 2u * e, lo);
 		STORE3(edge_bounds, 2u * e + 1u, hi);
+	}
+	if (large_mask[id] != 0u) {
+		return;
 	}
 	vec3 span = hi - lo;
 	float extent = max(span.x, max(span.y, span.z));

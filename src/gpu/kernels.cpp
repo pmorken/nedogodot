@@ -69,7 +69,9 @@ struct ContactTermsPush {
   float friction;
   float friction_epsilon;
   float edge_epsilon;
-  uint32_t pad[3];
+  uint32_t simulated_a;
+  uint32_t simulated_b;
+  uint32_t pad;
 };
 static_assert(sizeof(ContactTermsPush) == 48, "must match contact_terms.glsl");
 
@@ -122,6 +124,7 @@ bool cloth_gradient(Device &device, Commands &commands, const ClothBuffers &clot
   }
   const ContactBuffers *contacts = params.cloth_contact_stiffness != 0.0F ? inputs.contacts : nullptr;
   if (contacts != nullptr) {
+    const ClothBuffers &mesh = inputs.contact_mesh != nullptr ? *inputs.contact_mesh : cloth;
     const ContactTermsPush vt{contacts->vertex_count,
                               0,
                               0,
@@ -131,20 +134,23 @@ bool cloth_gradient(Device &device, Commands &commands, const ClothBuffers &clot
                               cloth.self_friction,
                               params.friction_eps * params.dt,
                               params.edge_epsilon,
-                              {0, 0, 0}};
+                              contacts->simulated_vertices,
+                              contacts->simulated_faces,
+                              0};
     ContactTermsPush ee = vt;
     ee.count = contacts->edge_count;
     ee.kind = 1;
     ee.pair_base = contacts->vt_capacity;
     ee.capacity = contacts->ee_capacity;
+    ee.simulated_a = contacts->simulated_edges;
     // One thread per pair of capacity; those past the row total exit at once.
     commands.dispatch(*terms,
-                      {inputs.x, inputs.current, &cloth.faces, &cloth.edges, &contacts->vt_offsets, &contacts->vt_faces,
+                      {inputs.x, inputs.current, &mesh.faces, &mesh.edges, &contacts->vt_offsets, &contacts->vt_faces,
                        &contacts->contact_slots, &contacts->vt_owner},
                       &vt, sizeof(vt), contacts->vt_capacity);
     commands.dispatch(*terms,
-                      {inputs.x, inputs.current, &cloth.faces, &cloth.edges, &contacts->ee_offsets,
-                       &contacts->ee_others, &contacts->contact_slots, &contacts->ee_owner},
+                      {inputs.x, inputs.current, &mesh.faces, &mesh.edges, &contacts->ee_offsets, &contacts->ee_others,
+                       &contacts->contact_slots, &contacts->ee_owner},
                       &ee, sizeof(ee), contacts->ee_capacity);
   }
   const StretchingPush stretch_push{cloth.stretch_count, cloth.mu, cloth.bulk, cloth.slope};

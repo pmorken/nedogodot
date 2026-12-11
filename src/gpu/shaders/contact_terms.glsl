@@ -30,9 +30,11 @@ layout(push_constant, std430) uniform Params {
 	float friction;
 	float friction_epsilon; // friction_eps * dt
 	float edge_epsilon;
+	// Pairs with a collider primitive (dat_bodies.h) exert no force here: VT pairs need owner <
+	// simulated_a (vertices) and item < simulated_b (faces); EE pairs item < simulated_a (edges).
+	uint simulated_a;
+	uint simulated_b;
 	uint pad0;
-	uint pad1;
-	uint pad2;
 }
 params;
 
@@ -71,7 +73,12 @@ void main() {
 	uint owner = uint(row_owner[p]);
 	int item = row_items[p];
 	PairGeometry g;
-	if (params.kind == 0u) {
+	bool simulated = params.kind == 0u ? owner < params.simulated_a && uint(item) < params.simulated_b
+									   : uint(item) < params.simulated_a;
+	if (!simulated) {
+		g.hit = false;
+		g.separation = vec3(0.0);
+	} else if (params.kind == 0u) {
 		ivec4 ids = ivec4(int(owner), faces[3 * item], faces[3 * item + 1], faces[3 * item + 2]);
 		g = resolve_vt(LOAD3(x, owner), LOAD3(x, uint(ids.y)), LOAD3(x, uint(ids.z)), LOAD3(x, uint(ids.w)), ids,
 				params.radius);

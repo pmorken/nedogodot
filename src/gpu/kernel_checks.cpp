@@ -18,6 +18,7 @@
 #include "contact_buffers.h"
 #include "contact_detection.h"
 #include "dat.h"
+#include "dat_bodies.h"
 #include "dat_buffers.h"
 #include "geometry.h"
 #include "kernels.h"
@@ -775,6 +776,128 @@ CheckResult check_detection(Device &device, uint32_t vertex_count, std::mt19937 
   return result;
 }
 
+// A UV sphere of `radial` x `radial / 2` cells (a dense collider mesh).
+std::shared_ptr<DatMesh> uv_sphere(float radius, int radial) {
+  auto m = std::make_shared<DatMesh>();
+  const int rings = radial / 2;
+  m->vertices.push_back({0, radius, 0});
+  for (int j = 1; j < rings; ++j) {
+    const float theta = 3.14159265F * static_cast<float>(j) / static_cast<float>(rings);
+    for (int i = 0; i < radial; ++i) {
+      const float phi = 6.2831853F * static_cast<float>(i) / static_cast<float>(radial);
+      m->vertices.push_back({radius * std::sin(theta) * std::cos(phi), radius * std::cos(theta),
+                             radius * std::sin(theta) * std::sin(phi)});
+    }
+  }
+  m->vertices.push_back({0, -radius, 0});
+  const auto ring = [&](int j, int i) { return 1 + (j - 1) * radial + (i % radial); };
+  const auto bottom = static_cast<int32_t>(m->vertices.size() - 1);
+  for (int i = 0; i < radial; ++i) {
+    m->faces.push_back({0, ring(1, i + 1), ring(1, i)});
+    m->faces.push_back({bottom, ring(rings - 1, i), ring(rings - 1, i + 1)});
+    for (int j = 1; j + 1 < rings; ++j) {
+      m->faces.push_back({ring(j, i), ring(j, i + 1), ring(j + 1, i)});
+      m->faces.push_back({ring(j, i + 1), ring(j + 1, i + 1), ring(j + 1, i)});
+    }
+  }
+  m->build_edges();
+  return m;
+}
+
+// GPU contact detection over a contact mesh with collider triangles (DAT colliders) vs the CPU's:
+// two cloth layers draped over a dense sphere, with a large box (faces kept out of the grid) under
+// them. Same pass rule as check_detection.
+CheckResult check_body_detection(Device &device, uint32_t vertex_count, std::mt19937 &rng) {
+  CheckResult result;
+  result.kernel = "detect_contacts";
+  result.variant = "2 layers, dense sphere and large box in DAT";
+  const int side = std::max(
+      3, static_cast<int>(std::ceil(std::sqrt(static_cast<double>(std::max<uint32_t>(vertex_count, 18)) / 2.0))));
+  ClothModel model;
+  const float size = 0.016F * static_cast<float>(side - 1);
+  const Status status = make_layered_cloth(side, size, 2, 0.006F, 0.0025F, rng(), ClothMaterial{}, model);
+  if (!status.ok()) {
+    result.error = status.message();
+    return result;
+  }
+  std::vector<DatBodyState> bodies(2);
+  bodies[0].mesh = uv_sphere(0.3F * size, 64);
+  bodies[0].target.origin = {0.5F * size, -0.3F * size - 0.004F, 0.5F * size};
+  bodies[1].mesh = std::make_shared<DatMesh>(DatMesh::box({size, 0.002F, size}));
+  bodies[1].target.origin = {0.5F * size, -0.012F, 0.5F * size};
+  bodies[1].first_vertex = bodies[0].mesh->vertices.size();
+  const ContactMesh mesh = ContactMesh::build(model.rest, model.faces, model.edges, nullptr, bodies);
+  ClothModel shape;
+  shape.rest = model.rest;
+  for (const DatBodyState &b : bodies) {
+    for (const Vec3 &p : b.mesh->vertices) {
+      shape.rest.push_back(b.target.apply(p));
+    }
+  }
+  shape.faces = mesh.faces;
+  shape.edges = mesh.edges;
+  const ContactFilter filter = ContactFilter::build(model.faces, model.edges, model.vertex_count(), 1);
+  DetectionInput in;
+  in.positions = &shape.rest;
+  in.faces = &mesh.faces;
+  in.edges = &mesh.edges;
+  in.filter = &filter;
+  in.query_vertices = &mesh.query_vertices;
+  in.radius = 0.02F;
+  in.simulated_vertices = mesh.simulated_vertices;
+  in.simulated_faces = mesh.simulated_faces;
+  in.simulated_edges = mesh.simulated_edges;
+  in.large_faces = &mesh.large_faces;
+  in.large_edges = &mesh.large_edges;
+  ContactPairs cpu;
+  detect_contacts(in, cpu);
+
+  ClothBuffers cloth;
+  cloth.vertex_count = static_cast<uint32_t>(shape.rest.size());
+  cloth.face_count = static_cast<uint32_t>(mesh.faces.size());
+  std::vector<int32_t> flat;
+  for (const auto &f : mesh.faces) {
+    flat.insert(flat.end(), f.begin(), f.end());
+  }
+  cloth.faces = Buffer::from_ints(device, flat);
+  flat.clear();
+  for (const auto &e : mesh.edges) {
+    flat.insert(flat.end(), e.begin(), e.end());
+  }
+  cloth.edges = Buffer::from_ints(device, flat);
+  ContactBuffers contacts =
+      ContactBuffers::create(device, shape, &filter, in.radius, in.edge_epsilon, 64, nullptr, &mesh);
+  const Buffer b_x = Buffer::from_vec3(device, shape.rest);
+  result.gpu_ms = timed(device, result, [&](Commands &commands, godot::String &error) {
+    return gpu::detect_contacts(device, commands, cloth, contacts, b_x, error);
+  });
+  if (!result.error.empty()) {
+    return result;
+  }
+  bool overflow = false;
+  const ContactPairs gpu = contacts.download_pairs(&overflow);
+  if (overflow) {
+    result.error = "pair capacity overflow";
+    return result;
+  }
+  const double slack = 1e-6;
+  result.max_error = static_cast<double>(
+      unexplained_mismatches(shape, shape.rest, true, cpu.vt_vertex, cpu.vt_face, gpu.vt_vertex, gpu.vt_face, in.radius,
+                             slack) +
+      unexplained_mismatches(shape, shape.rest, false, cpu.ee_a, cpu.ee_b, gpu.ee_a, gpu.ee_b, in.radius, slack));
+  result.max_reference = static_cast<double>(cpu.vt_count() + cpu.ee_count());
+  result.variant += ": " + std::to_string(mesh.large_faces.size()) + " large faces, pairs cpu " +
+                    std::to_string(cpu.vt_count()) + " + " + std::to_string(cpu.ee_count()) + " / gpu " +
+                    std::to_string(gpu.vt_count()) + " + " + std::to_string(gpu.ee_count());
+  if (cpu.vt_count() == gpu.vt_count() && cpu.ee_count() == gpu.ee_count() &&
+      (cpu.vt_vertex != gpu.vt_vertex || cpu.vt_face != gpu.vt_face || cpu.ee_a != gpu.ee_a || cpu.ee_b != gpu.ee_b)) {
+    result.error = "same pairs in a different order";
+  }
+  result.tolerance = 0.0;
+  result.passed = result.error.empty() && result.max_error == 0.0 && result.max_reference > 0.0;
+  return result;
+}
+
 // Cloth self-contact gradient on the GPU vs the double-precision reference: three layers 2.5 mm
 // apart (+-1 mm jitter), so many snapshot pairs are inside the 2 mm contact radius, with positions
 // drifted from `current` so friction acts. The CPU's pairs are uploaded (this checks the forces and
@@ -1201,6 +1324,8 @@ std::vector<CheckResult> run_kernel_checks(Device &device, uint32_t vertex_count
   std::mt19937 attach_rng(seed ^ 0x61747463U);
   results.push_back(check_attachment_gradient(device, vertex_count, attach_rng));
   results.push_back(check_ray_pick(device, vertex_count, attach_rng));
+  std::mt19937 body_rng(seed ^ 0x626f6479U);
+  results.push_back(check_body_detection(device, vertex_count, body_rng));
   return results;
 }
 

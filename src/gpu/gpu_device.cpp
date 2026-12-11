@@ -4,6 +4,7 @@
 #include <cstring>
 #include <utility>
 
+#include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/classes/rd_shader_source.hpp>
 #include <godot_cpp/classes/rd_shader_spirv.hpp>
 #include <godot_cpp/classes/rd_texture_format.hpp>
@@ -67,6 +68,7 @@ std::unique_ptr<Device> Device::main_device(String &error) {
 }
 
 Device::~Device() {
+  retired_.clear();
   placeholder_.reset();
   for (auto &[key, set] : uniform_sets_) {
     if (rd_->uniform_set_is_valid(set)) {
@@ -152,7 +154,36 @@ void Device::wait() {
   if (owned_) {
     rd_->submit();
     rd_->sync();
+    retired_.clear(); // everything recorded has run
   }
+}
+
+namespace {
+
+// Main device: frames after which retired resources are no longer used (Godot keeps up to three
+// frames in flight).
+constexpr uint64_t kRetireFrames = 4;
+
+uint64_t frames_drawn() {
+  godot::Engine *engine = godot::Engine::get_singleton();
+  return engine != nullptr ? static_cast<uint64_t>(engine->get_frames_drawn()) : 0;
+}
+
+} // namespace
+
+void Device::retire_any(std::shared_ptr<void> resource) {
+  release_retired();
+  retired_.push_back({frames_drawn(), std::move(resource)});
+}
+
+void Device::release_retired() {
+  if (owned_ || retired_.empty()) {
+    return; // a local device releases in wait()
+  }
+  const uint64_t now = frames_drawn();
+  retired_.erase(std::remove_if(retired_.begin(), retired_.end(),
+                                [now](const Retired &r) { return now >= r.frame + kRetireFrames; }),
+                 retired_.end());
 }
 
 RID Device::uniform_set(const Kernel &kernel, const std::vector<const Buffer *> &buffers,
@@ -324,7 +355,9 @@ void Texture::release() {
 // Commands
 // ------------------------------------------------------------------------------------------------
 
-Commands::Commands(Device &device) : device_(device), list_(device.rd()->compute_list_begin()) {}
+Commands::Commands(Device &device) : device_(device), list_(device.rd()->compute_list_begin()) {
+  device.release_retired();
+}
 
 Commands::Commands(Device &device, std::vector<uint32_t> *grids) : device_(device), grids_(grids) {}
 
@@ -335,6 +368,11 @@ Commands::~Commands() {
 }
 
 void Commands::dispatch(const Kernel &kernel, std::initializer_list<const Buffer *> buffers, const void *push,
+                        uint32_t push_bytes, uint32_t elements) {
+  record(kernel, buffers, {}, push, push_bytes, (elements + kGroupSize - 1) / kGroupSize);
+}
+
+void Commands::dispatch(const Kernel &kernel, const std::vector<const Buffer *> &buffers, const void *push,
                         uint32_t push_bytes, uint32_t elements) {
   record(kernel, buffers, {}, push, push_bytes, (elements + kGroupSize - 1) / kGroupSize);
 }

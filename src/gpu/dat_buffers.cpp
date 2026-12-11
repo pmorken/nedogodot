@@ -42,6 +42,7 @@ DatBuffers DatBuffers::create(Device &device, const ClothModel &model) {
   d.face_bounds = Buffer(device, vec3_bytes(2 * model.faces.size()));
   d.edge_bounds = Buffer(device, vec3_bytes(2 * model.edges.size()));
   d.fractions = Buffer(device, static_cast<uint32_t>(model.vertex_count() * sizeof(uint32_t)));
+  d.steps = Buffer(device, static_cast<uint32_t>(model.vertex_count() * sizeof(uint32_t)));
   d.result = Buffer(device, 4 * sizeof(uint32_t));
   return d;
 }
@@ -89,9 +90,10 @@ bool dat_project(Device &device, Commands &commands, const ClothBuffers &cloth, 
 
   const float radius = params.budget_radius();
   const ApplyPush apply_push{n, radius, radius * (1.0F - 1e-6F), 0};
-  commands.dispatch(
-      *apply, {&current, &dat.displacement, &dat.fractions, &contacts.reference, &out, &dat.result, &contacts.status},
-      &apply_push, sizeof(apply_push), n);
+  commands.dispatch(*apply,
+                    {&current, &dat.displacement, &dat.fractions, &contacts.reference, &out, &dat.result,
+                     &contacts.status, &dat.steps},
+                    &apply_push, sizeof(apply_push), n);
   return true;
 }
 

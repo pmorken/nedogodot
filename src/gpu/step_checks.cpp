@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <random>
 #include <string>
 
@@ -49,7 +50,43 @@ struct Scene {
   std::vector<Collider> colliders;
   std::vector<Vec3> pin_targets;
   PhysicsParams physics;
+  std::vector<DatBody> bodies; // colliders in DAT (moved by advance_bodies)
 };
+
+// The DAT plate: under the sheet's middle, rising 1 mm per step.
+constexpr float kPlateSpeed = 0.001F; // metres per step
+constexpr float kPlateStart = -0.012F;
+
+void add_dat_plate(Scene &scene) {
+  Vec3 lo = scene.model.rest.front();
+  Vec3 hi = lo;
+  for (const Vec3 &p : scene.model.rest) {
+    lo = vmin(lo, p);
+    hi = vmax(hi, p);
+  }
+  const Vec3 centre = (lo + hi) * 0.5F;
+  const Vec3 half{0.3F * (hi.x - lo.x), 0.002F, 0.6F * (hi.z - lo.z)};
+  Collider plate;
+  plate.shape = ColliderShape::Box;
+  plate.half_extents = half;
+  plate.dat_body = 0;
+  scene.colliders = {plate};
+  DatBody body;
+  body.key = 1;
+  body.mesh = std::make_shared<DatMesh>(DatMesh::box(half));
+  body.start.origin = {centre.x, kPlateStart, centre.z};
+  body.target = body.start;
+  scene.bodies = {body};
+}
+
+// Moves the plate to its pose after step `step` (counting from 0).
+void advance_bodies(Scene &scene, int step) {
+  if (scene.bodies.empty()) {
+    return;
+  }
+  DatBody &body = scene.bodies[0];
+  body.target.origin.y = kPlateStart + kPlateSpeed * static_cast<float>(step + 1);
+}
 
 // Two soft balls in one body (Stable Neo-Hookean tets, about `vertex_count` vertices in all): the
 // lower resting on a floor plane, the upper 3 mm above it, inside the 5 mm query radius, so it
@@ -162,7 +199,8 @@ struct Variant {
   Initialization initialization;
   bool self_collision;
   bool pins;
-  bool soft = false; // a soft ball on the floor instead of the falling sheet
+  bool soft = false;      // a soft ball on the floor instead of the falling sheet
+  bool dat_plate = false; // a rising plate in DAT instead of the sphere
 };
 
 SolverConfig config_for(const Variant &variant) {
@@ -182,8 +220,12 @@ SolverConfig config_for(const Variant &variant) {
 
 bool make_variant_scene(const Variant &variant, uint32_t vertex_count, uint32_t seed, Scene &scene,
                         std::string &error) {
-  return variant.soft ? make_soft_scene(vertex_count, variant.pins, scene, error)
-                      : make_scene(vertex_count, seed, variant.pins, scene, error);
+  const bool ok = variant.soft ? make_soft_scene(vertex_count, variant.pins, scene, error)
+                               : make_scene(vertex_count, seed, variant.pins, scene, error);
+  if (ok && variant.dat_plate) {
+    add_dat_plate(scene);
+  }
+  return ok;
 }
 
 size_t inverted_tets(const ClothModel &model, const std::vector<Vec3> &x) {
@@ -221,15 +263,24 @@ CheckResult compare_steps(const std::shared_ptr<Device> &device, const Variant &
   StepControl control;
   control.colliders = &scene.colliders;
   control.pin_targets = variant.pins ? &scene.pin_targets : nullptr;
+  control.dat_bodies = scene.bodies.empty() ? nullptr : &scene.bodies;
   for (int s = 0; s < kWarmupSteps; ++s) {
+    advance_bodies(scene, s);
     cpu.step(control);
   }
   int cpu_detections = 0;
   int gpu_detections = 0;
   size_t cpu_truncated = 0;
   size_t gpu_truncated = 0;
+  size_t cpu_held = 0;
+  size_t gpu_held = 0;
   double gpu_seconds = 0.0;
   for (int s = 0; s < kComparedSteps; ++s) {
+    advance_bodies(scene, kWarmupSteps + s);
+    // Restored solvers start their DAT copies afresh: at the copies' poses in the CPU solver.
+    for (size_t b = 0; b < cpu.dat_bodies().size(); ++b) {
+      scene.bodies[b].start = cpu.dat_bodies()[b].pose();
+    }
     const SolverState start = cpu.state();
     gpu->set_state(start);
     cpu_perturbed.set_state(perturbed(start, rng));
@@ -258,6 +309,8 @@ CheckResult compare_steps(const std::shared_ptr<Device> &device, const Variant &
     gpu_detections += static_cast<int>(gpu_stats.detections) - restored;
     cpu_truncated += cpu_stats.truncated_vertices;
     gpu_truncated += gpu_stats.truncated_vertices;
+    cpu_held += cpu_stats.held_bodies;
+    gpu_held += gpu_stats.held_bodies;
   }
   double scale = 0.0;
   for (const Vec3 &p : cpu.positions()) {
@@ -269,6 +322,10 @@ CheckResult compare_steps(const std::shared_ptr<Device> &device, const Variant &
                    " / gpu " + std::to_string(gpu_detections) + ", truncated cpu " + std::to_string(cpu_truncated) +
                    " / gpu " + std::to_string(gpu_truncated) + "; cpu rounding sensitivity " +
                    std::to_string(cpu_error);
+  if (!scene.bodies.empty()) {
+    result.variant +=
+        "; DAT copy held back cpu " + std::to_string(cpu_held) + " / gpu " + std::to_string(gpu_held) + " steps";
+  }
   result.tolerance = kFloatErrorFactor * cpu_error + kRoundingTolerance * std::max(1.0, scale);
   result.gpu_ms = 1000.0 * gpu_seconds / kComparedSteps;
   result.passed = result.max_error <= result.tolerance;
@@ -400,6 +457,7 @@ CheckResult run_step_check(const std::shared_ptr<Device> &device, uint32_t index
       {"gravity, no self-contact", Initialization::Gravity, false, false},
       {"soft balls, adaptive, self-contact", Initialization::Adaptive, true, false, true},
       {"soft balls, inertial, self-contact, pins", Initialization::Inertial, true, true, true},
+      {"plate in DAT, adaptive, self-contact", Initialization::Adaptive, true, false, false, true},
   };
   switch (index) {
   case 0:
@@ -415,6 +473,8 @@ CheckResult run_step_check(const std::shared_ptr<Device> &device, uint32_t index
     return compare_steps(device, variants[index - 2], vertex_count, seed, weights);
   case 7:
     return free_run(device, vertex_count, seed, weights, true);
+  case 8:
+    return compare_steps(device, variants[5], vertex_count, seed, weights);
   default: {
     CheckResult result;
     result.kernel = "solver step";

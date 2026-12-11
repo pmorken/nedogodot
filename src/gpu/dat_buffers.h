@@ -18,6 +18,7 @@ struct DatBuffers {
   Buffer face_bounds;   // vec3[2F]
   Buffer edge_bounds;   // vec3[2E]
   Buffer fractions;     // uint[N]: step fraction as float bits
+  Buffer steps;         // uint[N]: fraction of the step finally taken (Dat::steps), float bits
   Buffer result;        // uint[4]: [needs_refresh, truncated_vertices, unused, unused]
 
   static DatBuffers create(Device &device, const ClothModel &model);

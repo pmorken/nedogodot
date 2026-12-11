@@ -13,7 +13,7 @@ layout(set = 0, binding = 2, std430) restrict writeonly buffer LastUpdate { floa
 layout(push_constant, std430) uniform Params {
 	uint vertex_count;
 	uint write_update;
-	uint pad0;
+	uint update_count; // last_update holds the simulated vertices only
 	uint pad1;
 }
 params;
@@ -24,7 +24,7 @@ void main() {
 		return;
 	}
 	vec3 p = LOAD3(projected, i);
-	if (params.write_update != 0u) {
+	if (params.write_update != 0u && i < params.update_count) {
 		STORE3(last_update, i, p - LOAD3(candidate, i));
 	}
 	STORE3(candidate, i, p);

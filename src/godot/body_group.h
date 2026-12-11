@@ -116,11 +116,18 @@ private:
   // colliders built from the shapes near the group (a mesh shape gives one per connected part).
   struct TickCollider {
     uint64_t shape_id = 0;
-    nedo::Collider collider; // shape only; poses are set per substep
+    nedo::Collider collider; // shape only; poses are set per substep (dat_body: tick_bodies_ index)
+  };
+  // Box and polygon shapes whose triangles take part in DAT this tick (colliders_in_dat).
+  struct TickBody {
+    uint64_t shape_id = 0;
+    std::shared_ptr<const nedo::DatMesh> mesh;
   };
   bool tick_gathered_ = false;
   std::vector<TickCollider> tick_colliders_;
+  std::vector<TickBody> tick_bodies_;
   std::vector<nedo::Collider> colliders_;
+  std::vector<nedo::DatBody> dat_bodies_;
   std::unordered_map<uint64_t, Transform3D> collider_previous_;
   std::unordered_map<uint64_t, Transform3D> collider_current_;
   Dictionary stats_;
