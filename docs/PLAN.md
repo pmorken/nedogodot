@@ -599,7 +599,7 @@ a second way to say the same thing; it can come later if per-scene solver settin
    `ContactMesh`: the simulated faces and edges then the colliders'; detection skips pairs of two
    collider primitives, consults the filter only between simulated ones, and keeps collider
    primitives wider than upstream's threshold, 4 x the largest simulated face or 8 cm, out of the
-   grid, testing them directly). DAT moves a *copy* of each collider towards its pose; a copy is
+   grid, testing up to the 64 largest directly). DAT moves a *copy* of each collider towards its pose; a copy is
    held back as a whole (upstream truncates body vertices separately; ours are rigid): every vertex
    takes the smallest step fraction of any, the copy's pose is lerp(start, target, s), contact
    planes are built against it after the start projection and after any iteration in which it
