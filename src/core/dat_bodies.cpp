@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
+#include <vector>
 
 namespace nedo {
 
@@ -115,6 +117,8 @@ ContactMesh ContactMesh::build(const std::vector<Vec3> &rest, const std::vector<
     }
   }
   const float large = large_primitive_extent(rest, faces);
+  std::vector<std::pair<float, int32_t>> large_faces; // (extent, index)
+  std::vector<std::pair<float, int32_t>> large_edges;
   size_t vertex = rest.size();
   for (size_t b = 0; b < bodies.size(); ++b) {
     const DatMesh &mesh = *bodies[b].mesh;
@@ -122,16 +126,17 @@ ContactMesh ContactMesh::build(const std::vector<Vec3> &rest, const std::vector<
     // Sizes at the body's scale (its target pose; scale does not change while it moves).
     const float scale = bodies[b].target.scale();
     for (const auto &f : mesh.faces) {
-      if (face_extent(mesh.vertices, f) * scale > large) {
-        m.large_faces.push_back(static_cast<int32_t>(m.faces.size()));
+      const float extent = face_extent(mesh.vertices, f) * scale;
+      if (extent > large) {
+        large_faces.emplace_back(extent, static_cast<int32_t>(m.faces.size()));
       }
       m.faces.push_back({f[0] + offset, f[1] + offset, f[2] + offset});
     }
     for (const auto &e : mesh.edges) {
-      const Vec3 &a = mesh.vertices[static_cast<size_t>(e[0])];
-      const Vec3 &c = mesh.vertices[static_cast<size_t>(e[1])];
-      if (box_extent(a, c) * scale > large) {
-        m.large_edges.push_back(static_cast<int32_t>(m.edges.size()));
+      const float extent =
+          box_extent(mesh.vertices[static_cast<size_t>(e[0])], mesh.vertices[static_cast<size_t>(e[1])]) * scale;
+      if (extent > large) {
+        large_edges.emplace_back(extent, static_cast<int32_t>(m.edges.size()));
       }
       m.edges.push_back({e[0] + offset, e[1] + offset});
     }
@@ -141,6 +146,20 @@ ContactMesh ContactMesh::build(const std::vector<Vec3> &rest, const std::vector<
     }
     vertex += mesh.vertices.size();
   }
+  // Every simulated query tests the large ones directly: only the kMaxLargePrimitives largest, the
+  // rest go into the grid (which then uses a larger cell).
+  const auto keep_largest = [](std::vector<std::pair<float, int32_t>> &found, std::vector<int32_t> &out) {
+    if (found.size() > kMaxLargePrimitives) {
+      std::stable_sort(found.begin(), found.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+      found.resize(kMaxLargePrimitives);
+    }
+    for (const auto &item : found) {
+      out.push_back(item.second);
+    }
+    std::sort(out.begin(), out.end());
+  };
+  keep_largest(large_faces, m.large_faces);
+  keep_largest(large_edges, m.large_edges);
   m.vertex_count = vertex;
   return m;
 }

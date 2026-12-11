@@ -14,11 +14,13 @@
 //   mode 1 RESET  (bodies) scratch = (1.0, 0) before a projection.
 //   mode 2 MIN    (body vertices) after DAT: the smallest step fraction of each body, and whether it
 //                 proposed any motion.
-//   mode 3 APPLY  (body vertices, then bodies) every vertex of a body takes its body's fraction;
-//                 reached accumulates; result[2] is set when a copy moved.
+//   mode 3 APPLY  (body vertices, then bodies) every vertex of a body takes its body's fraction
+//                 (result[0] set when one ends at the edge of its motion budget, around the
+//                 snapshot reference in d); reached accumulates; result[2] is set when a copy moved.
 //   mode 4 POSE   (colliders) the contact planes' poses of colliders tied to a body: the rigid part
 //                 of the copy now (current) and at the start of the step (previous).
-//   mode 5 STATS  (bodies) stats[6] counts the copies short of their collider.
+//   mode 5 STATS  (body vertices) marks the bodies with a vertex over 1 mm from its target (b:
+//                 candidate, c: target); mode 6 STATS_COUNT (bodies) counts them in stats[6].
 
 #include "common.glsl"
 #include "cloth_math.glsl"
@@ -45,7 +47,7 @@ layout(push_constant, std430) uniform Params {
 	uint vertex_count; // body vertices
 	uint first_vertex; // simulated vertices
 	uint collider_count;
-	uint pad0;
+	float refresh_radius;
 	uint pad1;
 	uint pad2;
 }
@@ -57,6 +59,8 @@ params;
 #define MODE_APPLY 3u
 #define MODE_POSE 4u
 #define MODE_STATS 5u
+#define MODE_STATS_COUNT 6u
+#define HELD_DISTANCE 0.001
 #define STATE_VEC4S 9u
 
 struct Pose {
@@ -154,8 +158,12 @@ void main() {
 		if (id < m) {
 			uint body = uint(body_index[id]);
 			float t = uintBitsToFloat(scratch[2u * body]);
-			// a: current, b: displacement, c: out.
-			STORE3(c, n + id, LOAD3(a, n + id) + LOAD3(b, n + id) * t);
+			// a: current, b: displacement, c: out, d: snapshot reference.
+			vec3 moved = LOAD3(a, n + id) + LOAD3(b, n + id) * t;
+			STORE3(c, n + id, moved);
+			if (length(moved - LOAD3(d, n + id)) >= params.refresh_radius) {
+				atomicOr(flags[0], 1u);
+			}
 		} else if (id < m + params.body_count) {
 			uint body = id - m;
 			float t = uintBitsToFloat(scratch[2u * body]);
@@ -184,7 +192,11 @@ void main() {
 			}
 		}
 	} else if (params.mode == MODE_STATS) {
-		if (id < params.body_count && state[id * STATE_VEC4S + 8u].x < 1.0) {
+		if (id < m && length(LOAD3(b, n + id) - LOAD3(c, n + id)) > HELD_DISTANCE) {
+			atomicOr(scratch[2u * uint(body_index[id]) + 1u], 2u);
+		}
+	} else if (params.mode == MODE_STATS_COUNT) {
+		if (id < params.body_count && (scratch[2u * id + 1u] & 2u) != 0u) {
 			atomicAdd(flags[6], 1u);
 		}
 	}

@@ -595,7 +595,27 @@ a second way to say the same thing; it can come later if per-scene solver settin
    kinematic primitives (upstream `BodyDAT`), so DAT clips simulated motion against them; collider
    pairs among themselves are excluded; refresh when the collider moves past the budget. Golden
    steps against `BodyDAT`, the sweep test, rig `collider_sweep.tscn`. Phase 5 reuses this for
-   skinned meshes.
+   skinned meshes. *Done:* `src/core/dat_bodies` (`DatMesh` from a box or a polygon shape's parts,
+   `ContactMesh`: the simulated faces and edges then the colliders'; detection skips pairs of two
+   collider primitives, consults the filter only between simulated ones, and keeps collider
+   primitives wider than upstream's threshold, 4 x the largest simulated face or 8 cm, out of the
+   grid, testing them directly). DAT moves a *copy* of each collider towards its pose; a copy is
+   held back as a whole (upstream truncates body vertices separately; ours are rigid): every vertex
+   takes the smallest step fraction of any, the copy's pose is lerp(start, target, s), contact
+   planes are built against it after the start projection and after any iteration in which it
+   moved (upstream JointBody). Its vertices decide a snapshot refresh after the group step. A copy
+   that reached its collider is placed at that pose exactly, so a still collider proposes no motion.
+   Cross contact (`cross_contact.h`, upstream `cross_contact` with `pair_contact_stiffness`):
+   collider-vertex / simulated-face and simulated / collider edge pairs get the barrier and
+   friction with the collider contact radius and stiffness. GPU: the collider vertices follow the
+   simulated ones in the buffers DAT and detection use, `dat_bodies.glsl` keeps the copies on the
+   GPU; a changed set of colliders reads them back (a stall). `colliders_in_dat` (default on) puts
+   box, concave and convex polygon shapes into DAT; stats `dat_colliders`, `held_colliders` (copies
+   over 1 mm behind). Tests: golden steps against BodyDAT / JointBody with cross contact on a static
+   box (`step_body_dat.nta`, upstream's own rounding sensitivity sets the tolerance), finite
+   differences of the cross barrier, a swept plate (`test_dat_bodies.cpp`), GPU checks
+   `detect_contacts / ... in DAT` and `solver step / plate in DAT`, `tests/test_collider_dat.gd`
+   (and its GPU twin), rig `collider_sweep.tscn`.
 6. Contact signals and exit: per-collider contact counts reduced on the GPU and read back
    asynchronously; `collider_entered(node)` / `collider_exited(node)` signals and
    `get_colliders_in_contact()`. Exit measurements, benchmarks appended to the CSV logs, findings.
@@ -678,11 +698,36 @@ a second way to say the same thing; it can come later if per-scene solver settin
   (3.3 cm cells) settles as a heap about 14 cm tall: its folds stand on each other. Finer sheets
   collapse further.
 
+- *A thin collider jams against cloth without cross contact:* contact planes act on simulated
+  vertices only, and a 4 mm plate meets a curtain between its vertices; DAT then stops the edges
+  crossing and nothing pushes the cloth away, so the plate's copy is held back for good (upstream
+  JointBody's `pair_contact_stiffness`, which its kick scene sets, exists for this). With cross
+  contact at the collider contact radius and stiffness the plate carries the curtain along.
+- *DAT's motion budget suffices for collider refreshes:* the snapshot is refreshed when a vertex
+  (simulated or a copy's) reaches its motion budget, which is DAT's guarantee; upstream refreshes
+  every iteration by default. In the sweep rig (two 1089-vertex curtains, a blade at up to 1.1 m/s
+  and a paddle tip at 1.6 m/s, 5 substeps x 8 iterations) that is 0-2 detections per tick and about
+  9 ms of GPU time; one detection costs about 2.3 ms, so refreshing every iteration (40 per tick)
+  would cost about 90 ms. Before a held copy's refresh was decided after its group step, its free
+  vertices hit their budget every projection: 16 detections and 43 ms per tick.
+- *Colliders in DAT cost little in the rotating-sphere rig:* with the 5120-triangle icosphere in DAT,
+  89-116 ms of GPU time per tick instead of 80-100 (the contact pairs grow by a third).
+- *A collider that starts inside cloth jams:* DAT keeps the crossing as it is (its copy cannot move
+  through the cloth), so the copy stays held. Rigs start their colliders clear of the cloth.
+- *GPU bugs found on the way:* the contact buffers took their "simulated" counts from the whole
+  contact mesh, so collider primitives paired with each other; with a dense mesh collider that
+  made detection 50 x slower, and long incidence lists' serial sorts ran past Windows' 2 s GPU
+  watchdog, losing the device. Rows or incidence lists too long for shared memory were sorted by
+  one thread with an insertion sort, quadratic: a millimetre-fine collider near coarse cloth gives
+  thousands of pairs per row; they now use a heapsort. Testing every large collider primitive
+  against every simulated vertex is quadratic too: only the 64 largest are, the rest go into the
+  grid (coarser cells). Separately, buffers replaced while recorded work still used them (contact
+  capacity growth on the main device, whose work runs at frame end) lost the device:
+  `Device::retire` now keeps them until that work has run.
+
 **Open questions**
 - Mesh colliders with many triangles (terrain, level geometry): a BVH per collider is fine for
   props; whole levels may need culling to the bodies' bounds first (chunk 2 measures it).
-- How often collider triangles in DAT must refresh: upstream refreshes every iteration; DAT's
-  budget rule may suffice for slow colliders (chunk 5 measures both).
 
 ## Phase 5: Characters
 

@@ -24,7 +24,7 @@ layout(push_constant, std430) uniform Params {
 	uint vertex_count;
 	float budget_radius;
 	float refresh_radius;
-	uint pad0;
+	uint refresh_count; // only vertices below this decide result[0] (DAT copies: dat_bodies.glsl)
 }
 params;
 
@@ -58,7 +58,7 @@ void main() {
 	vec3 moved = point + direction * budget;
 	STORE3(out_positions, i, moved);
 	steps[i] = floatBitsToUint(fraction * budget);
-	if (budget < 1.0 || length(moved - ref) >= params.refresh_radius) {
+	if (i < params.refresh_count && (budget < 1.0 || length(moved - ref) >= params.refresh_radius)) {
 		atomicOr(result[0], 1u);
 	}
 	if (fraction < 1.0) {

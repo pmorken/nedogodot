@@ -821,8 +821,11 @@ CheckResult check_body_detection(Device &device, uint32_t vertex_count, std::mt1
     return result;
   }
   std::vector<DatBodyState> bodies(2);
-  bodies[0].mesh = uv_sphere(0.3F * size, 64);
-  bodies[0].target.origin = {0.5F * size, -0.3F * size - 0.004F, 0.5F * size};
+  // At most 15 cm: on a large sheet a sphere of 64 x 32 cells has large faces (more than the 64
+  // tested directly).
+  const float radius = std::min(0.3F * size, 0.15F);
+  bodies[0].mesh = uv_sphere(radius, 64);
+  bodies[0].target.origin = {0.5F * size, -radius - 0.004F, 0.5F * size};
   bodies[1].mesh = std::make_shared<DatMesh>(DatMesh::box({size, 0.002F, size}));
   bodies[1].target.origin = {0.5F * size, -0.012F, 0.5F * size};
   bodies[1].first_vertex = bodies[0].mesh->vertices.size();

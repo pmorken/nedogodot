@@ -43,6 +43,7 @@ enum BodiesMode : uint32_t {
   kBodiesApply = 3,
   kBodiesPose = 4,
   kBodiesStats = 5,
+  kBodiesStatsCount = 6,
 };
 
 struct BodiesPush {
@@ -51,7 +52,8 @@ struct BodiesPush {
   uint32_t vertex_count;
   uint32_t first_vertex;
   uint32_t collider_count;
-  uint32_t pad[3];
+  float refresh_radius;
+  uint32_t pad[2];
 };
 static_assert(sizeof(BodiesPush) == 32, "must match dat_bodies.glsl");
 
@@ -481,7 +483,13 @@ bool GpuClothSolver::bodies_kernel(Commands &commands, uint32_t mode, const std:
   for (size_t i = 0; i < 8; ++i) {
     all.push_back(i < buffers.size() && buffers[i] != nullptr ? buffers[i] : &none);
   }
-  const BodiesPush push{mode, static_cast<uint32_t>(bodies_.size()), body_vertices_, n_, collider_count_, {0, 0, 0}};
+  const BodiesPush push{mode,
+                        static_cast<uint32_t>(bodies_.size()),
+                        body_vertices_,
+                        n_,
+                        collider_count_,
+                        config_.dat.budget_radius() * (1.0F - 1e-6F),
+                        {0, 0}};
   commands.dispatch(*kernel, all, &push, sizeof(push), elements);
   return true;
 }
@@ -586,7 +594,7 @@ bool GpuClothSolver::project_from(Commands &commands, const Buffer &proposed, co
     return false;
   }
   if (!dat_project(*device_, commands, contact_cloth(), *contacts_, *dat_, config_.dat, proposed, current, projected_,
-                   error)) {
+                   error, n_)) {
     return false;
   }
   commands.barrier();
@@ -597,7 +605,7 @@ bool GpuClothSolver::project_from(Commands &commands, const Buffer &proposed, co
     }
     commands.barrier();
     if (!bodies_kernel(commands, kBodiesApply,
-                       {&current, &dat_->displacement, &projected_, nullptr, nullptr, &dat_->result},
+                       {&current, &dat_->displacement, &projected_, &contacts_->reference, nullptr, &dat_->result},
                        body_vertices_ + body_count, error)) {
       return false;
     }
@@ -842,9 +850,16 @@ bool GpuClothSolver::record_step(Commands &commands, bool separate_target, const
   if (!gate(commands, kStats, error)) {
     return false;
   }
-  if (bodies && !bodies_kernel(commands, kBodiesStats, {nullptr, nullptr, nullptr, nullptr, nullptr, &stats_},
-                               body_count, error)) {
-    return false;
+  if (bodies) {
+    // Copies over 1 mm behind their collider (the scratch is reset before the next projection).
+    if (!bodies_kernel(commands, kBodiesStats, {nullptr, &candidate_, &target_}, body_vertices_, error)) {
+      return false;
+    }
+    commands.barrier();
+    if (!bodies_kernel(commands, kBodiesStatsCount, {nullptr, nullptr, nullptr, nullptr, nullptr, &stats_}, body_count,
+                       error)) {
+      return false;
+    }
   }
   commands.barrier();
   mark(commands, "finish");

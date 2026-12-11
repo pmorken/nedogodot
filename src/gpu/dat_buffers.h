@@ -28,8 +28,9 @@ struct DatBuffers {
 
 // Projects `proposed` from `current` (both vec3[N]) into `out` (may not alias `current`), against the
 // pairs and reference in `contacts`. The caller adds a barrier before reading `out` or `dat.result`.
+// Only vertices below `refresh_count` decide whether the snapshot needs refreshing (Dat::project).
 bool dat_project(Device &device, Commands &commands, const ClothBuffers &cloth, const ContactBuffers &contacts,
                  DatBuffers &dat, const DatParams &params, const Buffer &proposed, const Buffer &current,
-                 const Buffer &out, godot::String &error);
+                 const Buffer &out, godot::String &error, uint32_t refresh_count = UINT32_MAX);
 
 } // namespace nedo::gpu

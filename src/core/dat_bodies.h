@@ -66,6 +66,8 @@ RigidTransform lerp_pose(const RigidTransform &a, const RigidTransform &b, float
 // The nearest rotation-times-uniform-scale pose (Gram-Schmidt on the basis columns, mean scale).
 RigidTransform rigid_part(const RigidTransform &pose);
 
+constexpr size_t kMaxLargePrimitives = 64;
+
 // The contact mesh of a solver with DAT colliders: the simulated faces and edges, then each body's.
 struct ContactMesh {
   size_t simulated_vertices = 0;
@@ -76,7 +78,9 @@ struct ContactMesh {
   std::vector<std::array<int32_t, 2>> edges;
   std::vector<int32_t> query_vertices; // simulated query vertices, then every body vertex
   // Collider faces / edges too large for the detection grid (upstream: wider than 4 x the largest
-  // simulated face, or 8 cm); each simulated query tests them directly.
+  // simulated face, or 8 cm); each simulated query tests them directly. At most
+  // kMaxLargePrimitives of each (the largest): testing thousands for every simulated vertex would
+  // cost more than a coarser grid.
   std::vector<int32_t> large_faces;
   std::vector<int32_t> large_edges;
   std::vector<int32_t> body_of_vertex; // per body vertex (index - simulated_vertices): its body

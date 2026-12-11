@@ -28,7 +28,7 @@ struct ApplyPush {
   uint32_t vertex_count;
   float budget_radius;
   float refresh_radius;
-  uint32_t pad;
+  uint32_t refresh_count;
 };
 
 } // namespace
@@ -58,7 +58,7 @@ DatResult DatBuffers::read_result() const {
 
 bool dat_project(Device &device, Commands &commands, const ClothBuffers &cloth, const ContactBuffers &contacts,
                  DatBuffers &dat, const DatParams &params, const Buffer &proposed, const Buffer &current,
-                 const Buffer &out, godot::String &error) {
+                 const Buffer &out, godot::String &error, uint32_t refresh_count) {
   const Kernel *fill = device.kernel("fill_uint", error);
   const Kernel *prepare = fill != nullptr ? device.kernel("dat_prepare", error) : nullptr;
   const Kernel *clip = prepare != nullptr ? device.kernel("dat_clip", error) : nullptr;
@@ -89,7 +89,7 @@ bool dat_project(Device &device, Commands &commands, const ClothBuffers &cloth, 
   commands.barrier();
 
   const float radius = params.budget_radius();
-  const ApplyPush apply_push{n, radius, radius * (1.0F - 1e-6F), 0};
+  const ApplyPush apply_push{n, radius, radius * (1.0F - 1e-6F), refresh_count};
   commands.dispatch(*apply,
                     {&current, &dat.displacement, &dat.fractions, &contacts.reference, &out, &dat.result,
                      &contacts.status, &dat.steps},

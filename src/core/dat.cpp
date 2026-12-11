@@ -233,7 +233,8 @@ bool all_static(const std::vector<Vec3> &d, int32_t a, int32_t b, int32_t c, int
 
 DatResult Dat::project(const std::vector<std::array<int32_t, 3>> &faces,
                        const std::vector<std::array<int32_t, 2>> &edges, const ContactSnapshot &snapshot,
-                       const std::vector<Vec3> &proposed, const std::vector<Vec3> &current, std::vector<Vec3> &out) {
+                       const std::vector<Vec3> &proposed, const std::vector<Vec3> &current, std::vector<Vec3> &out,
+                       size_t refresh_vertices) {
   const size_t n = current.size();
   displacement_.resize(n);
   vertex_bounds_.resize(n);
@@ -346,7 +347,7 @@ DatResult Dat::project(const std::vector<std::array<int32_t, 3>> &faces,
     }
     out[i] = point + direction * budget;
     steps_[i] = fractions_[i] * budget;
-    if (budget < 1.0F || length(out[i] - snapshot.reference[i]) >= refresh_radius) {
+    if (i < refresh_vertices && (budget < 1.0F || length(out[i] - snapshot.reference[i]) >= refresh_radius)) {
       result.needs_refresh = true;
     }
     if (fractions_[i] < 1.0F) {

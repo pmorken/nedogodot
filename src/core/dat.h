@@ -14,6 +14,8 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <vector>
 
 #include "cloth_model.h"
@@ -51,10 +53,12 @@ public:
                     const std::vector<Vec3> &current, std::vector<Vec3> &out) {
     return project(model.faces, model.edges, snapshot, proposed, current, out);
   }
-  // The same on a mesh given by its faces and edges (a contact mesh with collider triangles).
+  // The same on a mesh given by its faces and edges (a contact mesh with collider triangles). Only
+  // vertices below `refresh_vertices` decide needs_refresh (colliders' copies move as a whole, so
+  // the caller decides for them after their group step).
   DatResult project(const std::vector<std::array<int32_t, 3>> &faces, const std::vector<std::array<int32_t, 2>> &edges,
                     const ContactSnapshot &snapshot, const std::vector<Vec3> &proposed,
-                    const std::vector<Vec3> &current, std::vector<Vec3> &out);
+                    const std::vector<Vec3> &current, std::vector<Vec3> &out, size_t refresh_vertices = SIZE_MAX);
 
   // Per-vertex step fractions from the last projection's division planes (1 = untruncated).
   [[nodiscard]] const std::vector<float> &fractions() const { return fractions_; }

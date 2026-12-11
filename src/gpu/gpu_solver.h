@@ -45,7 +45,7 @@ struct GpuStepStats {
   uint32_t ee_pairs = 0;
   bool overflow = false;
   uint32_t total_detections = 0; // since the solver was created
-  uint32_t held_bodies = 0;      // DAT colliders whose copy ended the step short of the collider
+  uint32_t held_bodies = 0;      // DAT colliders whose copy ends the step over 1 mm behind the collider
 
   // Decodes stats_buffer() contents (at least kStatsWords words).
   static GpuStepStats from_words(const uint32_t *words);

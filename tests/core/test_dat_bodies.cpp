@@ -172,9 +172,9 @@ TEST_CASE("a far DAT collider leaves the cloth's motion unchanged") {
 }
 
 TEST_CASE("a thin plate swept up through a pinned sheet never crosses it (collider triangles in DAT)") {
-  // A 30 cm sheet pinned along two edges; a 4 mm plate under its middle rises at 3 m/s, past the
-  // height the sheet can stretch to. With its triangles in DAT the sheet stays on top and the copy
-  // is held back; with contact planes alone the plate cuts through.
+  // A 30 cm sheet pinned along two edges; a 4 mm plate under its middle rises at 3 m/s. With its
+  // triangles in DAT the sheet stays on top (lifted by cross contact on the plate's edges); with
+  // contact planes alone the plate cuts through.
   const float size = 0.3F;
   ClothModel sheet = pinned_sheet(13, size);
   SolverConfig config;
@@ -188,7 +188,6 @@ TEST_CASE("a thin plate swept up through a pinned sheet never crosses it (collid
   const int steps = 50; // 0.5 m
 
   float lowest_dat = 1.0F;
-  bool held = false;
   {
     ClothSolver solver(sheet, weights(), PhysicsParams{}, config);
     const std::vector<Vec3> pins = pin_targets_of(solver, sheet);
@@ -204,8 +203,7 @@ TEST_CASE("a thin plate swept up through a pinned sheet never crosses it (collid
     control.dat_bodies = &bodies;
     for (int s = 1; s <= steps; ++s) {
       bodies[0].target = translation({size / 2, start_y + speed * static_cast<float>(s) * 1.0F / 300.0F, size / 2});
-      const StepStats stats = solver.step(control);
-      held = held || stats.held_bodies > 0;
+      solver.step(control);
       const ContactMesh &mesh = solver.contact_mesh();
       REQUIRE(count_intersections(extended(solver), mesh.faces, mesh.edges) == 0);
     }
@@ -216,9 +214,7 @@ TEST_CASE("a thin plate swept up through a pinned sheet never crosses it (collid
         lowest_dat = std::min(lowest_dat, p.y - (copy.pose().origin.y + 0.002F));
       }
     }
-    CHECK(copy.reached < 1.0F); // the plate went on; its copy is held under the stretched sheet
   }
-  CHECK(held);
   CHECK(lowest_dat > -1e-4F);
 
   // Contact planes alone: the plate (at its real pose) ends above part of the sheet's middle.
@@ -336,4 +332,72 @@ TEST_CASE("steps onto a static collider in DAT match upstream BodyDAT / JointBod
     }
   }
   CHECK(lowest > 0.0F);
+}
+
+TEST_CASE("cross contact: the barrier's gradient matches finite differences of the energy") {
+  // A 3 x 3 sheet; a small triangle body whose vertex dips 1 mm above a sheet face and whose edge
+  // passes 1 mm above a sheet edge, all inside the 2 mm contact radius.
+  ClothModel sheet;
+  REQUIRE(make_grid_cloth(3, 0.04F, ClothMaterial{}, sheet).ok());
+  std::vector<DatBodyState> bodies(1);
+  auto mesh = std::make_shared<DatMesh>();
+  mesh->vertices = {{0.013F, 0.001F, 0.007F}, {0.005F, 0.0012F, 0.031F}, {0.035F, 0.0011F, 0.033F}};
+  mesh->faces = {{0, 1, 2}};
+  mesh->build_edges();
+  bodies[0].mesh = mesh;
+  const ContactMesh contact = ContactMesh::build(sheet.rest, sheet.faces, sheet.edges, nullptr, bodies);
+  std::vector<Vec3d> x;
+  for (const Vec3 &p : sheet.rest) {
+    x.emplace_back(p);
+  }
+  for (const Vec3 &p : mesh->vertices) {
+    x.emplace_back(p);
+  }
+  std::vector<Vec3> xf(x.begin(), x.end());
+  DetectionInput in;
+  in.positions = &xf;
+  in.faces = &contact.faces;
+  in.edges = &contact.edges;
+  in.query_vertices = &contact.query_vertices;
+  in.radius = 0.02F;
+  in.simulated_vertices = contact.simulated_vertices;
+  in.simulated_faces = contact.simulated_faces;
+  in.simulated_edges = contact.simulated_edges;
+  ContactPairs all;
+  detect_contacts_brute_force(in, all);
+  const CrossContactPairs cross =
+      CrossContactPairs::select(all, contact.simulated_vertices, contact.simulated_faces, contact.simulated_edges);
+  REQUIRE(cross.pairs.vt_count() > 0);
+  REQUIRE(cross.pairs.ee_count() > 0);
+  std::vector<Vec3d> previous = x;
+  for (size_t v = 0; v < sheet.rest.size(); ++v) {
+    previous[v] += Vec3d{0.0004 * static_cast<double>(v % 3), 0.0, -0.0003}; // slip, for friction
+  }
+  // Friction's load is lagged (as upstream), so only the barrier's gradient is the energy's exactly.
+  CrossContactParams params;
+  params.friction = 0.0F;
+  params.friction_epsilon = 0.01F / 300.0F;
+  std::vector<Vec3d> gradient(sheet.rest.size());
+  cross_contact_gradient(cross, contact.faces, contact.edges, x, previous, params, gradient);
+  const double h = 1e-7;
+  double worst = 0.0;
+  double scale = 0.0;
+  for (size_t v = 0; v < sheet.rest.size(); ++v) {
+    for (int k = 0; k < 3; ++k) {
+      std::vector<Vec3d> plus = x;
+      std::vector<Vec3d> minus = x;
+      (k == 0 ? plus[v].x : k == 1 ? plus[v].y : plus[v].z) += h;
+      (k == 0 ? minus[v].x : k == 1 ? minus[v].y : minus[v].z) -= h;
+      const double numeric = (cross_contact_energy(cross, contact.faces, contact.edges, plus, previous, params) -
+                              cross_contact_energy(cross, contact.faces, contact.edges, minus, previous, params)) /
+                             (2.0 * h);
+      const double analytic = k == 0 ? gradient[v].x : k == 1 ? gradient[v].y : gradient[v].z;
+      worst = std::max(worst, std::fabs(numeric - analytic));
+      scale = std::max(scale, std::fabs(analytic));
+    }
+  }
+  CAPTURE(worst);
+  CAPTURE(scale);
+  CHECK(scale > 1e-3);
+  CHECK(worst < 1e-4 * scale + 1e-8);
 }

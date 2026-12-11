@@ -114,13 +114,38 @@ motion only; skinned meshes are Phase 5).
   one (terrain, a wall) pushes bodies out through its front side, so face its front towards them.
 - **Separate pieces in one shape are separate colliders** (one contact per vertex and piece); pieces
   that touch at a vertex count as one.
-- **Contact is per simulated vertex**, as for the other shapes: a sharp edge or a thin feature
-  smaller than the spacing of the vertices can poke between them (collider triangles in DAT, a
-  later chunk, fix that).
+- **Contact planes act per simulated vertex**: a sharp edge or a thin feature smaller than the
+  spacing of the vertices could poke between them; colliders_in_dat (below) prevents that.
 - **Only nearby colliders cost anything:** each tick a body checks only colliders within 0.5 m of
   it, and vertices more than 10 cm from a mesh's bounds skip the search. The step statistics'
   `colliders` counts the colliders included (one per piece).
 - A shape's mesh is prepared once and reused; editing the shape's data rebuilds it at the next tick.
+
+## Thin and fast colliders: colliders_in_dat
+
+With `colliders_in_dat` (on by default), the triangles of box, concave and convex polygon shapes
+take part in DAT, so no simulated vertex or edge passes through them, however thin or fast they
+are: a 4 mm blade pushes a curtain along instead of cutting it. Spheres, capsules and world
+boundaries keep the contact planes only (they are round or unbounded, and cannot cut).
+
+- **A collider can be held back.** When the cloth cannot get out of the way (pinned above and pushed
+  hard, or trapped between two colliders), the simulation holds the collider's copy back until the
+  cloth gives way: on screen the collider seems to pass into the cloth for a moment. The step
+  statistics' `held_colliders` counts colliders more than 1 mm behind (the HUD shows "held").
+- **Do not start a collider inside cloth.** DAT keeps a crossing that is already there, so such a
+  collider's copy stays stuck. Move colliders into the cloth, not onto it.
+- **Fast colliders cost more:** a collider moving farther than DAT's motion budget (about 8.5 mm
+  per substep at the default 2 cm query_radius) makes the contacts be detected again (about 2 ms
+  each for a few thousand vertices). Slower colliders, or more substeps, avoid that.
+- **Large colliders are cheap, many large triangles are not:** triangles much larger than the
+  cloth's (a floor, a big box) are tested against every simulated vertex directly instead of
+  through the detection grid, up to 64 of them; beyond that the grid's cells grow, and detection
+  slows. For level geometry made of many big triangles, prefer simple shapes near the cloth or turn
+  colliders_in_dat off.
+- Turning it off (`colliders_in_dat = false`) leaves only the contact planes: cheaper, and fine for
+  round or thick colliders. Bodies with different values do not share a solver.
+- When the set of colliders in DAT changes (one comes within 0.5 m, or leaves), the GPU solver
+  rebuilds its contact buffers and reads the colliders' state back: a short stall.
 
 ## Reading GPU positions stalls the game
 

@@ -9,7 +9,7 @@
 //           sorted, in scratch[owner * SCRATCH_WIDTH ..]
 //   mode 1: writes the items at row_offsets[owner].., sorted ascending, with row_owner alongside:
 //           copied from the scratch, or (longer rows) found again; rows longer than ROW_SHARED_MAX
-//           fall back to one thread and an insertion sort in global memory
+//           fall back to one thread and a heapsort in global memory
 // Flattened, the rows give exactly the CPU's pair order (VT by vertex then face; EE by a then b).
 // Rows past `capacity` are dropped; the scan between the passes flags that as overflow.
 //
@@ -175,7 +175,36 @@ uint large_candidates(uint owner) {
 	return simulated ? params.large_count : 0u;
 }
 
-// One thread fills and insertion-sorts a row in global memory (rows too long for shared memory).
+// Heapsort of row_items[base, base + count) (long rows: O(count log count) on one thread).
+void row_sift_down(uint base, uint root, uint end) {
+	while (2u * root + 1u < end) {
+		uint child = 2u * root + 1u;
+		if (child + 1u < end && row_items[base + child] < row_items[base + child + 1u]) {
+			child += 1u;
+		}
+		if (row_items[base + root] >= row_items[base + child]) {
+			return;
+		}
+		int swap = row_items[base + root];
+		row_items[base + root] = row_items[base + child];
+		row_items[base + child] = swap;
+		root = child;
+	}
+}
+
+void row_heapsort(uint base, uint count) {
+	for (uint start = count / 2u; start > 0u; --start) {
+		row_sift_down(base, start - 1u, count);
+	}
+	for (uint end = count; end > 1u; --end) {
+		int swap = row_items[base];
+		row_items[base] = row_items[base + end - 1u];
+		row_items[base + end - 1u] = swap;
+		row_sift_down(base, 0u, end - 1u);
+	}
+}
+
+// One thread fills and heapsorts a row in global memory (rows too long for shared memory).
 void fill_row_serial(uint owner, Query q, uint base) {
 	uint found = 0u;
 	for (uint k = 0u; k < s_bucket_total; ++k) {
@@ -202,14 +231,8 @@ void fill_row_serial(uint owner, Query q, uint base) {
 		}
 	}
 	uint end = min(base + found, params.capacity);
-	for (uint i = base + 1u; i < end; ++i) {
-		int value = row_items[i];
-		uint j = i;
-		while (j > base && row_items[j - 1u] > value) {
-			row_items[j] = row_items[j - 1u];
-			j -= 1u;
-		}
-		row_items[j] = value;
+	if (end > base) {
+		row_heapsort(base, end - base);
 	}
 }
 

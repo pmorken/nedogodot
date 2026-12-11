@@ -54,6 +54,7 @@ class ReferenceSolver:
         # step after the start projection (JointBody._contact while the body does not move).
         self.dat_body = dat_body
         self.body_query = body_query
+        self.cross = None  # (VT, EE) cross pairs of the snapshot, with a dat_body
         self.kernels = upstream.module("energy.kernels")
         self.physical = upstream.module("energy.physical")
         self.dat = upstream.module("collision.dat")
@@ -140,6 +141,25 @@ class ReferenceSolver:
                     inputs=[x_wp, current_wp, self.edges, edge_spheres, a, b, radius, stiffness, friction, epsilon]
                     + [1e-5, no_counts, len(pairs.ee), grad],
                 )
+        if self.dat_body is not None and self.cross is not None:
+            # JointBody._pressure: collider-vertex / cloth-face and cloth / collider edge pairs, with
+            # the collider contact radius and stiffness (pair_contact_stiffness), after the base gradient.
+            contact = upstream.module("energy.contact")
+            vt, ee = self.cross
+            wp.launch(
+                contact._cross_contact_gradient,
+                len(vt) + len(ee),
+                device=DEVICE,
+                inputs=[
+                    _wp(self.extend(x), wp.vec3),
+                    _wp(self.extend(current), wp.vec3),
+                    self.dat_faces,
+                    self.dat_edges,
+                ]
+                + [_wp(vt[:, 0].copy(), wp.int32), _wp(vt[:, 1].copy(), wp.int32)]
+                + [_wp(ee[:, 0].copy(), wp.int32), _wp(ee[:, 1].copy(), wp.int32), len(x)]
+                + [phys.body_contact_radius, phys.body_contact_stiffness, material.friction, epsilon, 1e-5, grad],
+            )
         if self.tet is not None:  # TetEnergy.gradient adds the tet term after the base gradient
             mu, lam = model.tet_material.lame
             weight = model.tet_volume
@@ -213,6 +233,12 @@ class ReferenceSolver:
     def take_snapshot(self, positions):
         extended = self.extend(positions)
         self.snapshot = (extended.copy(), self.detect(extended))
+        if self.dat_body is not None:
+            n, nf, ne = len(self.model.rest), len(self.model.faces), len(self.model.edges)
+            pairs = self.snapshot[1]
+            vt = pairs.vt[(pairs.vt[:, 0] >= n) & (pairs.vt[:, 1] < nf)] if len(pairs.vt) else pairs.vt
+            ee = pairs.ee[(pairs.ee[:, 0] < ne) & (pairs.ee[:, 1] >= ne)] if len(pairs.ee) else pairs.ee
+            self.cross = (vt.astype(np.int32), ee.astype(np.int32))
 
     def truncate(self, proposed, current):
         projected, refresh = self.project(proposed, current)

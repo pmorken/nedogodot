@@ -77,13 +77,18 @@ func _process(_delta: float) -> void:
 			lines
 			. append(
 				(
-					"    contacts VT %d / EE %d | detections %d | truncated %d | colliders %d | intersections %d"
+					(
+						"    contacts VT %d / EE %d | detections %d | truncated %d | colliders %d"
+						+ " (in DAT %d, held %d) | intersections %d"
+					)
 					% [
 						s.get("vt_pairs", 0),
 						s.get("ee_pairs", 0),
 						s.get("detections", 0),
 						s.get("truncated_vertices", 0),
 						s.get("colliders", 0),
+						s.get("dat_colliders", 0),
+						s.get("held_colliders", 0),
 						_intersections[id],
 					]
 				)

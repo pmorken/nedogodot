@@ -16,6 +16,7 @@
 #include "cloth_model.h"
 #include "colliders.h"
 #include "contact_detection.h"
+#include "cross_contact.h"
 #include "dat.h"
 #include "dat_bodies.h"
 #include "network.h"
@@ -67,7 +68,9 @@ struct StepControl {
   // Colliders whose triangles take part in DAT (dat_bodies.h; needs self_collision). Their copies
   // carry over between steps by key. With any, every collider's contact planes are built after the
   // start-of-step projection, from the candidate (upstream JointBody), and again after any
-  // iteration in which a copy moved.
+  // iteration in which a copy moved; the snapshot's collider-vertex / simulated-face and
+  // simulated / collider edge pairs add cross contact (cross_contact.h) with the collider contact
+  // radius, stiffness and friction.
   const std::vector<DatBody> *dat_bodies = nullptr;
 };
 
@@ -89,7 +92,7 @@ struct StepStats {
   size_t vt_pairs = 0;
   size_t ee_pairs = 0;
   size_t truncated_vertices = 0; // summed over iterations
-  size_t held_bodies = 0;        // DAT colliders whose copy ended the step short of the collider
+  size_t held_bodies = 0;        // DAT colliders whose copy ends the step over 1 mm behind the collider
 };
 
 class ClothSolver {
@@ -118,6 +121,8 @@ public:
   [[nodiscard]] const History &history() const { return history_; }
   [[nodiscard]] const std::vector<int32_t> &pin_indices() const { return pin_indices_; }
   [[nodiscard]] const ContactSnapshot &snapshot() const { return snapshot_; }
+  // The snapshot's cross pairs (empty without DAT colliders).
+  [[nodiscard]] const CrossContactPairs &cross_pairs() const { return cross_pairs_; }
   // The snapshot's pairs of simulated primitives (all of them without DAT colliders).
   [[nodiscard]] const ContactPairs &energy_pairs() const { return bodies_.empty() ? snapshot_.pairs : energy_pairs_; }
   // Vertices that take part in self-contact: all for cloth, the surface for volumetric models.
@@ -185,6 +190,10 @@ private:
   std::vector<Vec3> ext_proposed_;
   std::vector<Vec3> ext_out_;
   ContactPairs energy_pairs_;
+  CrossContactPairs cross_pairs_;
+  std::vector<Vec3> body_start_; // the copies' vertices at the start of the step
+  std::vector<Vec3> ext_x_;
+  std::vector<Vec3> ext_previous_;
   std::vector<Vec3> pending_reference_; // set_state's extended snapshot reference, for the next step
 };
 

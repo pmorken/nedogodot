@@ -72,8 +72,12 @@ struct ContactTermsPush {
   uint32_t simulated_a;
   uint32_t simulated_b;
   uint32_t pad;
+  float cross_radius;
+  float cross_stiffness;
+  float cross_friction;
+  uint32_t pad1;
 };
-static_assert(sizeof(ContactTermsPush) == 48, "must match contact_terms.glsl");
+static_assert(sizeof(ContactTermsPush) == 64, "must match contact_terms.glsl");
 
 const Buffer *or_placeholder(Device &device, const Buffer *buffer) {
   return buffer != nullptr ? buffer : &device.placeholder();
@@ -122,7 +126,9 @@ bool cloth_gradient(Device &device, Commands &commands, const ClothBuffers &clot
   if (tet == nullptr) {
     return false;
   }
-  const ContactBuffers *contacts = params.cloth_contact_stiffness != 0.0F ? inputs.contacts : nullptr;
+  // With collider triangles in DAT the pairs also carry cross contact, whatever the cloth's stiffness.
+  const bool cross = inputs.contacts != nullptr && inputs.contacts->simulated_vertices < inputs.contacts->vertex_count;
+  const ContactBuffers *contacts = params.cloth_contact_stiffness != 0.0F || cross ? inputs.contacts : nullptr;
   if (contacts != nullptr) {
     const ClothBuffers &mesh = inputs.contact_mesh != nullptr ? *inputs.contact_mesh : cloth;
     const ContactTermsPush vt{contacts->vertex_count,
@@ -136,6 +142,10 @@ bool cloth_gradient(Device &device, Commands &commands, const ClothBuffers &clot
                               params.edge_epsilon,
                               contacts->simulated_vertices,
                               contacts->simulated_faces,
+                              0,
+                              params.body_contact_radius,
+                              params.body_contact_stiffness,
+                              cloth.friction,
                               0};
     ContactTermsPush ee = vt;
     ee.count = contacts->edge_count;

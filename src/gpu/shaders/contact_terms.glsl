@@ -30,11 +30,18 @@ layout(push_constant, std430) uniform Params {
 	float friction;
 	float friction_epsilon; // friction_eps * dt
 	float edge_epsilon;
-	// Pairs with a collider primitive (dat_bodies.h) exert no force here: VT pairs need owner <
-	// simulated_a (vertices) and item < simulated_b (faces); EE pairs item < simulated_a (edges).
+	// Collider triangles in DAT (dat_bodies.h): primitives at or past these counts are colliders'.
+	// VT pairs owner < simulated_a (vertices) and item < simulated_b (faces) and EE pairs item <
+	// simulated_a (edges) are cloth self-contact; collider-vertex / simulated-face VT and simulated /
+	// collider EE pairs are cross contact (nedo::cross_contact_gradient) with the cross_* values;
+	// simulated-vertex / collider-face pairs exert no force here (the contact planes cover them).
 	uint simulated_a;
 	uint simulated_b;
 	uint pad0;
+	float cross_radius;
+	float cross_stiffness;
+	float cross_friction;
+	uint pad1;
 }
 params;
 
@@ -65,6 +72,59 @@ void write_pair(uint pair, PairGeometry g) {
 	}
 }
 
+// nedo::cross_pair (upstream _cross_contact_pair): a plain bounds cull, no force at distance 0.
+void write_cross_pair(uint pair, ivec4 ids, bool vt) {
+	vec3 contribution[4] = vec3[4](vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0));
+	float radius = params.cross_radius;
+	vec3 separation = vec3(0.0);
+	vec4 weights = vec4(0.0);
+	bool near = false;
+	if (vt) {
+		vec3 point = LOAD3(x, uint(ids.x));
+		vec3 a = LOAD3(x, uint(ids.y));
+		vec3 b = LOAD3(x, uint(ids.z));
+		vec3 c = LOAD3(x, uint(ids.w));
+		vec3 gap = max(max(min(a, min(b, c)) - point, point - max(a, max(b, c))), vec3(0.0));
+		if (dot(gap, gap) < radius * radius) {
+			vec3 closest;
+			vec3 bary;
+			triangle_closest_point(a, b, c, point, closest, bary);
+			separation = point - closest;
+			weights = vec4(1.0, -bary.x, -bary.y, -bary.z);
+			near = true;
+		}
+	} else {
+		vec3 a = LOAD3(x, uint(ids.x));
+		vec3 b = LOAD3(x, uint(ids.y));
+		vec3 c = LOAD3(x, uint(ids.z));
+		vec3 d = LOAD3(x, uint(ids.w));
+		vec3 gap = max(max(min(a, b) - max(c, d), min(c, d) - max(a, b)), vec3(0.0));
+		if (dot(gap, gap) < radius * radius) {
+			vec3 st = closest_point_edge_edge(a, b, c, d, params.edge_epsilon);
+			weights = vec4(1.0 - st.x, st.x, st.y - 1.0, -st.y);
+			separation = (a + st.x * (b - a)) - (c + st.y * (d - c));
+			near = true;
+		}
+	}
+	float distance = length(separation);
+	if (near && distance > 1.0e-9 && distance < radius) {
+		vec3 normal = separation / distance;
+		float load = contact_load(distance, radius, params.cross_stiffness);
+		vec3 slip = vec3(0.0);
+		for (int k = 0; k < 4; ++k) {
+			precise vec3 moved = LOAD3(x, uint(ids[k])) - LOAD3(current, uint(ids[k]));
+			slip += weights[k] * moved;
+		}
+		vec3 force = friction_gradient(slip, normal, params.cross_friction * load, params.friction_epsilon) - load * normal;
+		for (int k = 0; k < 4; ++k) {
+			contribution[k] = weights[k] * force;
+		}
+	}
+	for (uint k = 0u; k < 4u; ++k) {
+		STORE3(contact_slots, 4u * pair + k, contribution[k]);
+	}
+}
+
 void main() {
 	uint p = NEDO_GLOBAL_INDEX;
 	if (p >= min(row_offsets[params.count], params.capacity)) {
@@ -75,6 +135,15 @@ void main() {
 	PairGeometry g;
 	bool simulated = params.kind == 0u ? owner < params.simulated_a && uint(item) < params.simulated_b
 									   : uint(item) < params.simulated_a;
+	bool cross_pair = params.kind == 0u ? owner >= params.simulated_a && uint(item) < params.simulated_b
+										: uint(item) >= params.simulated_a;
+	if (cross_pair) {
+		ivec4 ids = params.kind == 0u
+				? ivec4(int(owner), faces[3 * item], faces[3 * item + 1], faces[3 * item + 2])
+				: ivec4(edges[2u * owner], edges[2u * owner + 1u], edges[2 * item], edges[2 * item + 1]);
+		write_cross_pair(params.pair_base + p, ids, params.kind == 0u);
+		return;
+	}
 	if (!simulated) {
 		g.hit = false;
 		g.separation = vec3(0.0);

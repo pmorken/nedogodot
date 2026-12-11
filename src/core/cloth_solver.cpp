@@ -9,6 +9,7 @@ namespace nedo {
 namespace {
 
 constexpr int kMaxInitialProjections = 8; // upstream Solver.prepare
+constexpr float kHeldDistance = 0.001F;   // a DAT copy this far behind its collider counts as held
 
 } // namespace
 
@@ -187,6 +188,8 @@ void ClothSolver::take_extended_snapshot(const std::vector<Vec3> &extended) {
         energy_pairs_.ee_b.push_back(all.ee_b[p]);
       }
     }
+    cross_pairs_ = CrossContactPairs::select(all, contact_mesh_.simulated_vertices, contact_mesh_.simulated_faces,
+                                             contact_mesh_.simulated_edges);
   }
   has_snapshot_ = true;
   ++stats_.detections;
@@ -203,8 +206,8 @@ DatResult ClothSolver::project(const std::vector<Vec3> &proposed, const std::vec
   ext_current_.insert(ext_current_.end(), body_current_.begin(), body_current_.end());
   ext_proposed_ = proposed;
   ext_proposed_.insert(ext_proposed_.end(), body_target_.begin(), body_target_.end());
-  const DatResult result =
-      dat_.project(contact_mesh_.faces, contact_mesh_.edges, snapshot_, ext_proposed_, ext_current_, ext_out_);
+  DatResult result =
+      dat_.project(contact_mesh_.faces, contact_mesh_.edges, snapshot_, ext_proposed_, ext_current_, ext_out_, n);
   // Each copy moves as a whole: every vertex takes the smallest fraction of any of its vertices.
   const std::vector<float> &steps = dat_.steps();
   const std::vector<Vec3> &displacement = dat_.displacement();
@@ -217,8 +220,14 @@ DatResult ClothSolver::project(const std::vector<Vec3> &proposed, const std::vec
       t = std::min(t, steps[i]);
       moving = moving || length_sq(displacement[i]) > 0.0F;
     }
+    // A vertex at the edge of its motion budget asks for a new snapshot (as Dat::project does for
+    // the simulated vertices, but after the group step: a held copy's free vertices stay inside).
+    const float refresh_radius = config_.dat.budget_radius() * (1.0F - 1e-6F);
     for (size_t i = first; i < first + count; ++i) {
       ext_out_[i] = ext_current_[i] + displacement[i] * t;
+      if (length(ext_out_[i] - snapshot_.reference[i]) >= refresh_radius) {
+        result.needs_refresh = true;
+      }
     }
     if (moving && t > 0.0F) {
       body.reached = t >= 1.0F ? 1.0F : body.reached + t * (1.0F - body.reached);
@@ -327,6 +336,7 @@ StepStats ClothSolver::step(const StepControl &control) {
   // --- prepare ---------------------------------------------------------------------------------
   const bool with_bodies = config_.self_collision && control.dat_bodies != nullptr && !control.dat_bodies->empty();
   sync_bodies(with_bodies ? control.dat_bodies : nullptr);
+  body_start_ = body_current_;
   if (!pending_reference_.empty()) {
     if (pending_reference_.size() == n + body_current_.size()) {
       take_extended_snapshot(pending_reference_);
@@ -396,6 +406,20 @@ StepStats ClothSolver::step(const StepControl &control) {
   History next;
   for (int it = 0; it < config_.iterations; ++it) {
     cloth_gradient(model_, physics_, candidate, inertial, positions_, body, gradient, pairs, control.attachments);
+    if (!bodies_.empty() && !cross_pairs_.empty()) {
+      ext_x_ = candidate;
+      ext_x_.insert(ext_x_.end(), body_current_.begin(), body_current_.end());
+      ext_previous_ = positions_;
+      ext_previous_.insert(ext_previous_.end(), body_start_.begin(), body_start_.end());
+      CrossContactParams cross;
+      cross.radius = physics_.body_contact_radius;
+      cross.stiffness = physics_.body_contact_stiffness;
+      cross.friction = model_.material.friction;
+      cross.friction_epsilon = physics_.friction_eps * physics_.dt;
+      cross.edge_epsilon = physics_.edge_epsilon;
+      cross_contact_gradient(cross_pairs_, contact_mesh_.faces, contact_mesh_.edges, ext_x_, ext_previous_, cross,
+                             gradient);
+    }
     optimizer_.forward(gradient, history_, model_.pinned, graph_, update, next, parallel_);
     for (size_t i = 0; i < n; ++i) {
       proposal[i] = candidate[i] + update[i];
@@ -433,7 +457,11 @@ StepStats ClothSolver::step(const StepControl &control) {
   }
   stats_.iterations = config_.iterations;
   for (const DatBodyState &b : bodies_) {
-    stats_.held_bodies += b.reached < 1.0F ? 1 : 0;
+    float behind = 0.0F;
+    for (size_t v = b.first_vertex; v < b.first_vertex + b.mesh->vertices.size(); ++v) {
+      behind = std::max(behind, length(body_current_[v] - body_target_[v]));
+    }
+    stats_.held_bodies += behind > kHeldDistance ? 1 : 0;
   }
   stats_.vt_pairs = snapshot_.pairs.vt_count();
   stats_.ee_pairs = snapshot_.pairs.ee_count();
