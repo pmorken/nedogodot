@@ -266,6 +266,10 @@ private:
   };
 
   bool ensure_ready();
+  // ensure_ready() for this body and then every other member of its group, so the group steps their
+  // current models (a member changed this frame, e.g. pinned after joining, may not have processed
+  // yet; simulate_steps would otherwise never apply it). False when this body cannot run.
+  bool ensure_group_ready();
   void join_group();
   void leave_group(bool keep_state);
   // World bounds of the simulated vertices now (late on the GPU), or of the start state.

@@ -368,6 +368,27 @@ func test_bodies_with_the_same_settings_share_a_solver_and_collide() -> void:
 	check_eq(lower.count_inverted_tets() + upper.count_inverted_tets(), 0, "inverted tets")
 
 
+func test_stepping_a_shared_group_applies_every_members_pending_changes() -> void:
+	# b is pinned after both joined the group; stepping through a must not run b's old, unpinned
+	# model (b would fall).
+	var a := _make_ball(0.1, 4, 0.5)
+	var b := _make_ball(0.1, 4, 0.5)
+	b.position.x = 0.5
+	add_to_tree(a)
+	add_to_tree(b)
+	check(a.simulate_steps(1), a.get_last_error())
+	check_eq(a.get_last_step_stats().get("group_bodies", 0), 2, "shared")
+	b.pin_vertices_in_box(AABB(Vector3(-0.2, 0.05, -0.2), Vector3(0.4, 0.1, 0.4)))
+	var top := _highest_y(b)
+	var a_top := _highest_y(a)
+	check(a.simulate_steps(30), a.get_last_error())
+	check_eq(a.get_last_step_stats().get("group_bodies", 0), 2, "still shared")
+	check(
+		_highest_y(b) > top - 0.01, "b hangs from its pins: top %f, was %f" % [_highest_y(b), top]
+	)
+	check(_highest_y(a) < a_top - 0.02, "a falls")
+
+
 func test_bodies_that_opt_out_or_overlap_are_simulated_alone() -> void:
 	_add_floor()
 	var lower := _make_ball(0.1, 4, 0.1)

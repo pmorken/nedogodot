@@ -216,13 +216,27 @@ void NedoDeformable3D::_physics_process(double delta) {
     }
     return;
   }
-  if (ensure_ready()) {
+  if (ensure_group_ready()) {
     group_->tick(delta);
   }
 }
 
-bool NedoDeformable3D::simulate_steps(int count) {
+bool NedoDeformable3D::ensure_group_ready() {
   if (!ensure_ready()) {
+    return false;
+  }
+  // A copy: a member that rebuilds leaves the group and joins again.
+  const std::vector<NedoDeformable3D *> members = group_->members();
+  for (NedoDeformable3D *member : members) {
+    if (member != this) {
+      member->ensure_ready();
+    }
+  }
+  return ensure_ready();
+}
+
+bool NedoDeformable3D::simulate_steps(int count) {
+  if (!ensure_group_ready()) {
     return false;
   }
   group_->simulate(count);
