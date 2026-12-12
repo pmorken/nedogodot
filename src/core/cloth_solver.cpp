@@ -360,6 +360,41 @@ void ClothSolver::apply_pins(std::vector<Vec3> &x, const StepControl &control) c
   }
 }
 
+void ClothSolver::record_update(const std::vector<Vec3> &update) {
+  double sum_squares = 0.0;
+  float largest_squared = 0.0F;
+  size_t free_vertices = 0;
+  for (size_t i = 0; i < update.size(); ++i) {
+    if (model_.pinned.empty() || model_.pinned[i] == 0) {
+      const float squared = length_sq(update[i]);
+      sum_squares += squared;
+      largest_squared = std::max(largest_squared, squared);
+      ++free_vertices;
+    }
+  }
+  stats_.update_rms.push_back(
+      free_vertices > 0 ? static_cast<float>(std::sqrt(sum_squares / static_cast<double>(free_vertices))) : 0.0F);
+  stats_.update_max.push_back(std::sqrt(largest_squared));
+}
+
+void ClothSolver::record_residual(const std::vector<Vec3> &gradient) {
+  const float dt_squared = physics_.dt * physics_.dt;
+  double sum_squares = 0.0;
+  float largest = 0.0F;
+  size_t free_vertices = 0;
+  for (size_t i = 0; i < gradient.size(); ++i) {
+    if ((model_.pinned.empty() || model_.pinned[i] == 0) && model_.vertex_mass[i] > 0.0F) {
+      const float residual = length(gradient[i]) * dt_squared / model_.vertex_mass[i];
+      sum_squares += static_cast<double>(residual) * residual;
+      largest = std::max(largest, residual);
+      ++free_vertices;
+    }
+  }
+  stats_.residual_rms.push_back(
+      free_vertices > 0 ? static_cast<float>(std::sqrt(sum_squares / static_cast<double>(free_vertices))) : 0.0F);
+  stats_.residual_max.push_back(largest);
+}
+
 StepStats ClothSolver::step(const StepControl &control) {
   stats_ = StepStats{};
   dat_ = Dat(config_.dat);
@@ -458,6 +493,7 @@ StepStats ClothSolver::step(const StepControl &control) {
       cross_contact_gradient(cross_pairs_, contact_mesh_.faces, contact_mesh_.edges, ext_x_, ext_previous_, cross,
                              gradient);
     }
+    record_residual(gradient);
     optimizer_.forward(gradient, history_, model_.pinned, graph_, update, next, parallel_);
     for (size_t i = 0; i < n; ++i) {
       proposal[i] = candidate[i] + update[i];
@@ -472,6 +508,7 @@ StepStats ClothSolver::step(const StepControl &control) {
     for (size_t i = 0; i < n; ++i) {
       next.last_update[i] = projected[i] - candidate[i];
     }
+    record_update(next.last_update);
     const float cap = max_log_scale(config_);
     for (int k = 0; k < 3; ++k) {
       next.log_scale[k] = std::min(next.log_scale[k], cap);

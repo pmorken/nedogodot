@@ -94,6 +94,14 @@ struct StepStats {
   size_t truncated_vertices = 0; // summed over iterations
   size_t held_bodies = 0;        // DAT colliders whose copy ends the step over 1 mm behind the collider
   size_t waiting_bodies = 0;     // DAT colliders kept out because they cross the cloth (planes only)
+  // Per iteration, the applied update (after pins and DAT) over the unpinned vertices: its RMS and
+  // largest length, in metres (chunk 7: do the updates shrink at rest?).
+  std::vector<float> update_rms;
+  std::vector<float> update_max;
+  // Per iteration, the residual the network starts from: |gradient| * dt^2 / mass per unpinned
+  // vertex (the distance a Newton step on the inertia alone would move it), RMS and largest, metres.
+  std::vector<float> residual_rms;
+  std::vector<float> residual_max;
 };
 
 class ClothSolver {
@@ -159,6 +167,10 @@ private:
   void truncate(const std::vector<Vec3> &proposed, const std::vector<Vec3> &current, std::vector<Vec3> &out);
   DatResult project(const std::vector<Vec3> &proposed, const std::vector<Vec3> &current, std::vector<Vec3> &out);
   void apply_pins(std::vector<Vec3> &x, const StepControl &control) const;
+  // Appends the RMS and largest length of an iteration's applied update (unpinned vertices) to stats_.
+  void record_update(const std::vector<Vec3> &update);
+  // Appends the RMS and largest residual (StepStats::residual_rms) of an iteration's gradient.
+  void record_residual(const std::vector<Vec3> &gradient);
   // Matches the DAT copies to this step's bodies (carrying copies over by key); a changed set
   // rebuilds the contact mesh and drops the snapshot.
   void sync_bodies(const std::vector<DatBody> *bodies);

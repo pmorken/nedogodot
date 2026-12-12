@@ -634,8 +634,30 @@ a second way to say the same thing; it can come later if per-scene solver settin
    - *Measure first:* do the learned optimizer's updates shrink at rest, or does it keep making small
      corrections? Per-iteration update norms on settled cloth and soft piles decide how much the
      next item saves.
-   - *Convergence-gated iterations:* after each iteration a gate kernel compares the update norm
-     with a tolerance and switches the remaining iterations of the substep off through the existing
+     *Done:* the CPU step stats carry, per iteration, the applied update and the residual it starts
+     from (|gradient| x dt^2 / mass, the distance a vertex is still off balance), RMS and largest
+     over free vertices; `measure/update_norms.gd` steps five rigs for 20 s and writes the series to
+     `user://nedo_update_norms.csv`. Updates do shrink at rest, but **the update is not a
+     convergence signal**: when the soft ball lands, the first iteration's update is 0.3 um and each
+     next one about e times larger (to DAT's 2.1 mm cap), because the learned step scale shrank
+     during free fall; a gate on the update would end the step at the impact. The residual tells
+     them apart: 40-150 mm at impact, 2-5 um in free fall (solved by the initial guess), 2-90 um at
+     rest (it plateaus there; contact and friction hold it). Skipping the rest of the step once the
+     largest residual is below a tolerance would skip, estimated from the ungated runs:
+
+     | Rig (iterations) | Moving (0-10 s) at 30 um | Settled (10-20 s) at 30 um / 100 um |
+     |------------------|-------------------------:|------------------------------------:|
+     | cloth_drop_sphere (6) | 0-52% | 46% / 91% |
+     | cloth_hanging (6, swings throughout) | 4-17% | 10% / 43% |
+     | cloth_on_softbody (15) | 1% | 43% / 89% |
+     | soft_drop (15) | 46-73% (free fall) | 54% / 75% |
+     | soft_jelly (15) | 62-96% | 68% / 80% |
+
+     The largest update skipped is under 50 um at 30 um (mostly under 15 um), up to 150 um at
+     100 um on the swinging curtain. A gate changes the optimizer history the next steps start
+     from, so the real savings need the gate itself.
+   - *Convergence-gated iterations:* before each iteration a gate kernel compares the largest
+     residual (not the update: see above) with a tolerance and switches the remaining iterations of the substep off through the existing
      indirect-dispatch gates (`solver_gate`; switched-off dispatches cost about 0.5 us). Automatic
      and no readback; moving bodies still take every iteration. A setting for the tolerance (0 keeps
      upstream's fixed count).
@@ -760,6 +782,11 @@ a second way to say the same thing; it can come later if per-scene solver settin
 - *GPU contact readbacks need the mailbox read before the next request:* the request assigned the
   mailbox's words before the readback, so a result that had arrived but was not yet read was
   zeroed (all counts read 0). A request now waits until the last result has been read.
+- *Stepping a shared group ran other members' stale models:* `simulate_steps` (and, for one
+  physics frame, the normal tick) readied only the body it was called on, so a member changed after
+  joining (soft_jelly pins its puddings after adding them) ran its old model: two of the three
+  puddings fell unpinned under `simulate_steps`. The group now readies every member before it steps
+  (`ensure_group_ready`).
 
 **Open questions**
 - Mesh colliders with many triangles (terrain, level geometry): a BVH per collider is fine for

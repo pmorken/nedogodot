@@ -56,6 +56,7 @@ public:
   [[nodiscard]] bool is_built() const { return !dirty_ && (cpu_ || gpu_); }
   [[nodiscard]] bool is_gpu() const { return gpu_ != nullptr; }
   [[nodiscard]] size_t member_count() const { return members_.size(); }
+  [[nodiscard]] const std::vector<NedoDeformable3D *> &members() const { return members_; }
 
   // Steps the group by one physics tick of `delta` seconds, once per physics frame.
   void tick(double delta);

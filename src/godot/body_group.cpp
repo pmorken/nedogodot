@@ -700,6 +700,19 @@ void BodyGroup::run(int substeps) {
     stats_["truncated_vertices"] = static_cast<int64_t>(cpu_stats.truncated_vertices);
     stats_["held_colliders"] = static_cast<int64_t>(cpu_stats.held_bodies);
     stats_["waiting_colliders"] = static_cast<int64_t>(cpu_stats.waiting_bodies);
+    // Per iteration of the last substep (CPU only): the applied update's RMS and largest length.
+    // ... and the residual each iteration starts from (|gradient| * dt^2 / mass).
+    const auto to_packed = [](const std::vector<float> &values) {
+      PackedFloat32Array out;
+      for (const float v : values) {
+        out.push_back(v);
+      }
+      return out;
+    };
+    stats_["update_rms"] = to_packed(cpu_stats.update_rms);
+    stats_["update_max"] = to_packed(cpu_stats.update_max);
+    stats_["residual_rms"] = to_packed(cpu_stats.residual_rms);
+    stats_["residual_max"] = to_packed(cpu_stats.residual_max);
   }
   if (gpu_) {
     stats_["waiting_colliders"] = static_cast<int64_t>(gpu_->solver().waiting_bodies());
