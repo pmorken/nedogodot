@@ -39,9 +39,7 @@ const SCENE_BENCH := [
 	["cloth_on_softbody", 120, 180],
 ]
 const SCENE_BENCH_LOG := "user://nedo_scene_benchmarks.csv"
-const SCENE_BENCH_LOG_HEADER := (
-	"date,device,scene,simulated_vertices,solvers,gpu_ms_mean,gpu_ms_max,fps_mean"
-)
+const SCENE_BENCH_LOG_HEADER := "date,device,scene,simulated_vertices,solvers,gpu_ms_mean,gpu_ms_max,fps_mean"
 ## Whole-frame benchmark results accumulate here, one row per run, to compare builds over time.
 const BENCH_LOG := "user://nedo_benchmarks.csv"
 const BENCH_LOG_HEADER := (
@@ -454,11 +452,12 @@ func _run_scene_benchmark() -> void:
 	%SceneBenchButton.disabled = true
 	_line(
 		(
-			"
-[b]Phase 4 scenes[/b] (each rig as it is, on the GPU: GPU time per tick summed over its"
-			+ " solvers, measured after it has run a while). Rows are appended to %s"
+			(
+				"\n[b]Phase 4 scenes[/b] (each rig as it is, on the GPU: GPU time per tick summed over its"
+				+ " solvers, measured after it has run a while). Rows are appended to %s"
+			)
+			% ProjectSettings.globalize_path(SCENE_BENCH_LOG)
 		)
-		% ProjectSettings.globalize_path(SCENE_BENCH_LOG)
 	)
 	_line("[code]scene                      verts  solvers   GPU ms/tick (mean / max)   fps[/code]")
 	var device: String = NedoGpuDiagnostics.get_device_info()["device_name"]
@@ -527,18 +526,21 @@ func _log_scene_benchmark(
 		file.seek_end()
 	else:
 		file.store_line(SCENE_BENCH_LOG_HEADER)
-	file.store_line(
-		(
-			"%s,%s,%s,%d,%d,%.3f,%.3f,%.1f"
-			% [
-				Time.get_datetime_string_from_system(),
-				device.replace(",", " "),
-				scene_name,
-				vertices,
-				solvers,
-				mean,
-				worst,
-				fps,
-			]
+	(
+		file
+		. store_line(
+			(
+				"%s,%s,%s,%d,%d,%.3f,%.3f,%.1f"
+				% [
+					Time.get_datetime_string_from_system(),
+					device.replace(",", " "),
+					scene_name,
+					vertices,
+					solvers,
+					mean,
+					worst,
+					fps,
+				]
+			)
 		)
 	)
