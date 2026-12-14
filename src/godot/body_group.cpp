@@ -731,6 +731,9 @@ bool BodyGroup::any_member_on_screen() const {
 }
 
 void BodyGroup::freeze() {
+  for (NedoDeformable3D *member : members_) {
+    member->update_screen_box(); // the shadows may come into view
+  }
   if (frozen_) {
     return;
   }
@@ -880,7 +883,7 @@ void BodyGroup::run(int substeps) {
   for (NedoDeformable3D *member : members_) {
     member->last_stats_ = stats_.duplicate();
     member->update_render_mesh();
-    member->update_screen_box();
+    member->update_screen_bounds();
   }
   update_contacts();
   warn_about_separate_groups();

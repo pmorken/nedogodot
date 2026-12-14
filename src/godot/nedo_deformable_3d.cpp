@@ -4,8 +4,14 @@
 #include <cmath>
 #include <utility>
 
+#include <godot_cpp/classes/directional_light3d.hpp>
 #include <godot_cpp/classes/display_server.hpp>
 #include <godot_cpp/classes/engine.hpp>
+#include <godot_cpp/classes/physics_direct_space_state3d.hpp>
+#include <godot_cpp/classes/physics_ray_query_parameters3d.hpp>
+#include <godot_cpp/classes/scene_tree.hpp>
+#include <godot_cpp/classes/window.hpp>
+#include <godot_cpp/classes/world3d.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/core/object.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
@@ -24,6 +30,54 @@ namespace {
 // two late, and cloth can move about 0.2 m per frame in free fall.
 constexpr real_t kCullMargin = 0.5;
 constexpr real_t kScreenMargin = 0.1F; // around the bounds the screen notifier watches
+
+// The DirectionalLight3D nodes of the scene tree, found again only after one entered or left it.
+struct DirectionalLights {
+  ObjectID tree;
+  std::vector<ObjectID> lights;
+  bool stale = true;
+};
+
+DirectionalLights &directional_light_cache() {
+  static DirectionalLights cache;
+  return cache;
+}
+
+void mark_lights_stale(Node *node) {
+  if (Object::cast_to<DirectionalLight3D>(node) != nullptr) {
+    directional_light_cache().stale = true;
+  }
+}
+
+std::vector<DirectionalLight3D *> directional_lights(SceneTree *tree) {
+  DirectionalLights &cache = directional_light_cache();
+  const ObjectID id(tree->get_instance_id());
+  if (cache.tree != id) {
+    cache.tree = id;
+    cache.stale = true;
+    const Callable stale = callable_mp_static(&mark_lights_stale);
+    for (const char *signal : {"node_added", "node_removed"}) {
+      if (!tree->is_connected(signal, stale)) {
+        tree->connect(signal, stale);
+      }
+    }
+  }
+  if (cache.stale) {
+    cache.stale = false;
+    cache.lights.clear();
+    const TypedArray<Node> found = tree->get_root()->find_children("*", "DirectionalLight3D", true, false);
+    for (int64_t i = 0; i < found.size(); ++i) {
+      cache.lights.emplace_back(Object::cast_to<Node>(found[i])->get_instance_id());
+    }
+  }
+  std::vector<DirectionalLight3D *> out;
+  for (const ObjectID light : cache.lights) {
+    if (auto *node = Object::cast_to<DirectionalLight3D>(ObjectDB::get_instance(light))) {
+      out.push_back(node);
+    }
+  }
+  return out;
+}
 
 } // namespace
 
@@ -728,16 +782,66 @@ void NedoDeformable3D::update_screen_notifier() {
     screen_notifier_ = memnew(VisibleOnScreenNotifier3D);
     screen_notifier_->set_name("NedoScreenNotifier");
     add_child(screen_notifier_, false, INTERNAL_MODE_BACK);
-    update_screen_box();
+    update_screen_bounds();
   }
 }
 
-void NedoDeformable3D::update_screen_box() {
+void NedoDeformable3D::update_screen_bounds() {
   AABB world;
   if (screen_notifier_ == nullptr || !is_inside_tree() || !current_world_bounds(world)) {
     return;
   }
-  screen_notifier_->set_aabb(get_global_transform().affine_inverse().xform(world.grow(kScreenMargin)));
+  screen_bounds_ = get_global_transform().affine_inverse().xform(world.grow(kScreenMargin));
+  update_screen_box();
+}
+
+void NedoDeformable3D::update_screen_box() {
+  if (screen_notifier_ == nullptr || !is_inside_tree()) {
+    return;
+  }
+  if (!off_screen_shadows_) {
+    screen_notifier_->set_aabb(screen_bounds_);
+    return;
+  }
+  const Transform3D xform = get_global_transform();
+  screen_notifier_->set_aabb(xform.affine_inverse().xform(with_shadows(xform.xform(screen_bounds_))));
+}
+
+AABB NedoDeformable3D::with_shadows(const AABB &world) const {
+  if (get_cast_shadows_setting() == SHADOW_CASTING_SETTING_OFF || get_world_3d().is_null()) {
+    return world;
+  }
+  PhysicsDirectSpaceState3D *space = get_world_3d()->get_direct_space_state();
+  const Vector3 center = world.get_center();
+  const real_t reach = world.size.length() * static_cast<real_t>(0.5);
+  AABB out = world;
+  for (DirectionalLight3D *light : directional_lights(get_tree())) {
+    if (!light->is_visible_in_tree() || !light->has_shadow() || light->get_world_3d() != get_world_3d() ||
+        (light->get_cull_mask() & get_layer_mask()) == 0) {
+      continue;
+    }
+    // A directional light shines along its -Z; the shadow ends where that ray meets a collider (the
+    // ground, presumably), else at the light's shadow distance.
+    const Vector3 direction = -light->get_global_transform().basis.get_column(2).normalized();
+    auto length = static_cast<real_t>(light->get_param(Light3D::PARAM_SHADOW_MAX_DISTANCE));
+    if (space != nullptr) {
+      const Ref<PhysicsRayQueryParameters3D> ray =
+          PhysicsRayQueryParameters3D::create(center, center + direction * length);
+      const Dictionary hit = space->intersect_ray(ray);
+      if (!hit.is_empty()) {
+        length = (Vector3(hit["position"]) - center).length() + reach;
+      }
+    }
+    AABB shadow = world;
+    shadow.position += direction * length;
+    out = out.merge(shadow);
+  }
+  return out;
+}
+
+void NedoDeformable3D::set_off_screen_shadows(bool enabled) {
+  off_screen_shadows_ = enabled;
+  update_screen_box();
 }
 
 bool NedoDeformable3D::is_sleeping() const { return group_ && group_->is_sleeping(); }
@@ -932,6 +1036,8 @@ void NedoDeformable3D::_bind_methods() {
   ClassDB::bind_method(D_METHOD("set_off_screen_iterations", "value"), &NedoDeformable3D::set_off_screen_iterations);
   ClassDB::bind_method(D_METHOD("get_off_screen_iterations"), &NedoDeformable3D::get_off_screen_iterations);
   ClassDB::bind_method(D_METHOD("is_on_screen"), &NedoDeformable3D::is_on_screen);
+  ClassDB::bind_method(D_METHOD("set_off_screen_shadows", "enabled"), &NedoDeformable3D::set_off_screen_shadows);
+  ClassDB::bind_method(D_METHOD("get_off_screen_shadows"), &NedoDeformable3D::get_off_screen_shadows);
   ClassDB::bind_method(D_METHOD("wake_up"), &NedoDeformable3D::wake_up);
   ADD_SIGNAL(MethodInfo("went_to_sleep"));
   ADD_SIGNAL(MethodInfo("woke_up"));
@@ -1021,6 +1127,7 @@ void NedoDeformable3D::_bind_methods() {
                "set_when_off_screen", "get_when_off_screen");
   ADD_PROPERTY(PropertyInfo(Variant::INT, "off_screen_iterations", PROPERTY_HINT_RANGE, "1,100,1"),
                "set_off_screen_iterations", "get_off_screen_iterations");
+  ADD_PROPERTY(PropertyInfo(Variant::BOOL, "off_screen_shadows"), "set_off_screen_shadows", "get_off_screen_shadows");
   ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "time_step", PROPERTY_HINT_RANGE, "0.0005,0.0333,0.0001,suffix:s"),
                "set_time_step", "get_time_step");
   ADD_PROPERTY(PropertyInfo(Variant::INT, "substeps", PROPERTY_HINT_RANGE, "0,20,1"), "set_substeps", "get_substeps");

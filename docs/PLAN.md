@@ -768,6 +768,15 @@ a second way to say the same thing; it can come later if per-scene solver settin
      sometimes keeps awake a body whose shadow falls out of view. Omni and spot lights (away from the
      light, up to its range) later if needed. Occlusion: the rig floor (`NedoRigUtil.add_floor`) has
      a box occluder, since meshes alone hide nothing from occlusion culling.
+     *Done (directional lights):* `off_screen_shadows` (on by default). The shadow's length is where
+     a physics ray from the body's centre along the light meets a collider, plus half the body's
+     diagonal, else `PARAM_SHADOW_MAX_DISTANCE` (100 m by default, which would make nearly any body
+     on screen). The body's own bounds are kept in node space after each run; the stretched box is
+     recomputed every tick, frozen ticks included, so a light that turns or starts casting
+     shadows while a body is frozen resumes it. The lights are cached and found again only when a
+     `DirectionalLight3D` enters or leaves the tree. A sleeping body's box is not updated (it does
+     no work either way). Test: `test_a_shadow_in_view_keeps_a_body_running` (a body 8 m left of
+     the view, a low sun throwing its shadow into it).
    - *Per-body sleep inside a shared group:* a sleeping body leaves the solver and becomes a static
      mesh collider (chunk 2; its triangles in DAT, chunk 5) for the bodies still awake, and wakes on
      contact (chunk 6). Needs chunks 2, 5 and 6.

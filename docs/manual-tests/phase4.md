@@ -141,5 +141,6 @@ the body. In the rigs, middle drag pans the camera and right drag orbits it.
 | 45 | Set When Off Screen to Reduce (Off Screen Iterations 3) and pan it out of view. | The HUD line ends in "off screen" and shows "3 iters" instead of 6; the GPU time drops by about half. Back in view: 6 iters. | |
 | 46 | Set it back to Keep and pan it out of view. | Nothing changes: it keeps swinging at 6 iterations, no "off screen" on the HUD. | |
 | 47 | Turn on Project Settings > Rendering > Occlusion Culling > Use Occlusion Culling. In **Cloth Hanging** set the curtain to Freeze again and orbit below the floor, looking up at the curtain through the floor's middle. | The HUD line ends in "FROZEN (off screen)" within a few frames (the floor's occluder hides it); orbit back above: it swings on. With occlusion culling off it never freezes there. | |
-| 48 | Run `python tools/check.py` (editor closed). | Every step ok. | |
+| 48 | In **Cloth Hanging** (curtain on Freeze) orbit so the curtain is just out of view but its shadow on the floor is in view. | Not frozen while the shadow is in view; turn so the shadow leaves the view too: FROZEN. In the Remote tree, untick Off Screen Shadows on the curtain: it freezes as soon as the curtain itself is out of view. | |
+| 49 | Run `python tools/check.py` (editor closed). | Every step ok. | |
 

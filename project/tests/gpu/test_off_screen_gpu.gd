@@ -177,3 +177,41 @@ func test_a_sleeping_body_stays_asleep_off_screen() -> void:
 		check(cloth.is_sleeping(), label + "asleep when seen again")
 		check_eq(woke[0], 0, label + "woke_up")
 		_cleanup_between()
+
+
+func test_a_shadow_in_view_keeps_a_body_running() -> void:
+	for backend in BACKENDS:
+		var label := "backend %d: " % backend
+		_look(true)
+		var floor_body := StaticBody3D.new()
+		var collision := CollisionShape3D.new()
+		var shape := BoxShape3D.new()
+		shape.size = Vector3(40.0, 0.1, 40.0)
+		collision.shape = shape
+		floor_body.add_child(collision)
+		floor_body.position.y = -2.0
+		add_to_tree(floor_body)
+		# A low sun from the left: the shadow of a body 8 m left of the view falls into it.
+		var sun := DirectionalLight3D.new()
+		sun.shadow_enabled = true
+		sun.basis = Basis.looking_at(Vector3(3, -1, 0).normalized())
+		add_to_tree(sun)
+		var cloth := _sheet(backend, -8.0, 0.0, 0.0)  # floats: no gravity
+		cloth.can_sleep = false  # asleep, it would not freeze (nor need to)
+		cloth.when_off_screen = NedoDeformable3D.OFF_SCREEN_FREEZE
+		await _frames(30)
+		check(cloth.is_on_screen(), label + "its shadow is in view")
+		check(not cloth.get_last_step_stats().get("frozen", false), label + "not frozen")
+		sun.shadow_enabled = false
+		var frozen := func() -> bool: return cloth.get_last_step_stats().get("frozen", false)
+		check(await _until(frozen), label + "no shadow: frozen")
+		cloth.off_screen_shadows = false
+		sun.shadow_enabled = true
+		await _frames(30)
+		check(frozen.call(), label + "off_screen_shadows off: still frozen")
+		# Shadows turned on while frozen: the frozen body's box follows the light too.
+		cloth.off_screen_shadows = true
+		check(
+			await _until(func() -> bool: return not frozen.call()), label + "shadow back: resumes"
+		)
+		_cleanup_between()

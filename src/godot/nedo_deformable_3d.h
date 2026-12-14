@@ -118,6 +118,11 @@ public:
   [[nodiscard]] int get_off_screen_iterations() const { return off_screen_iterations_; }
   // Whether a viewport shows the body (true with Keep, which watches nothing, and headless).
   [[nodiscard]] bool is_on_screen() const;
+  // With off_screen_shadows (default), the body also counts as on screen while its shadow from a
+  // shadow-casting DirectionalLight3D may be: the watched box is stretched along each such light
+  // as far as a physics ray from the body meets a collider (else the light's shadow max distance).
+  void set_off_screen_shadows(bool enabled);
+  [[nodiscard]] bool get_off_screen_shadows() const { return off_screen_shadows_; }
   [[nodiscard]] float get_convergence_tolerance() const { return config_.convergence_tolerance; }
   // Solver time step in seconds; with substeps = 0 each physics tick runs tick / time_step steps.
   void set_time_step(float v);
@@ -306,9 +311,16 @@ private:
   void leave_group(bool keep_state);
   // World bounds of the simulated vertices now (late on the GPU), or of the start state.
   bool current_world_bounds(AABB &out) const;
-  // Creates or removes the screen notifier for when_off_screen; moves its box to the body's bounds.
+  // Creates or removes the screen notifier for when_off_screen.
   void update_screen_notifier();
+  // After a run: the body's bounds (node space, so a frozen body's travel with its node), then
+  // update_screen_box.
+  void update_screen_bounds();
+  // The notifier's box: the bounds, stretched along the directional shadows (every tick, frozen
+  // too: a light can turn or start casting shadows meanwhile).
   void update_screen_box();
+  // `world` grown to cover where the body's directional shadows may fall.
+  [[nodiscard]] AABB with_shadows(const AABB &world) const;
   void update_render_mesh();
   void update_embedded_render();
   void update_gpu_render();
@@ -328,6 +340,8 @@ private:
   float sleep_speed_ = kDefaultSleepSpeed;
   OffScreen when_off_screen_ = OFF_SCREEN_KEEP;
   int off_screen_iterations_ = 3;
+  bool off_screen_shadows_ = true;
+  AABB screen_bounds_; // the body's bounds in node space, with a margin (update_screen_bounds)
   VisibleOnScreenNotifier3D *screen_notifier_ = nullptr; // internal child, with Reduce or Freeze
   float pin_stiffness_ = 0.0F;
   float grab_stiffness_ = 400.0F;
