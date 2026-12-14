@@ -64,7 +64,12 @@ public:
 
 private:
   GpuSimulation() = default;
+  // The GPU time of the newest tick among the frame's captured timestamps (those of the frame the
+  // RenderingDevice just finished). Every live simulation reads after each drawn frame
+  // (RenderingServer.frame_post_draw): when frames outnumber physics ticks, most frames hold no
+  // tick, and reading only when stepping would miss the ones that do.
   void read_timestamps();
+  static void read_all_timestamps();
 
   std::shared_ptr<nedo::gpu::Device> device_;
   std::unique_ptr<nedo::gpu::GpuClothSolver> solver_;

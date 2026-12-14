@@ -22,6 +22,12 @@ struct GpuReadbackMailbox {
 
 namespace {
 
+// The live simulations whose timestamps are read after each drawn frame.
+std::vector<GpuSimulation *> &timed_simulations() {
+  static std::vector<GpuSimulation *> list;
+  return list;
+}
+
 // The body's vertex shader: positions and normals come from the textures written by
 // render_output (world space, hence world_vertex_coords); a surface's vertices start at render
 // vertex nedo_vertex_offset. The fragment part mirrors the common BaseMaterial3D settings. %CULL%
@@ -158,10 +164,33 @@ std::unique_ptr<GpuSimulation> GpuSimulation::create(const nedo::ClothModel &mod
   const String id = String::num_uint64(reinterpret_cast<uintptr_t>(s.get()), 16);
   s->timestamp_begin_ = "nedo_cloth_" + id + "_begin";
   s->timestamp_end_ = "nedo_cloth_" + id + "_end";
+  if (timed_simulations().empty()) {
+    RenderingServer::get_singleton()->connect("frame_post_draw",
+                                              callable_mp_static(&GpuSimulation::read_all_timestamps));
+  }
+  timed_simulations().push_back(s.get());
   return s;
 }
 
-GpuSimulation::~GpuSimulation() = default;
+GpuSimulation::~GpuSimulation() {
+  std::vector<GpuSimulation *> &list = timed_simulations();
+  const auto it = std::find(list.begin(), list.end(), this);
+  if (it == list.end()) {
+    return; // create() failed before registering
+  }
+  list.erase(it);
+  RenderingServer *server = RenderingServer::get_singleton();
+  const Callable reader = callable_mp_static(&GpuSimulation::read_all_timestamps);
+  if (list.empty() && server != nullptr && server->is_connected("frame_post_draw", reader)) {
+    server->disconnect("frame_post_draw", reader);
+  }
+}
+
+void GpuSimulation::read_all_timestamps() {
+  for (GpuSimulation *simulation : timed_simulations()) {
+    simulation->read_timestamps();
+  }
+}
 
 bool GpuSimulation::step(const nedo::StepControl &control, String &error) {
   if (!timestamps_open_) {
@@ -230,7 +259,6 @@ bool GpuSimulation::poll_contacts(std::vector<uint32_t> &words) {
 }
 
 bool GpuSimulation::poll(Dictionary &stats, String &warning) {
-  read_timestamps();
   if (gpu_ms_ >= 0.0) {
     stats["gpu_ms"] = gpu_ms_;
   }
