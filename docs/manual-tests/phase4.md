@@ -126,6 +126,6 @@ The HUD line of a sleeping body ends in "ASLEEP".
 | 38 | Press S (shake). | They wake at once (ASLEEP goes) and wobble with the plate; press S again: they settle and fall asleep again within a few seconds. | |
 | 39 | Open **Cloth On Softbody** and wait about 5 s. | The sheet and balls fall asleep in place; nothing visibly jumps or freezes mid-motion. Press Space (drop again): they wake and drop. | |
 | 40 | Open **Cloth Hanging**. | It keeps swinging; never ASLEEP. Arrow keys move the pins as before. | |
-| 41 | In **Soft Jelly**, select a pudding in the remote scene tree and set Convergence Tolerance to 0.5, then shake (S). | It wobbles as before (no visible difference); its stats show `iterations_run` below 15 at times. | |
+| 41 | In **Soft Jelly**, run from the editor, switch the Scene dock to **Remote**, select `SoftJelly/Plate/Pudding1` and set Convergence Tolerance to 0.5; click back into the game and shake (S). | It wobbles as before (no visible difference). Its HUD line no longer says "solver shared", and shows "15 iters (N run)" with N below 15 at times, more often at rest. | |
 | 42 | Run `python tools/check.py` (editor closed). | Every step ok. | |
 

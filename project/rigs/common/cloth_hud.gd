@@ -58,18 +58,23 @@ func _process(_delta: float) -> void:
 			timing += " (solver shared by %d bodies)" % shared
 		if cloth.is_sleeping():
 			timing += " | ASLEEP"
+		# With convergence_tolerance, a step can stop before its iteration count (last substep).
+		var iters := "%d iters" % s.get("iterations", 0)
+		var run: int = s.get("iterations_run", s.get("iterations", 0))
+		if run != s.get("iterations", 0):
+			iters += " (%d run)" % run
 		(
 			lines
 			. append(
 				(
-					"%s [%s, %s]: %d verts | %d substeps x %d iters | %s"
+					"%s [%s, %s]: %d verts | %d substeps x %s | %s"
 					% [
 						cloth.name,
 						s.get("backend", "CPU"),
 						cloth.weights_path.get_file().get_basename().trim_prefix("nedo_"),
 						cloth.get_simulated_vertex_count(),
 						s.get("substeps", 0),
-						s.get("iterations", 0),
+						iters,
 						timing,
 					]
 				)
