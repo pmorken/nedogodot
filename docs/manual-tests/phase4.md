@@ -115,3 +115,17 @@ scene benchmark.
 | 35 | Open **Gpu Diagnostics**, press "Run Phase 4 scene benchmark" and wait (about 30 s; each rig appears in turn). | Four rows: rotating_sphere_layers about 100 ms per tick (about 10 fps), interactive_pull about 17 ms, collider_sweep about 10 ms, cloth_on_softbody about 13 ms (on the dev GPU). The rows are appended to the CSV file named above them. | ✅ |
 | 36 | Run `python tools/check.py` (editor closed). | Every step ok. | ✅ |
 
+## Chunk 7: convergence gate and sleeping
+
+Bodies at rest fall asleep (no simulation, no GPU work) and wake when something near them moves.
+The HUD line of a sleeping body ends in "ASLEEP".
+
+| # | Step | Expected | Pass? |
+|---|------|----------|-------|
+| 37 | Open **Soft Jelly** and wait. | After about a second the three puddings' HUD lines say ASLEEP; they stay drawn, exactly still. | |
+| 38 | Press S (shake). | They wake at once (ASLEEP goes) and wobble with the plate; press S again: they settle and fall asleep again within a few seconds. | |
+| 39 | Open **Cloth On Softbody** and wait about 5 s. | The sheet and balls fall asleep in place; nothing visibly jumps or freezes mid-motion. Press Space (drop again): they wake and drop. | |
+| 40 | Open **Cloth Hanging**. | It keeps swinging; never ASLEEP. Arrow keys move the pins as before. | |
+| 41 | In **Soft Jelly**, select a pudding in the remote scene tree and set Convergence Tolerance to 0.5, then shake (S). | It wobbles as before (no visible difference); its stats show `iterations_run` below 15 at times. | |
+| 42 | Run `python tools/check.py` (editor closed). | Every step ok. | |
+

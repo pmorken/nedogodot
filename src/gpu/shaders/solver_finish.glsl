@@ -1,6 +1,7 @@
 #version 450
 // End of a step (ClothSolver::step "finish"): previous_velocity = velocity,
-// velocity = (candidate - positions) / dt, positions = candidate.
+// velocity = (candidate - positions) / dt, positions = candidate; the largest speed goes into
+// stats[8] (float bits: non-negative floats order as their bits; solver_gate's CLEAR zeroes it).
 
 #include "common.glsl"
 
@@ -10,6 +11,7 @@ layout(set = 0, binding = 0, std430) restrict readonly buffer Candidate { float 
 layout(set = 0, binding = 1, std430) restrict buffer Positions { float positions[]; };
 layout(set = 0, binding = 2, std430) restrict buffer Velocity { float velocity[]; };
 layout(set = 0, binding = 3, std430) restrict writeonly buffer PreviousVelocity { float previous_velocity[]; };
+layout(set = 0, binding = 4, std430) restrict buffer Stats { uint stats[]; };
 
 layout(push_constant, std430) uniform Params {
 	uint vertex_count;
@@ -26,6 +28,8 @@ void main() {
 	}
 	vec3 c = LOAD3(candidate, i);
 	STORE3(previous_velocity, i, LOAD3(velocity, i));
-	STORE3(velocity, i, (c - LOAD3(positions, i)) / params.dt);
+	vec3 v = (c - LOAD3(positions, i)) / params.dt;
+	STORE3(velocity, i, v);
 	STORE3(positions, i, c);
+	atomicMax(stats[8], floatBitsToUint(length(v)));
 }

@@ -151,6 +151,21 @@ boundaries keep the contact planes only (they are round or unbounded, and cannot
 - When the set of colliders in DAT changes (one comes within 0.5 m, or leaves), the GPU solver
   rebuilds its contact buffers and reads the colliders' state back: a short stall.
 
+## Sleeping
+
+A body whose vertices all move slower than `sleep_speed` (2 cm/s by default) for half a second,
+while nothing near it moves, falls asleep: it stops simulating (no GPU work) and keeps drawing its
+last state. `is_sleeping()`, `went_to_sleep` / `woke_up`; `can_sleep = false` turns it off.
+
+- It wakes when a collider near it moves, appears or leaves, its node moves (its pins follow), gravity
+  or `external_acceleration` changes, it is grabbed, or on `wake_up()`, a settings change,
+  `set_simulated_positions` or `set_attachments`. Changing anything else from a script (a collider's
+  shape resource, say) does not wake it: call `wake_up()`.
+- Bodies sharing a solver sleep and wake together (and need the same `can_sleep` / `sleep_speed`).
+- Resting cloth never quite stops (single vertices flicker at a few cm/s), which is why the threshold
+  is not near zero; a sleeping body stops that flicker too.
+- `simulate_steps` follows the same rules: a sleeping body is not stepped unless disturbed.
+
 ## Fewer iterations at rest: convergence_tolerance
 
 `convergence_tolerance` (Solver group, 0 by default) ends a step before its last iteration once

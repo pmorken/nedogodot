@@ -291,6 +291,8 @@ PackedStringArray BodyGroup::settings_mismatch(const NedoDeformable3D *a, const 
   differ("weights_path", a->weights_path_, b->weights_path_);
   differ("iterations", a->config_.iterations, b->config_.iterations);
   differ("convergence_tolerance", a->config_.convergence_tolerance, b->config_.convergence_tolerance);
+  differ("can_sleep", a->can_sleep_, b->can_sleep_);
+  differ("sleep_speed", a->sleep_speed_, b->sleep_speed_);
   differ("time_step", a->physics_.dt, b->physics_.dt);
   differ("substeps", a->substeps_, b->substeps_);
   differ("damping", a->config_.damping_rate, b->config_.damping_rate);
@@ -578,6 +580,7 @@ bool BodyGroup::ensure_built(String &error) {
   collider_current_.clear();
   stats_ = Dictionary();
   dirty_ = false;
+  wake(); // a rebuilt solver starts awake
   for (NedoDeformable3D *member : members_) {
     member->last_stats_ = Dictionary();
     member->update_render_mesh();
@@ -597,6 +600,7 @@ void BodyGroup::apply_settings() {
     cpu_->physics() = physics;
     cpu_->config() = group_config();
   }
+  wake();
 }
 
 bool BodyGroup::model_changed() {
@@ -629,16 +633,26 @@ void BodyGroup::tick(double delta) {
   const NedoDeformable3D *lead = members_[0];
   const int substeps =
       lead->substeps_ > 0 ? lead->substeps_ : std::max(1, static_cast<int>(std::lround(delta / lead->physics_.dt)));
-  run(substeps);
+  advance(substeps);
 }
 
-void BodyGroup::simulate(int count) { run(count); }
+void BodyGroup::simulate(int count) { advance(count); }
 
-void BodyGroup::run(int substeps) {
-  String error;
-  if (!ensure_built(error)) {
+void BodyGroup::wake() {
+  woken_ = true;
+  quiet_time_ = 0.0;
+  if (!sleeping_) {
     return;
   }
+  sleeping_ = false;
+  stats_["sleeping"] = false;
+  for (NedoDeformable3D *member : members_) {
+    member->last_stats_["sleeping"] = false;
+    member->emit_signal("woke_up");
+  }
+}
+
+void BodyGroup::begin_tick() {
   for (NedoDeformable3D *member : members_) {
     member->node_previous_ = member->node_current_;
     if (member->is_inside_tree()) {
@@ -648,6 +662,76 @@ void BodyGroup::run(int substeps) {
   collider_previous_ = collider_current_;
   collider_current_.clear();
   tick_gathered_ = false;
+  gather_colliders(0.0, 1.0); // this tick's shapes (substeps reuse them)
+  previous_near_ = std::move(near_shapes_);
+  near_shapes_.clear();
+  for (const TickCollider &entry : tick_colliders_) {
+    near_shapes_.push_back(entry.shape_id);
+  }
+  std::sort(near_shapes_.begin(), near_shapes_.end());
+  near_shapes_.erase(std::unique(near_shapes_.begin(), near_shapes_.end()), near_shapes_.end());
+  const nedo::PhysicsParams physics = lead_physics();
+  previous_acceleration_ = acceleration_;
+  acceleration_ = nedo::Vec3{0.0F, -physics.gravity, 0.0F} + physics.external_acceleration;
+}
+
+bool BodyGroup::disturbed() const {
+  const nedo::Vec3 change = acceleration_ - previous_acceleration_;
+  if (near_shapes_ != previous_near_ || nedo::dot(change, change) > 0.0F) {
+    return true;
+  }
+  for (const NedoDeformable3D *member : members_) {
+    if (!member->node_previous_.is_equal_approx(member->node_current_) ||
+        member->grab_.phase != NedoDeformable3D::GrabPhase::None) {
+      return true;
+    }
+  }
+  for (const uint64_t id : near_shapes_) {
+    const auto previous = collider_previous_.find(id);
+    const auto current = collider_current_.find(id);
+    if (previous == collider_previous_.end() || current == collider_current_.end() ||
+        !previous->second.is_equal_approx(current->second)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void BodyGroup::advance(int substeps) {
+  String error;
+  if (!ensure_built(error)) {
+    return;
+  }
+  begin_tick();
+  if (sleeping_) {
+    if (!disturbed() && !woken_) {
+      return; // asleep: no solver work; the bodies keep drawing their last state
+    }
+    wake();
+  }
+  run(substeps);
+  update_sleep(substeps);
+}
+
+void BodyGroup::update_sleep(int substeps) {
+  const NedoDeformable3D *lead = members_[0];
+  const bool quiet =
+      !woken_ && !disturbed() && static_cast<float>(stats_.get("max_speed", INFINITY)) < lead->sleep_speed_;
+  woken_ = false;
+  quiet_time_ = quiet ? quiet_time_ + substeps * static_cast<double>(lead->physics_.dt) : 0.0;
+  if (!lead->can_sleep_ || quiet_time_ < kSleepAfter) {
+    return;
+  }
+  sleeping_ = true;
+  stats_["sleeping"] = true;
+  for (NedoDeformable3D *member : members_) {
+    member->last_stats_["sleeping"] = true;
+    member->emit_signal("went_to_sleep");
+  }
+}
+
+void BodyGroup::run(int substeps) {
+  String error;
   resolve_grabs();
 
   const auto start = Clock::now();
@@ -701,6 +785,7 @@ void BodyGroup::run(int substeps) {
     stats_["held_colliders"] = static_cast<int64_t>(cpu_stats.held_bodies);
     stats_["waiting_colliders"] = static_cast<int64_t>(cpu_stats.waiting_bodies);
     stats_["iterations_run"] = cpu_stats.iterations; // of the last substep
+    stats_["max_speed"] = cpu_stats.max_speed;
     // Per iteration of the last substep (CPU only): the applied update's RMS and largest length.
     // ... and the residual each iteration starts from (|gradient| * dt^2 / mass).
     const auto to_packed = [](const std::vector<float> &values) {
@@ -730,6 +815,7 @@ void BodyGroup::run(int substeps) {
   stats_["group_id"] = static_cast<int64_t>(reinterpret_cast<uintptr_t>(this) & 0x7fffffffffffLL);
   stats_["group_vertices"] =
       static_cast<int64_t>(gpu_ ? gpu_->solver().model().vertex_count() : cpu_->model().vertex_count());
+  stats_["sleeping"] = false;
   for (NedoDeformable3D *member : members_) {
     member->last_stats_ = stats_.duplicate();
     member->update_render_mesh();
@@ -1055,6 +1141,7 @@ void BodyGroup::set_positions(const NedoDeformable3D *body, const std::vector<ne
   if (where == nullptr || positions.size() != where->count) {
     return;
   }
+  wake();
   nedo::SolverState all = full_state();
   nedo::SolverState state;
   state.positions = std::move(all.positions);

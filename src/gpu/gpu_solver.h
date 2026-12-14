@@ -52,6 +52,7 @@ struct GpuStepStats {
   uint32_t total_detections = 0; // since the solver was created
   uint32_t held_bodies = 0;      // DAT colliders whose copy ends the step over 1 mm behind the collider
   uint32_t iterations_run = 0;   // with SolverConfig::convergence_tolerance > 0 (else 0)
+  float max_speed = 0.0F;        // the largest vertex speed at the end of the step (m/s)
 
   // Decodes stats_buffer() contents (at least kStatsWords words).
   static GpuStepStats from_words(const uint32_t *words);
@@ -59,7 +60,7 @@ struct GpuStepStats {
 
 class GpuClothSolver {
 public:
-  static constexpr uint32_t kStatsWords = 8;
+  static constexpr uint32_t kStatsWords = 9;
   static constexpr uint32_t kDefaultPairsPerOwner = 64;
 
   // Uploads the model and network; nullptr with `error` set on failure. The model's pinned flags

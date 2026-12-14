@@ -106,6 +106,7 @@ struct StepStats {
   size_t truncated_vertices = 0; // summed over iterations
   size_t held_bodies = 0;        // DAT colliders whose copy ends the step over 1 mm behind the collider
   size_t waiting_bodies = 0;     // DAT colliders kept out because they cross the cloth (planes only)
+  float max_speed = 0.0F;        // the largest vertex speed at the end of the step (m/s; sleeping)
   // Per iteration, the applied update (after pins and DAT) over the unpinned vertices: its RMS and
   // largest length, in metres (chunk 7: do the updates shrink at rest?).
   std::vector<float> update_rms;
@@ -181,6 +182,8 @@ private:
   void apply_pins(std::vector<Vec3> &x, const StepControl &control) const;
   // Appends the RMS and largest length of an iteration's applied update (unpinned vertices) to stats_.
   void record_update(const std::vector<Vec3> &update);
+  // velocity = (candidate - positions) / dt (the old one becomes previous_velocity_); stats_.max_speed.
+  void update_velocity(const std::vector<Vec3> &candidate);
   // Appends the RMS and largest residual (StepStats::residual_rms) of an iteration's gradient;
   // returns the largest.
   float record_residual(const std::vector<Vec3> &gradient);

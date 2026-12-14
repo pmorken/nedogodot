@@ -56,6 +56,8 @@ func _process(_delta: float) -> void:
 		if shared > 1:
 			# Bodies sharing a solver report the whole group's times and contacts.
 			timing += " (solver shared by %d bodies)" % shared
+		if cloth.is_sleeping():
+			timing += " | ASLEEP"
 		(
 			lines
 			. append(

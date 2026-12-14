@@ -247,6 +247,7 @@ bool GpuSimulation::poll(Dictionary &stats, String &warning) {
     stats["iterations_run"] = nedo::convergence_threshold(solver_->config(), solver_->physics()) > 0.0F
                                   ? static_cast<int64_t>(s.iterations_run)
                                   : static_cast<int64_t>(solver_->config().iterations);
+    stats["max_speed"] = s.max_speed;
     stats["contact_overflow"] = s.overflow;
     if (s.overflow) {
       ok = solver_->grow_contacts(s);

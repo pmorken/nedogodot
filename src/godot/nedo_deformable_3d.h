@@ -90,6 +90,16 @@ public:
   // Ends a step early once the largest residual (|gradient| * dt^2 / mass) is below this fraction of
   // the gravity step |gravity| * dt^2; 0 runs every iteration. Clamped to [0, 0.5].
   void set_convergence_tolerance(float v);
+  // Sleeping (BodyGroup::is_sleeping): a body whose vertices all stay below sleep_speed (m/s) for
+  // half a second while nothing near it moves stops simulating until disturbed. Bodies sharing a
+  // solver sleep together and need the same settings.
+  static constexpr float kDefaultSleepSpeed = 0.02F;
+  void set_can_sleep(bool enabled);
+  [[nodiscard]] bool get_can_sleep() const { return can_sleep_; }
+  void set_sleep_speed(float v);
+  [[nodiscard]] float get_sleep_speed() const { return sleep_speed_; }
+  [[nodiscard]] bool is_sleeping() const;
+  void wake_up();
   [[nodiscard]] float get_convergence_tolerance() const { return config_.convergence_tolerance; }
   // Solver time step in seconds; with substeps = 0 each physics tick runs tick / time_step steps.
   void set_time_step(float v);
@@ -293,6 +303,8 @@ private:
   bool colliders_in_dat_ = true;
   std::vector<uint64_t> contacts_; // object ids of the colliders touched in the last tick
   bool share_solver_ = true;
+  bool can_sleep_ = true;
+  float sleep_speed_ = kDefaultSleepSpeed;
   float pin_stiffness_ = 0.0F;
   float grab_stiffness_ = 400.0F;
   float grab_radius_ = 0.03F;

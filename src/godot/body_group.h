@@ -60,8 +60,16 @@ public:
 
   // Steps the group by one physics tick of `delta` seconds, once per physics frame.
   void tick(double delta);
-  // Runs `count` substeps now.
+  // Runs `count` substeps now (a sleeping group only if something disturbs it).
   void simulate(int count);
+
+  // Sleeping: a group whose vertices all stay below the lead's sleep_speed for kSleepAfter seconds
+  // of quiet (nothing near it moved) skips its ticks until something disturbs it: a collider near it
+  // moves, appears or leaves, a member node moves (its pins follow), gravity changes, a grab, or
+  // wake() (settings, positions, attachments, a rebuild).
+  static constexpr double kSleepAfter = 0.5;
+  [[nodiscard]] bool is_sleeping() const { return sleeping_; }
+  void wake();
 
   // The only member's solver settings changed: applies them to the running solver.
   void apply_settings();
@@ -97,7 +105,16 @@ private:
   [[nodiscard]] bool merge_models(nedo::ClothModel &out, std::vector<size_t> &offsets) const;
   [[nodiscard]] nedo::PhysicsParams lead_physics() const;
   [[nodiscard]] nedo::SolverConfig group_config() const;
+  // Steps unless asleep and undisturbed (then only follows the colliders and nodes).
+  void advance(int substeps);
   void run(int substeps);
+  // Shifts this tick's member and collider transforms in (the solver's motion interpolates from the
+  // last tick's) and gathers the colliders near the group.
+  void begin_tick();
+  // Whether something near the group changed since the last tick (see is_sleeping).
+  [[nodiscard]] bool disturbed() const;
+  // After a run: quiet time and falling asleep.
+  void update_sleep(int substeps);
   void gather_colliders(double f0, double f1);
   // World box of the members' simulated vertices (late on the GPU); false if none is known.
   bool member_bounds(AABB &out) const;
@@ -135,6 +152,14 @@ private:
   std::unordered_map<uint64_t, Transform3D> collider_previous_;
   std::unordered_map<uint64_t, Transform3D> collider_current_;
   Dictionary stats_;
+
+  bool sleeping_ = false;
+  double quiet_time_ = 0.0;             // seconds of simulated time below sleep_speed, undisturbed
+  bool woken_ = false;                  // wake() since the last tick: not quiet
+  std::vector<uint64_t> near_shapes_;   // the last tick's colliders near the group (sorted ids)
+  std::vector<uint64_t> previous_near_; // the tick before's
+  nedo::Vec3 acceleration_;             // gravity + external acceleration of the last tick
+  nedo::Vec3 previous_acceleration_;
 
   // Contact signals: after each tick, which colliders each member touches. On the GPU the counts
   // arrive a frame or two late, tagged with the sequence of the tick they belong to.

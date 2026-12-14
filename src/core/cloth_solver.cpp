@@ -396,6 +396,16 @@ float ClothSolver::record_residual(const std::vector<Vec3> &gradient) {
   return largest;
 }
 
+void ClothSolver::update_velocity(const std::vector<Vec3> &candidate) {
+  previous_velocity_ = velocity_;
+  float max_speed_squared = 0.0F;
+  for (size_t i = 0; i < candidate.size(); ++i) {
+    velocity_[i] = (candidate[i] - positions_[i]) / physics_.dt;
+    max_speed_squared = std::max(max_speed_squared, length_sq(velocity_[i]));
+  }
+  stats_.max_speed = std::sqrt(max_speed_squared);
+}
+
 float convergence_threshold(const SolverConfig &config, const PhysicsParams &physics) {
   const Vec3 acceleration = Vec3{0.0F, -physics.gravity, 0.0F} + physics.external_acceleration;
   return config.convergence_tolerance * length(acceleration) * physics.dt * physics.dt;
@@ -532,10 +542,7 @@ StepStats ClothSolver::step(const StepControl &control) {
   }
 
   // --- finish ----------------------------------------------------------------------------------
-  previous_velocity_ = velocity_;
-  for (size_t i = 0; i < n; ++i) {
-    velocity_[i] = (candidate[i] - positions_[i]) / dt;
-  }
+  update_velocity(candidate);
   positions_.swap(candidate);
   if (!config_.reuse_contacts) {
     has_snapshot_ = false;

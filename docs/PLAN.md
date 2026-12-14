@@ -696,6 +696,27 @@ a second way to say the same thing; it can come later if per-scene solver settin
      on the asynchronous step-statistics readback. It wakes when a collider near it moves, a pin
      target moves, a setting changes, `set_simulated_positions` is called, or another group touches
      it. Signals `went_to_sleep` / `woke_up`.
+     *Done:* `can_sleep` (on by default) and `sleep_speed` (2 cm/s); `is_sleeping()`, `wake_up()`,
+     the signals, `sleeping` in the stats and the rig HUD. The step stats carry the largest vertex
+     speed (CPU from the velocities; GPU `solver_finish` atomicMax into stats word 8, read back with
+     the others). After each tick `BodyGroup` adds the tick's time to its quiet time when the speed
+     is below `sleep_speed` and nothing disturbed it, and sleeps after 0.5 s. A sleeping group still
+     gathers its colliders and member transforms each tick but runs no solver; it wakes when a
+     collider near it moves, appears or leaves, a member node moves, gravity or external
+     acceleration changes, a grab starts, or on `wake_up()`, settings, positions, attachments or a
+     rebuild. The same disturbances keep an awake group's quiet time at 0, so a slowly moving
+     collider keeps it awake instead of waking it every half second. `simulate_steps` follows the
+     same rules (tests: `tests/test_sleep.gd` and its GPU twin). "Another group touches it" is not
+     needed: separate groups pass through each other.
+     - *Resting bodies never reach zero speed:* their fastest vertex flickers at 2-140 mm/s after
+       20 s (the jelly at 0.3 mm/s after 4 s, 20-30 mm/s later), so the threshold is the largest
+       vertex speed at 2 cm/s rather than a near-zero one; once asleep the flicker stops too.
+     - *Sleep benchmark* (`measure/sleep_benchmark.gd`, GPU, after 10 s): soft_jelly asleep at
+       1.2 s, cloth_layers 4.0 s, cloth_on_softbody 4.3 s, cloth_self_fold 4.9 s, cloth_drop_sphere
+       9.2 s, each then at 0 GPU ms per tick (from 8.4, 11.4 and 4.5 ms where measured); soft_drop
+       (still bouncing, 20-60 mm/s) and the undamped cloth_hanging stay awake. No intersections.
+     - *Open:* groups of cloth only report no `gpu_ms` in these benchmarks (soft and mixed groups
+       do); unrelated to sleeping, to look into.
    - *Off-screen policy* (opt-in per body): `when_off_screen = Keep | Reduce | Freeze` through
      `VisibleOnScreenNotifier3D` on the body's bounds (a shared group is visible if any member is).
      Reduce lowers the iteration count while off screen (and can take a distance-based level of

@@ -20,7 +20,8 @@
 // stats: [0] detections, [1] truncated vertices (summed over projections), [2] VT pairs, [3] EE
 // pairs (totals found, which may exceed the capacity), [4] overflow (sticky until CLEAR), [5]
 // detections since the solver was created (not cleared), [6] DAT copies held back (dat_bodies),
-// [7] iterations run (solver_converge; with the convergence gate only).
+// [7] iterations run (solver_converge; with the convergence gate only), [8] the largest vertex
+// speed at the end of the step (float bits, solver_finish).
 
 #include "common.glsl"
 
@@ -83,6 +84,7 @@ void main() {
 			}
 			stats[6] = 0u;
 			stats[7] = 0u;
+			stats[8] = 0u;
 			control[1] = 0u;
 		} else {
 			if (mode == MODE_FORCE) {

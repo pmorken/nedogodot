@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 #include "kernels.h"
 
@@ -106,6 +107,7 @@ GpuStepStats GpuStepStats::from_words(const uint32_t *words) {
   s.total_detections = words[5];
   s.held_bodies = words[6];
   s.iterations_run = words[7];
+  std::memcpy(&s.max_speed, &words[8], sizeof(float));
   return s;
 }
 
@@ -1003,7 +1005,7 @@ bool GpuClothSolver::record_step(Commands &commands, bool separate_target, const
 
   // --- finish ------------------------------------------------------------------------------------
   const FinishPush finish_push{n_, predict_params.dt, {0, 0}};
-  commands.dispatch(*finish, {&candidate_, &positions_, &velocity_, &previous_velocity_}, &finish_push,
+  commands.dispatch(*finish, {&candidate_, &positions_, &velocity_, &previous_velocity_, &stats_}, &finish_push,
                     sizeof(finish_push), n_);
   if (!gate(commands, kStats, error)) {
     return false;

@@ -623,6 +623,7 @@ void NedoDeformable3D::set_grab_radius(float v) { grab_radius_ = std::max(v, 0.0
 // ------------------------------------------------------------------------------------------------
 
 void NedoDeformable3D::grab(const Vector3 &ray_origin, const Vector3 &ray_direction) {
+  wake_up();
   if (ray_direction.length_squared() == 0.0) {
     return;
   }
@@ -657,10 +658,14 @@ bool NedoDeformable3D::set_attachments(const PackedInt32Array &vertices, const P
     springs.add(vertices[i], to_nedo(targets[i]), std::max(stiffness, 0.0F));
   }
   script_springs_ = std::move(springs);
+  wake_up();
   return true;
 }
 
-void NedoDeformable3D::clear_attachments() { script_springs_.clear(); }
+void NedoDeformable3D::clear_attachments() {
+  script_springs_.clear();
+  wake_up();
+}
 
 PackedInt32Array NedoDeformable3D::get_grabbed_vertices() const {
   PackedInt32Array out;
@@ -680,6 +685,24 @@ void NedoDeformable3D::set_iterations(int v) {
 void NedoDeformable3D::set_convergence_tolerance(float v) {
   config_.convergence_tolerance = std::clamp(v, 0.0F, 0.5F); // >= 1 could hold a body still in the air
   settings_changed();
+}
+
+void NedoDeformable3D::set_can_sleep(bool enabled) {
+  can_sleep_ = enabled;
+  settings_changed();
+}
+
+void NedoDeformable3D::set_sleep_speed(float v) {
+  sleep_speed_ = std::max(v, 0.0F);
+  settings_changed();
+}
+
+bool NedoDeformable3D::is_sleeping() const { return group_ && group_->is_sleeping(); }
+
+void NedoDeformable3D::wake_up() {
+  if (group_) {
+    group_->wake();
+  }
 }
 
 void NedoDeformable3D::set_time_step(float v) {
@@ -856,6 +879,14 @@ void NedoDeformable3D::_bind_methods() {
   ClassDB::bind_method(D_METHOD("get_iterations"), &NedoDeformable3D::get_iterations);
   ClassDB::bind_method(D_METHOD("set_convergence_tolerance", "fraction"), &NedoDeformable3D::set_convergence_tolerance);
   ClassDB::bind_method(D_METHOD("get_convergence_tolerance"), &NedoDeformable3D::get_convergence_tolerance);
+  ClassDB::bind_method(D_METHOD("set_can_sleep", "enabled"), &NedoDeformable3D::set_can_sleep);
+  ClassDB::bind_method(D_METHOD("get_can_sleep"), &NedoDeformable3D::get_can_sleep);
+  ClassDB::bind_method(D_METHOD("set_sleep_speed", "metres_per_second"), &NedoDeformable3D::set_sleep_speed);
+  ClassDB::bind_method(D_METHOD("get_sleep_speed"), &NedoDeformable3D::get_sleep_speed);
+  ClassDB::bind_method(D_METHOD("is_sleeping"), &NedoDeformable3D::is_sleeping);
+  ClassDB::bind_method(D_METHOD("wake_up"), &NedoDeformable3D::wake_up);
+  ADD_SIGNAL(MethodInfo("went_to_sleep"));
+  ADD_SIGNAL(MethodInfo("woke_up"));
   ClassDB::bind_method(D_METHOD("set_time_step", "seconds"), &NedoDeformable3D::set_time_step);
   ClassDB::bind_method(D_METHOD("get_time_step"), &NedoDeformable3D::get_time_step);
   ClassDB::bind_method(D_METHOD("set_substeps", "value"), &NedoDeformable3D::set_substeps);
@@ -932,6 +963,9 @@ void NedoDeformable3D::_bind_methods() {
                "get_iterations");
   ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "convergence_tolerance", PROPERTY_HINT_RANGE, "0,0.5,0.01"),
                "set_convergence_tolerance", "get_convergence_tolerance");
+  ADD_PROPERTY(PropertyInfo(Variant::BOOL, "can_sleep"), "set_can_sleep", "get_can_sleep");
+  ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sleep_speed", PROPERTY_HINT_RANGE, "0,0.1,0.001,or_greater,suffix:m/s"),
+               "set_sleep_speed", "get_sleep_speed");
   ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "time_step", PROPERTY_HINT_RANGE, "0.0005,0.0333,0.0001,suffix:s"),
                "set_time_step", "get_time_step");
   ADD_PROPERTY(PropertyInfo(Variant::INT, "substeps", PROPERTY_HINT_RANGE, "0,20,1"), "set_substeps", "get_substeps");
