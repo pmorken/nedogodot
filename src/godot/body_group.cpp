@@ -290,6 +290,7 @@ PackedStringArray BodyGroup::settings_mismatch(const NedoDeformable3D *a, const 
   differ("simulating", a->simulating_, b->simulating_);
   differ("weights_path", a->weights_path_, b->weights_path_);
   differ("iterations", a->config_.iterations, b->config_.iterations);
+  differ("convergence_tolerance", a->config_.convergence_tolerance, b->config_.convergence_tolerance);
   differ("time_step", a->physics_.dt, b->physics_.dt);
   differ("substeps", a->substeps_, b->substeps_);
   differ("damping", a->config_.damping_rate, b->config_.damping_rate);
@@ -651,7 +652,7 @@ void BodyGroup::run(int substeps) {
 
   const auto start = Clock::now();
   const NedoDeformable3D *lead = members_[0];
-  int iterations = lead->config_.iterations;
+  const int iterations = lead->config_.iterations;
   nedo::StepStats cpu_stats;
   for (int s = 0; s < substeps; ++s) {
     gather_colliders(static_cast<double>(s) / substeps, static_cast<double>(s + 1) / substeps);
@@ -674,7 +675,6 @@ void BodyGroup::run(int substeps) {
       cpu_->physics().gravity = physics.gravity;
       cpu_->physics().external_acceleration = physics.external_acceleration;
       cpu_stats = cpu_->step(control);
-      iterations = cpu_stats.iterations;
     }
   }
   if (gpu_) {
@@ -700,6 +700,7 @@ void BodyGroup::run(int substeps) {
     stats_["truncated_vertices"] = static_cast<int64_t>(cpu_stats.truncated_vertices);
     stats_["held_colliders"] = static_cast<int64_t>(cpu_stats.held_bodies);
     stats_["waiting_colliders"] = static_cast<int64_t>(cpu_stats.waiting_bodies);
+    stats_["iterations_run"] = cpu_stats.iterations; // of the last substep
     // Per iteration of the last substep (CPU only): the applied update's RMS and largest length.
     // ... and the residual each iteration starts from (|gradient| * dt^2 / mass).
     const auto to_packed = [](const std::vector<float> &values) {

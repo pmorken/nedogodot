@@ -87,6 +87,10 @@ public:
 
   void set_iterations(int v);
   [[nodiscard]] int get_iterations() const { return config_.iterations; }
+  // Ends a step early once the largest residual (|gradient| * dt^2 / mass) is below this fraction of
+  // the gravity step |gravity| * dt^2; 0 runs every iteration. Clamped to [0, 0.5].
+  void set_convergence_tolerance(float v);
+  [[nodiscard]] float get_convergence_tolerance() const { return config_.convergence_tolerance; }
   // Solver time step in seconds; with substeps = 0 each physics tick runs tick / time_step steps.
   void set_time_step(float v);
   [[nodiscard]] float get_time_step() const { return physics_.dt; }
@@ -131,7 +135,7 @@ public:
 
   // --- methods ---
   // Copies every solver setting that bodies must share to share a solver (and so to collide):
-  // backend, weights, iterations, time step, substeps, damping, self-collision, query radius,
+  // backend, weights, iterations, convergence tolerance, time step, substeps, damping, self-collision, query radius,
   // filter rings, contact and collider radius and stiffness, rest exclusion, gravity scale,
   // external acceleration, collision mask and colliders_in_dat. Materials stay as they are.
   void copy_solver_settings(NedoDeformable3D *from);

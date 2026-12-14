@@ -10,15 +10,17 @@
 //
 //   mode 0 FORCE           refresh on.
 //   mode 1 AFTER_PROJECT   count DAT's truncated vertices; refresh on if DAT asked for it; planes
-//                          on if a DAT copy moved.
+//                          on if a DAT copy moved. Once the step has converged (control[1], set by
+//                          solver_converge: this iteration's DAT did not run) all stays off.
 //   mode 2 FIRST_ATTEMPT   as 1, and the next attempt runs only if refreshing (control[0]).
 //   mode 3 NEXT_ATTEMPT    as 2 if this attempt ran (control[0] set); otherwise all stays off.
 //   mode 4 STATS           only records pair totals and overflow.
-//   mode 5 CLEAR           zeroes the statistics.
+//   mode 5 CLEAR           zeroes the statistics and the converged flag (control[1]).
 //
 // stats: [0] detections, [1] truncated vertices (summed over projections), [2] VT pairs, [3] EE
 // pairs (totals found, which may exceed the capacity), [4] overflow (sticky until CLEAR), [5]
-// detections since the solver was created (not cleared), [6] DAT copies held back (dat_bodies).
+// detections since the solver was created (not cleared), [6] DAT copies held back (dat_bodies),
+// [7] iterations run (solver_converge; with the convergence gate only).
 
 #include "common.glsl"
 
@@ -80,10 +82,12 @@ void main() {
 				stats[i] = 0u;
 			}
 			stats[6] = 0u;
+			stats[7] = 0u;
+			control[1] = 0u;
 		} else {
 			if (mode == MODE_FORCE) {
 				refresh = true;
-			} else if (mode == MODE_AFTER_PROJECT) {
+			} else if (mode == MODE_AFTER_PROJECT && control[1] == 0u) {
 				stats[1] += result[1];
 				refresh = result[0] != 0u;
 			} else if (mode == MODE_FIRST_ATTEMPT || mode == MODE_NEXT_ATTEMPT) {
@@ -104,7 +108,7 @@ void main() {
 			stats[3] = ee_offsets[params.edge_count];
 			stats[4] |= (status[0] | status[1]) != 0u ? 1u : 0u;
 		}
-		planes_on = mode == MODE_AFTER_PROJECT && result[2] != 0u ? 1u : 0u;
+		planes_on = mode == MODE_AFTER_PROJECT && control[1] == 0u && result[2] != 0u ? 1u : 0u;
 		refresh_on = refresh ? 1u : 0u;
 		project_on = project ? 1u : 0u;
 		project_written = touch_project ? 1u : 0u;

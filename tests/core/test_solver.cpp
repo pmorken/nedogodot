@@ -211,6 +211,63 @@ TEST_CASE("solver without self-collision free-falls under gravity") {
   CHECK(length(solver.positions()[1] - solver.positions()[0]) == doctest::Approx(0.1F).epsilon(0.01));
 }
 
+namespace {
+
+// Every iteration a step ran started above the gate's threshold; a step that stopped early stopped
+// below it.
+void check_gate(const StepStats &stats, float threshold, int iterations) {
+  REQUIRE(stats.update_max.size() == static_cast<size_t>(stats.iterations));
+  for (int k = 0; k < stats.iterations; ++k) {
+    CHECK(stats.residual_max[static_cast<size_t>(k)] >= threshold);
+  }
+  if (stats.iterations < iterations) {
+    REQUIRE(stats.residual_max.size() == static_cast<size_t>(stats.iterations) + 1);
+    CHECK(stats.residual_max.back() < threshold);
+  }
+}
+
+} // namespace
+
+TEST_CASE("the convergence gate ends steps early without holding a body still") {
+  ClothModel model;
+  REQUIRE(make_grid_cloth(11, 0.2F, ClothMaterial{}, model).ok());
+  SolverConfig config;
+  config.iterations = 10;
+  config.self_collision = false;
+  config.convergence_tolerance = 0.5F; // NedoDeformable3D's cap
+  const PhysicsParams physics;
+  const float threshold = convergence_threshold(config, physics);
+  CHECK(threshold == doctest::Approx(0.5F * physics.gravity * physics.dt * physics.dt));
+  ClothSolver solver(model, weights(), physics, config);
+  StepControl control;
+  // At rest in the air the first residual is the whole gravity step: the sheet starts to fall.
+  int skipped = 0;
+  for (int s = 0; s < 30; ++s) {
+    const StepStats stats = solver.step(control);
+    check_gate(stats, threshold, config.iterations);
+    skipped += config.iterations - stats.iterations;
+  }
+  CHECK(skipped > 0); // free fall needs few iterations
+  const float t = 30.0F * physics.dt;
+  for (const Vec3 &p : solver.positions()) {
+    CHECK(p.y == doctest::Approx(-0.5F * physics.gravity * t * t).epsilon(0.1));
+  }
+  // A spring yanking a corner 10 cm: the step needs the network.
+  Attachments springs;
+  springs.add(0, solver.positions()[0] + Vec3{0, 0.1F, 0}, 500.0F);
+  control.attachments = &springs;
+  const StepStats yanked = solver.step(control);
+  CHECK(yanked.iterations > 0);
+  check_gate(yanked, threshold, config.iterations);
+  // Fraction 0: every iteration, as upstream; no gravity: no gate.
+  solver.config().convergence_tolerance = 0.0F;
+  CHECK(solver.step(control).iterations == 10);
+  solver.config().convergence_tolerance = 0.5F;
+  solver.physics().gravity = 0.0F;
+  CHECK(convergence_threshold(solver.config(), solver.physics()) == 0.0F);
+  CHECK(solver.step(control).iterations == 10);
+}
+
 TEST_CASE("a vertex held by an attachment spring follows its moving target") {
   // A 20 cm sheet hangs from two compliant corner springs; a third spring grabs the opposite
   // corner and lifts it 10 cm over 0.5 s.

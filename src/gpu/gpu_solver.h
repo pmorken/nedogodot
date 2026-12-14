@@ -9,6 +9,11 @@
 // start of a step, the further projection attempts). The CPU solver's control flow is reproduced
 // exactly; only float rounding differs.
 //
+// Convergence gate (SolverConfig::convergence_tolerance > 0): after each iteration's gradient a
+// one-workgroup kernel (solver_converge) compares the largest residual with the tolerance and, once
+// below, switches the rest of the step's iterations off through a second gated region ("iterate":
+// network -> proposal -> DAT, and the later iterations' gradients), as ClothSolver ends its loop.
+//
 // Statistics for the last step (detections, truncated vertices, pair totals, overflow) are kept in
 // stats_buffer(): read them with read_stats() (stalls) or an asynchronous readback.
 //
@@ -46,6 +51,7 @@ struct GpuStepStats {
   bool overflow = false;
   uint32_t total_detections = 0; // since the solver was created
   uint32_t held_bodies = 0;      // DAT colliders whose copy ends the step over 1 mm behind the collider
+  uint32_t iterations_run = 0;   // with SolverConfig::convergence_tolerance > 0 (else 0)
 
   // Decodes stats_buffer() contents (at least kStatsWords words).
   static GpuStepStats from_words(const uint32_t *words);
@@ -146,6 +152,12 @@ private:
   bool project_from(Commands &commands, const Buffer &proposed, const Buffer &current, godot::String &error);
   bool build_planes(Commands &commands, const BodyPlaneBuffers &body, godot::String &error);
   bool accept(Commands &commands, const Buffer &projected, bool write_update, godot::String &error);
+  // An iteration's gated parts: the gradient, and network -> proposal -> DAT -> accept.
+  [[nodiscard]] GradientInputs gradient_inputs(const BodyPlaneBuffers &body, bool has_attachments) const;
+  bool record_solve(Commands &commands, bool has_pins, godot::String &error);
+  // Rebuilds the iterate region's grids when this step's parts dispatch differently (a dry run).
+  bool ensure_iterate_gate(const BodyPlaneBuffers &body, bool has_pins, bool has_attachments, godot::String &error);
+  bool converge(Commands &commands, godot::String &error);
   bool record_step(Commands &commands, bool separate_target, const PredictParams &predict_params,
                    const BodyPlaneBuffers &body, bool has_pins, bool has_attachments, godot::String &error);
 
@@ -214,6 +226,12 @@ private:
   uint32_t project_slots_ = 0;
   uint32_t planes_slots_ = 0;
   uint32_t gated_planes_shapes_ = 0; // collider count the planes region's grid was built for
+  // The convergence gate's region: solve_slots_ for network -> accept, then gradient_slots_.
+  Buffer iterate_base_;
+  Buffer iterate_args_;
+  std::vector<uint32_t> iterate_grids_;
+  uint32_t solve_slots_ = 0;
+  uint32_t gradient_slots_ = 0;
 
   // Collider triangles in DAT.
   struct BodySlot {

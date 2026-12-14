@@ -661,6 +661,36 @@ a second way to say the same thing; it can come later if per-scene solver settin
      indirect-dispatch gates (`solver_gate`; switched-off dispatches cost about 0.5 us). Automatic
      and no readback; moving bodies still take every iteration. A setting for the tolerance (0 keeps
      upstream's fixed count).
+     *Done (opt-in, off by default):* `convergence_tolerance` ends a step once the largest residual
+     is below that fraction of the gravity step |gravity + external acceleration| x dt^2 (CPU: the
+     loop breaks; GPU: `solver_converge.glsl` after each gradient switches off an "iterate" region,
+     network -> DAT and the later gradients, whose grids a dry run rebuilds when the step's
+     dispatches change; `solver_gate` ignores DAT's stale result once converged). Stats report
+     `iterations_run`. Findings:
+     - *A fraction, capped at 0.5, not metres:* a body hanging still starts each step with the
+       whole gravity step (109 um at 300 Hz) as its residual (the adaptive guess has no
+       acceleration yet), so a tolerance at or above it froze bodies in the air (the soft ball never
+       fell at 300 um). Zero gravity gives no gate.
+     - *The light sheet's floor:* its residual stays at 5-100 um in free fall however long it
+       iterates (tiny forces over tiny masses); stiff contact reads far higher (metres in the GPU
+       check's sheet hitting the sphere), so the gate stays shut there: it saves nothing, it does no
+       harm.
+     - *GPU savings are small* (gate benchmark, `measure/gate_benchmark.gd`, after 10 s, RTX 5070 Ti):
+
+       | Rig | Iterations run at 0 / 0.25 / 0.5 | GPU ms per tick at 0 / 0.5 |
+       |-----|---------------------------------:|---------------------------:|
+       | soft_jelly (675 vertices) | 15 / 14.3 / 13.5 | 8.5 / 8.1 |
+       | soft_drop (343) | 15 / 5.5 / 5.0 | 7.6 / 7.9 |
+       | cloth_on_softbody (1,710) | 15 / 14.0 / 11.3 | 11.5 / 9.5 |
+       | cloth_drop_sphere (529) | 6 / 2.0 / 2.5 | - / 2.6 |
+       | rotating_sphere_layers (13,005, always moving) | 15 / 15 / 15 | 93 / 90 |
+
+       Small bodies are bound by dispatch and barrier latency, which a switched-off indirect
+       dispatch still pays: the soft ball runs a third of its iterations for the same GPU time. The
+       offline estimate (43-96% skipped at 30 um) came from an ungated run late in settling; live,
+       bodies take far longer to get below the threshold. Kept as an option for large resting
+       bodies; the savings at rest come from sleeping groups. The GPU step checks run two gated
+       variants (warmed up ungated, fractions far above the cap so that steps end early).
    - *Sleeping groups:* a group whose vertices have all stayed below a speed threshold for about
      half a second skips its ticks (no GPU work; it keeps drawing its last state). The check rides
      on the asynchronous step-statistics readback. It wakes when a collider near it moves, a pin

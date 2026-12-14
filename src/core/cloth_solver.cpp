@@ -377,7 +377,7 @@ void ClothSolver::record_update(const std::vector<Vec3> &update) {
   stats_.update_max.push_back(std::sqrt(largest_squared));
 }
 
-void ClothSolver::record_residual(const std::vector<Vec3> &gradient) {
+float ClothSolver::record_residual(const std::vector<Vec3> &gradient) {
   const float dt_squared = physics_.dt * physics_.dt;
   double sum_squares = 0.0;
   float largest = 0.0F;
@@ -393,6 +393,12 @@ void ClothSolver::record_residual(const std::vector<Vec3> &gradient) {
   stats_.residual_rms.push_back(
       free_vertices > 0 ? static_cast<float>(std::sqrt(sum_squares / static_cast<double>(free_vertices))) : 0.0F);
   stats_.residual_max.push_back(largest);
+  return largest;
+}
+
+float convergence_threshold(const SolverConfig &config, const PhysicsParams &physics) {
+  const Vec3 acceleration = Vec3{0.0F, -physics.gravity, 0.0F} + physics.external_acceleration;
+  return config.convergence_tolerance * length(acceleration) * physics.dt * physics.dt;
 }
 
 StepStats ClothSolver::step(const StepControl &control) {
@@ -477,6 +483,7 @@ StepStats ClothSolver::step(const StepControl &control) {
   std::vector<Vec3> proposal(n);
   std::vector<Vec3> projected;
   History next;
+  const float threshold = convergence_threshold(config_, physics_);
   for (int it = 0; it < config_.iterations; ++it) {
     cloth_gradient(model_, physics_, candidate, inertial, positions_, body, gradient, pairs, control.attachments);
     if (!bodies_.empty() && !cross_pairs_.empty()) {
@@ -493,7 +500,10 @@ StepStats ClothSolver::step(const StepControl &control) {
       cross_contact_gradient(cross_pairs_, contact_mesh_.faces, contact_mesh_.edges, ext_x_, ext_previous_, cross,
                              gradient);
     }
-    record_residual(gradient);
+    if (record_residual(gradient) < threshold) {
+      break; // converged: the remaining iterations would barely move it
+    }
+    ++stats_.iterations;
     optimizer_.forward(gradient, history_, model_.pinned, graph_, update, next, parallel_);
     for (size_t i = 0; i < n; ++i) {
       proposal[i] = candidate[i] + update[i];
@@ -530,7 +540,6 @@ StepStats ClothSolver::step(const StepControl &control) {
   if (!config_.reuse_contacts) {
     has_snapshot_ = false;
   }
-  stats_.iterations = config_.iterations;
   for (const DatBodyState &b : bodies_) {
     float behind = 0.0F;
     for (size_t v = b.first_vertex; v < b.first_vertex + b.mesh->vertices.size(); ++v) {

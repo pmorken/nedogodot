@@ -151,6 +151,22 @@ boundaries keep the contact planes only (they are round or unbounded, and cannot
 - When the set of colliders in DAT changes (one comes within 0.5 m, or leaves), the GPU solver
   rebuilds its contact buffers and reads the colliders' state back: a short stall.
 
+## Fewer iterations at rest: convergence_tolerance
+
+`convergence_tolerance` (Solver group, 0 by default) ends a step before its last iteration once
+every free vertex is close to balance: its residual (force x dt^2 / mass, how far a vertex is still
+off) is below this fraction of how far gravity moves a body in one step (|g| x dt^2, 0.1 mm at
+300 Hz). `get_last_step_stats()["iterations_run"]` shows how many ran (on the GPU, of a step a frame
+or two ago).
+
+- It saves most on large bodies at rest (a 1,700-vertex cloth-on-ball pile: 17% less GPU time at
+  0.5). Small bodies gain little GPU time: their cost is launching the work, not doing it.
+- Stiff contact (layers pressed together, a pile under load) keeps the residual high, so those steps
+  run every iteration as before.
+- It is capped at 0.5: at 1 or more a body hanging still would never start to fall. With zero
+  gravity there is no gate.
+- Bodies sharing a solver need the same value.
+
 ## Contact signals
 
 A body reports the colliders it touches: `collider_entered(node)` and `collider_exited(node)` when

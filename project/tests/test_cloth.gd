@@ -106,6 +106,53 @@ func test_collision_mask_excludes_other_layers() -> void:
 	check_eq(cloth.get_last_step_stats().get("colliders", -1), 0, "colliders on an unmasked layer")
 
 
+## Steps one tick at a time (on the GPU the step statistics are read back asynchronously).
+func _run_ticks(cloth: NedoCloth3D, ticks: int) -> void:
+	for i in ticks:
+		check(cloth.simulate_steps(1), cloth.get_last_error())
+		RenderingServer.force_draw(false)
+
+
+func test_convergence_tolerance_ends_resting_steps_early() -> void:
+	# A sheet laid on a box settles; once it rests, its steps end before the last iteration. With
+	# tolerance 0 every step runs them all.
+	var box := BoxShape3D.new()
+	box.size = Vector3(1.0, 0.1, 1.0)
+	_add_static_shape(box, Vector3.ZERO)
+	var cloth := _make_sheet(0.4, 8)
+	cloth.position = Vector3(0, 0.056, 0)
+	cloth.convergence_tolerance = 0.5
+	add_to_tree(cloth)
+	_run_ticks(cloth, 90)
+	var run: int = cloth.get_last_step_stats().get("iterations_run", -1)
+	check(
+		run >= 0 and run < cloth.iterations,
+		"resting: %d of %d iterations" % [run, cloth.iterations]
+	)
+	cloth.convergence_tolerance = 0.0
+	_run_ticks(cloth, 3)
+	check_eq(cloth.get_last_step_stats().get("iterations_run", -1), cloth.iterations, "tolerance 0")
+	check_eq(cloth.count_self_intersections(), 0, "self-intersections")
+
+
+func test_bodies_with_different_tolerances_do_not_share_a_solver() -> void:
+	var capped := NedoCloth3D.new()
+	capped.convergence_tolerance = 2.0
+	check_eq(capped.convergence_tolerance, 0.5, "capped below the gravity step")
+	capped.free()
+	var a := _make_sheet(0.2, 4)
+	var b := _make_sheet(0.2, 4)
+	b.position.x = 0.5
+	b.convergence_tolerance = 0.25
+	add_to_tree(a)
+	add_to_tree(b)
+	check(a.simulate_steps(1) and b.simulate_steps(1), a.get_last_error())
+	check_eq(a.get_last_step_stats().get("group_bodies", 0), 1, "a alone")
+	a.convergence_tolerance = 0.25
+	check(a.simulate_steps(1), a.get_last_error())
+	check_eq(a.get_last_step_stats().get("group_bodies", 0), 2, "shared once equal")
+
+
 func test_missing_mesh_reports_error() -> void:
 	var cloth := NedoCloth3D.new()
 	add_to_tree(cloth)

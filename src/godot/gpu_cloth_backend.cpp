@@ -243,6 +243,10 @@ bool GpuSimulation::poll(Dictionary &stats, String &warning) {
     stats["detections"] = static_cast<int64_t>(s.detections);
     stats["truncated_vertices"] = static_cast<int64_t>(s.truncated_vertices);
     stats["held_colliders"] = static_cast<int64_t>(s.held_bodies);
+    // Of the last substep read back (counted on the GPU only with the convergence gate).
+    stats["iterations_run"] = nedo::convergence_threshold(solver_->config(), solver_->physics()) > 0.0F
+                                  ? static_cast<int64_t>(s.iterations_run)
+                                  : static_cast<int64_t>(solver_->config().iterations);
     stats["contact_overflow"] = s.overflow;
     if (s.overflow) {
       ok = solver_->grow_contacts(s);

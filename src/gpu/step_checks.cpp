@@ -199,8 +199,9 @@ struct Variant {
   Initialization initialization;
   bool self_collision;
   bool pins;
-  bool soft = false;      // a soft ball on the floor instead of the falling sheet
-  bool dat_plate = false; // a rising plate in DAT instead of the sphere
+  bool soft = false;        // a soft ball on the floor instead of the falling sheet
+  bool dat_plate = false;   // a rising plate in DAT instead of the sphere
+  float convergence = 0.0F; // SolverConfig::convergence_tolerance
 };
 
 SolverConfig config_for(const Variant &variant) {
@@ -209,6 +210,7 @@ SolverConfig config_for(const Variant &variant) {
   config.filter_rings = 1; // as NedoCloth3D and NedoSoftBody3D
   config.initialization = variant.initialization;
   config.self_collision = variant.self_collision;
+  config.convergence_tolerance = variant.convergence;
   if (variant.soft) { // as NedoSoftBody3D (upstream's squishy ball)
     config.iterations = 15;
     config.dat.query_radius = 0.005F;
@@ -250,7 +252,11 @@ CheckResult compare_steps(const std::shared_ptr<Device> &device, const Variant &
   }
   const PhysicsParams physics = scene.physics;
   const SolverConfig config = config_for(variant);
-  ClothSolver cpu(scene.model, weights, physics, config);
+  // The convergence gate only in the compared steps: warmed up with it, the scene could stay in
+  // free fall (the initial guess solves it) and never reach contact.
+  SolverConfig warmup = config;
+  warmup.convergence_tolerance = 0.0F;
+  ClothSolver cpu(scene.model, weights, physics, warmup);
   ClothSolver cpu_perturbed(scene.model, weights, physics, config);
   std::mt19937 rng(seed);
   double cpu_error = 0.0;
@@ -268,12 +274,15 @@ CheckResult compare_steps(const std::shared_ptr<Device> &device, const Variant &
     advance_bodies(scene, s);
     cpu.step(control);
   }
+  cpu.config().convergence_tolerance = config.convergence_tolerance;
   int cpu_detections = 0;
   int gpu_detections = 0;
   size_t cpu_truncated = 0;
   size_t gpu_truncated = 0;
   size_t cpu_held = 0;
   size_t gpu_held = 0;
+  int cpu_iterations = 0;
+  int gpu_iterations = 0;
   double gpu_seconds = 0.0;
   for (int s = 0; s < kComparedSteps; ++s) {
     advance_bodies(scene, kWarmupSteps + s);
@@ -311,6 +320,8 @@ CheckResult compare_steps(const std::shared_ptr<Device> &device, const Variant &
     gpu_truncated += gpu_stats.truncated_vertices;
     cpu_held += cpu_stats.held_bodies;
     gpu_held += gpu_stats.held_bodies;
+    cpu_iterations += cpu_stats.iterations;
+    gpu_iterations += static_cast<int>(gpu_stats.iterations_run);
   }
   double scale = 0.0;
   for (const Vec3 &p : cpu.positions()) {
@@ -322,6 +333,11 @@ CheckResult compare_steps(const std::shared_ptr<Device> &device, const Variant &
                    " / gpu " + std::to_string(gpu_detections) + ", truncated cpu " + std::to_string(cpu_truncated) +
                    " / gpu " + std::to_string(gpu_truncated) + "; cpu rounding sensitivity " +
                    std::to_string(cpu_error);
+  if (config.convergence_tolerance > 0.0F) {
+    // May differ by one where a residual sits at the tolerance (rounding); positions still compare.
+    result.variant += "; iterations cpu " + std::to_string(cpu_iterations) + " / gpu " +
+                      std::to_string(gpu_iterations) + " of " + std::to_string(config.iterations * kComparedSteps);
+  }
   if (!scene.bodies.empty()) {
     result.variant +=
         "; DAT copy held back cpu " + std::to_string(cpu_held) + " / gpu " + std::to_string(gpu_held) + " steps";
@@ -458,6 +474,10 @@ CheckResult run_step_check(const std::shared_ptr<Device> &device, uint32_t index
       {"soft balls, adaptive, self-contact", Initialization::Adaptive, true, false, true},
       {"soft balls, inertial, self-contact, pins", Initialization::Inertial, true, true, true},
       {"plate in DAT, adaptive, self-contact", Initialization::Adaptive, true, false, false, true},
+      // Far above NedoDeformable3D's cap, so that the gate ends steps of these moving scenes early.
+      {"converge 180 gravity steps, adaptive, self-contact", Initialization::Adaptive, true, false, false, false,
+       180.0F},
+      {"soft balls, converge 27 gravity steps", Initialization::Adaptive, true, false, true, false, 27.0F},
   };
   switch (index) {
   case 0:
@@ -475,6 +495,9 @@ CheckResult run_step_check(const std::shared_ptr<Device> &device, uint32_t index
     return free_run(device, vertex_count, seed, weights, true);
   case 8:
     return compare_steps(device, variants[5], vertex_count, seed, weights);
+  case 9:
+  case 10:
+    return compare_steps(device, variants[index - 3], vertex_count, seed, weights);
   default: {
     CheckResult result;
     result.kernel = "solver step";

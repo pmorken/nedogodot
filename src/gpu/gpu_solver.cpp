@@ -105,6 +105,7 @@ GpuStepStats GpuStepStats::from_words(const uint32_t *words) {
   s.overflow = words[4] != 0;
   s.total_detections = words[5];
   s.held_bodies = words[6];
+  s.iterations_run = words[7];
   return s;
 }
 
@@ -741,6 +742,9 @@ bool GpuClothSolver::step(const StepControl &control, godot::String &error) {
     body.displacement = &body_displacement_;
     body.normals = &body_normals_;
   }
+  if (convergence_threshold(config_, physics_) > 0.0F && !ensure_iterate_gate(body, has_pins, has_attachments, error)) {
+    return false;
+  }
   bool ok = false;
   {
     Commands commands(*device_);
@@ -749,13 +753,93 @@ bool GpuClothSolver::step(const StepControl &control, godot::String &error) {
   return ok;
 }
 
+GradientInputs GpuClothSolver::gradient_inputs(const BodyPlaneBuffers &body, bool has_attachments) const {
+  GradientInputs inputs;
+  inputs.x = &candidate_;
+  inputs.inertial = &inertial_;
+  inputs.current = &positions_;
+  inputs.body = body;
+  inputs.contacts = config_.self_collision ? contacts_.get() : nullptr;
+  inputs.contact_mesh = contact_cloth_.get();
+  if (has_attachments) {
+    inputs.attach_slot = &attach_slot_;
+    inputs.attach_data = &attach_data_;
+  }
+  return inputs;
+}
+
+bool GpuClothSolver::record_solve(Commands &commands, bool has_pins, godot::String &error) {
+  Device &d = *device_;
+  const Kernel *propose = d.kernel("solver_propose", error);
+  if (propose == nullptr || !network_forward(d, commands, network_, *network_state_, gradient_, pinned_, row_ptr_,
+                                             neighbors_, update_, error)) {
+    return false;
+  }
+  commands.barrier();
+  mark(commands, "network");
+  const CountPush propose_push{n_, 0, {0, 0}};
+  commands.dispatch(*propose,
+                    {&candidate_, &update_, has_pins ? &pin_slot_ : &no_pin_slot_,
+                     has_pins ? &pin_targets_ : &d.placeholder(), &proposal_},
+                    &propose_push, sizeof(propose_push), n_);
+  commands.barrier();
+  mark(commands, "propose");
+  if (config_.self_collision) {
+    return project(commands, proposal_, error) && accept(commands, projected_, true, error);
+  }
+  return accept(commands, proposal_, true, error);
+}
+
+bool GpuClothSolver::ensure_iterate_gate(const BodyPlaneBuffers &body, bool has_pins, bool has_attachments,
+                                         godot::String &error) {
+  std::vector<uint32_t> grids;
+  {
+    Commands dry(*device_, &grids);
+    dry.begin_gate(device_->placeholder(), 0);
+    if (!record_solve(dry, has_pins, error)) {
+      return false;
+    }
+    solve_slots_ = dry.end_gate();
+    dry.begin_gate(device_->placeholder(), solve_slots_);
+    if (!cloth_gradient(*device_, dry, *cloth_, physics_, gradient_inputs(body, has_attachments), gradient_, error)) {
+      return false;
+    }
+    gradient_slots_ = dry.end_gate();
+  }
+  if (grids != iterate_grids_ || iterate_grids_.empty()) {
+    replace(iterate_base_, Buffer(*device_, static_cast<uint32_t>(grids.size() * sizeof(uint32_t)), grids.data()));
+    replace(iterate_args_, Buffer(*device_, static_cast<uint32_t>(grids.size() * sizeof(uint32_t)), nullptr, true));
+    iterate_grids_ = std::move(grids);
+  }
+  return true;
+}
+
+bool GpuClothSolver::converge(Commands &commands, godot::String &error) {
+  const Kernel *kernel = device_->kernel("solver_converge", error);
+  if (kernel == nullptr) {
+    return false;
+  }
+  struct ConvergePush {
+    uint32_t vertex_count;
+    uint32_t slot_count;
+    float tolerance;
+    float dt_squared;
+  };
+  static_assert(sizeof(ConvergePush) == 16, "must match solver_converge.glsl");
+  const ConvergePush push{n_, solve_slots_ + gradient_slots_, convergence_threshold(config_, physics_),
+                          physics_.dt * physics_.dt};
+  commands.dispatch_groups(
+      *kernel, {&gradient_, &cloth_->vertex_mass, &pinned_, &control_, &stats_, &iterate_base_, &iterate_args_}, &push,
+      sizeof(push), 1);
+  return true;
+}
+
 bool GpuClothSolver::record_step(Commands &commands, bool separate_target, const PredictParams &predict_params,
                                  const BodyPlaneBuffers &body, bool has_pins, bool has_attachments,
                                  godot::String &error) {
   Device &d = *device_;
   const Kernel *copy = d.kernel("copy_uint", error);
-  const Kernel *propose = copy != nullptr ? d.kernel("solver_propose", error) : nullptr;
-  const Kernel *finish = propose != nullptr ? d.kernel("solver_finish", error) : nullptr;
+  const Kernel *finish = copy != nullptr ? d.kernel("solver_finish", error) : nullptr;
   if (finish == nullptr || !gate(commands, kClear, error)) {
     return false;
   }
@@ -857,39 +941,38 @@ bool GpuClothSolver::record_step(Commands &commands, bool separate_target, const
   mark(commands, "start_projection");
 
   // --- iterate -----------------------------------------------------------------------------------
-  GradientInputs inputs;
-  inputs.x = &candidate_;
-  inputs.inertial = &inertial_;
-  inputs.current = &positions_;
-  inputs.body = body;
-  inputs.contacts = self_collision ? contacts_.get() : nullptr;
-  inputs.contact_mesh = contact_cloth_.get();
-  if (has_attachments) {
-    inputs.attach_slot = &attach_slot_;
-    inputs.attach_data = &attach_data_;
-  }
-  const CountPush propose_push{n_, 0, {0, 0}};
+  const GradientInputs inputs = gradient_inputs(body, has_attachments);
   network_state_->max_log_scale = max_log_scale(config_);
+  const bool gated = convergence_threshold(config_, physics_) > 0.0F;
   for (int it = 0; it < config_.iterations; ++it) {
-    if (!cloth_gradient(d, commands, *cloth_, physics_, inputs, gradient_, error)) {
+    if (gated && it > 0) {
+      commands.begin_gate(iterate_args_, solve_slots_);
+    }
+    const bool computed = cloth_gradient(d, commands, *cloth_, physics_, inputs, gradient_, error);
+    if (gated && it > 0) {
+      commands.end_gate();
+    }
+    if (!computed) {
       return false;
     }
     commands.barrier();
     mark(commands, "gradient");
-    if (!network_forward(d, commands, network_, *network_state_, gradient_, pinned_, row_ptr_, neighbors_, update_,
-                         error)) {
+    if (gated) {
+      if (!converge(commands, error)) {
+        return false;
+      }
+      commands.barrier(); // the region's arguments
+      commands.begin_gate(iterate_args_, 0);
+    }
+    const bool solved = record_solve(commands, has_pins, error);
+    if (gated) {
+      commands.end_gate();
+    }
+    if (!solved) {
       return false;
     }
-    commands.barrier();
-    mark(commands, "network");
-    commands.dispatch(*propose,
-                      {&candidate_, &update_, &pin_slot, has_pins ? &pin_targets_ : &d.placeholder(), &proposal_},
-                      &propose_push, sizeof(propose_push), n_);
-    commands.barrier();
-    mark(commands, "propose");
     if (self_collision) {
-      if (!project(commands, proposal_, error) || !accept(commands, projected_, true, error) ||
-          !gate(commands, kAfterProject, error)) {
+      if (!gate(commands, kAfterProject, error)) {
         return false;
       }
       commands.barrier();
@@ -913,8 +996,6 @@ bool GpuClothSolver::record_step(Commands &commands, bool separate_target, const
           return false;
         }
       }
-    } else if (!accept(commands, proposal_, true, error)) {
-      return false;
     }
     commands.barrier();
     mark(commands, "refresh");

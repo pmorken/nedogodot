@@ -677,6 +677,11 @@ void NedoDeformable3D::set_iterations(int v) {
   settings_changed();
 }
 
+void NedoDeformable3D::set_convergence_tolerance(float v) {
+  config_.convergence_tolerance = std::clamp(v, 0.0F, 0.5F); // >= 1 could hold a body still in the air
+  settings_changed();
+}
+
 void NedoDeformable3D::set_time_step(float v) {
   physics_.dt = std::clamp(v, 1.0F / 2000.0F, 1.0F / 30.0F);
   settings_changed();
@@ -849,6 +854,8 @@ void NedoDeformable3D::_bind_methods() {
 
   ClassDB::bind_method(D_METHOD("set_iterations", "value"), &NedoDeformable3D::set_iterations);
   ClassDB::bind_method(D_METHOD("get_iterations"), &NedoDeformable3D::get_iterations);
+  ClassDB::bind_method(D_METHOD("set_convergence_tolerance", "fraction"), &NedoDeformable3D::set_convergence_tolerance);
+  ClassDB::bind_method(D_METHOD("get_convergence_tolerance"), &NedoDeformable3D::get_convergence_tolerance);
   ClassDB::bind_method(D_METHOD("set_time_step", "seconds"), &NedoDeformable3D::set_time_step);
   ClassDB::bind_method(D_METHOD("get_time_step"), &NedoDeformable3D::get_time_step);
   ClassDB::bind_method(D_METHOD("set_substeps", "value"), &NedoDeformable3D::set_substeps);
@@ -923,6 +930,8 @@ void NedoDeformable3D::_bind_methods() {
   ADD_GROUP("Solver", "");
   ADD_PROPERTY(PropertyInfo(Variant::INT, "iterations", PROPERTY_HINT_RANGE, "1,100,1"), "set_iterations",
                "get_iterations");
+  ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "convergence_tolerance", PROPERTY_HINT_RANGE, "0,0.5,0.01"),
+               "set_convergence_tolerance", "get_convergence_tolerance");
   ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "time_step", PROPERTY_HINT_RANGE, "0.0005,0.0333,0.0001,suffix:s"),
                "set_time_step", "get_time_step");
   ADD_PROPERTY(PropertyInfo(Variant::INT, "substeps", PROPERTY_HINT_RANGE, "0,20,1"), "set_substeps", "get_substeps");

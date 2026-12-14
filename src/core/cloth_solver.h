@@ -37,6 +37,14 @@ struct SolverConfig {
   // Volumetric models: surface pairs closer than this at rest never become contacts (concave
   // regions that touch at rest). 0 disables (upstream SolverConfig.rest_exclusion_radius).
   float rest_exclusion_radius = 0.0F;
+  // Convergence gate (Phase 4 chunk 7): before each iteration, when the largest residual of the free
+  // vertices (StepStats::residual_max: |gradient| * dt^2 / mass, metres) is below this fraction of
+  // the gravity step |gravity + external acceleration| * dt^2 (convergence_threshold), the step
+  // ends without the remaining iterations. 0 always runs `iterations` (upstream's fixed count), as
+  // does zero gravity. Keep it below 1: an unsupported body at rest starts each step with exactly the
+  // gravity step as its residual, so at 1 or more it would never start to fall (NedoDeformable3D
+  // caps it at 0.5).
+  float convergence_tolerance = 0.0F;
 };
 
 // Upper bound on the log step size the optimizer history carries to the next iteration: with DAT,
@@ -44,6 +52,10 @@ struct SolverConfig {
 // (upstream Solver.max_log_scale); unbounded (+inf) without DAT. The iteration that produced a
 // larger scale still applies it; only the stored history is capped.
 [[nodiscard]] float max_log_scale(const SolverConfig &config);
+
+// The convergence gate's residual threshold in metres: config.convergence_tolerance times the gravity
+// step |gravity + external acceleration| * dt^2 (0: no gate).
+[[nodiscard]] float convergence_threshold(const SolverConfig &config, const PhysicsParams &physics);
 
 // Vertices that take part in self-contact as VT queries: empty for cloth (every vertex), the sorted
 // vertices of the boundary faces for volumetric models (upstream SurfaceDetector).
@@ -87,7 +99,7 @@ struct SolverState {
 };
 
 struct StepStats {
-  int iterations = 0;
+  int iterations = 0; // iterations run (fewer than SolverConfig::iterations when the gate ended the step)
   int detections = 0; // snapshots taken during the step
   size_t vt_pairs = 0;
   size_t ee_pairs = 0;
@@ -169,8 +181,9 @@ private:
   void apply_pins(std::vector<Vec3> &x, const StepControl &control) const;
   // Appends the RMS and largest length of an iteration's applied update (unpinned vertices) to stats_.
   void record_update(const std::vector<Vec3> &update);
-  // Appends the RMS and largest residual (StepStats::residual_rms) of an iteration's gradient.
-  void record_residual(const std::vector<Vec3> &gradient);
+  // Appends the RMS and largest residual (StepStats::residual_rms) of an iteration's gradient;
+  // returns the largest.
+  float record_residual(const std::vector<Vec3> &gradient);
   // Matches the DAT copies to this step's bodies (carrying copies over by key); a changed set
   // rebuilds the contact mesh and drops the snapshot.
   void sync_bodies(const std::vector<DatBody> *bodies);
