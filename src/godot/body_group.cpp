@@ -293,6 +293,8 @@ PackedStringArray BodyGroup::settings_mismatch(const NedoDeformable3D *a, const 
   differ("convergence_tolerance", a->config_.convergence_tolerance, b->config_.convergence_tolerance);
   differ("can_sleep", a->can_sleep_, b->can_sleep_);
   differ("sleep_speed", a->sleep_speed_, b->sleep_speed_);
+  differ("when_off_screen", static_cast<int>(a->when_off_screen_), static_cast<int>(b->when_off_screen_));
+  differ("off_screen_iterations", a->off_screen_iterations_, b->off_screen_iterations_);
   differ("time_step", a->physics_.dt, b->physics_.dt);
   differ("substeps", a->substeps_, b->substeps_);
   differ("damping", a->config_.damping_rate, b->config_.damping_rate);
@@ -703,6 +705,16 @@ void BodyGroup::advance(int substeps) {
     return;
   }
   begin_tick();
+  on_screen_ = any_member_on_screen();
+  // A sleeping group costs nothing already: it stays asleep (and wakes when disturbed) rather than
+  // freezing, which would wake it each time it is seen again.
+  if (!on_screen_ && !sleeping_ && members_[0]->when_off_screen_ == NedoDeformable3D::OFF_SCREEN_FREEZE) {
+    freeze();
+    return;
+  }
+  if (frozen_) {
+    thaw();
+  }
   if (sleeping_) {
     if (!disturbed() && !woken_) {
       return; // asleep: no solver work; the bodies keep drawing their last state
@@ -711,6 +723,48 @@ void BodyGroup::advance(int substeps) {
   }
   run(substeps);
   update_sleep(substeps);
+}
+
+bool BodyGroup::any_member_on_screen() const {
+  return std::any_of(members_.begin(), members_.end(),
+                     [](const NedoDeformable3D *member) { return member->is_on_screen(); });
+}
+
+void BodyGroup::freeze() {
+  if (frozen_) {
+    return;
+  }
+  frozen_ = true;
+  // The bodies stand where the last run left them: at the start of this tick (node_previous_).
+  frozen_from_.clear();
+  for (const NedoDeformable3D *member : members_) {
+    frozen_from_.emplace_back(member, member->node_previous_);
+  }
+  stats_["frozen"] = true;
+  for (NedoDeformable3D *member : members_) {
+    member->last_stats_["frozen"] = true;
+  }
+}
+
+void BodyGroup::thaw() {
+  frozen_ = false;
+  for (const auto &[member, from] : frozen_from_) {
+    const Transform3D motion = member->node_previous_ * from.affine_inverse();
+    if (placed(member) == nullptr || motion.is_equal_approx(Transform3D())) {
+      continue;
+    }
+    std::vector<nedo::Vec3> moved = positions(member);
+    for (nedo::Vec3 &p : moved) {
+      p = to_nedo(motion.xform(to_godot(p)));
+    }
+    set_positions(member, moved);
+  }
+  frozen_from_.clear();
+  stats_["frozen"] = false;
+  for (NedoDeformable3D *member : members_) {
+    member->last_stats_["frozen"] = false;
+  }
+  wake();
 }
 
 void BodyGroup::update_sleep(int substeps) {
@@ -736,7 +790,12 @@ void BodyGroup::run(int substeps) {
 
   const auto start = Clock::now();
   const NedoDeformable3D *lead = members_[0];
-  const int iterations = lead->config_.iterations;
+  int iterations = lead->config_.iterations;
+  if (!on_screen_ && lead->when_off_screen_ == NedoDeformable3D::OFF_SCREEN_REDUCE) {
+    iterations = std::min(iterations, lead->off_screen_iterations_);
+  }
+  nedo::SolverConfig &config = gpu_ ? gpu_->solver().config() : cpu_->config();
+  config.iterations = iterations;
   nedo::StepStats cpu_stats;
   for (int s = 0; s < substeps; ++s) {
     gather_colliders(static_cast<double>(s) / substeps, static_cast<double>(s + 1) / substeps);
@@ -816,9 +875,12 @@ void BodyGroup::run(int substeps) {
   stats_["group_vertices"] =
       static_cast<int64_t>(gpu_ ? gpu_->solver().model().vertex_count() : cpu_->model().vertex_count());
   stats_["sleeping"] = false;
+  stats_["frozen"] = false;
+  stats_["on_screen"] = on_screen_;
   for (NedoDeformable3D *member : members_) {
     member->last_stats_ = stats_.duplicate();
     member->update_render_mesh();
+    member->update_screen_box();
   }
   update_contacts();
   warn_about_separate_groups();

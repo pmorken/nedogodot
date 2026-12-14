@@ -675,22 +675,30 @@ a second way to say the same thing; it can come later if per-scene solver settin
        iterates (tiny forces over tiny masses); stiff contact reads far higher (metres in the GPU
        check's sheet hitting the sphere), so the gate stays shut there: it saves nothing, it does no
        harm.
-     - *GPU savings are small* (gate benchmark, `measure/gate_benchmark.gd`, after 10 s, RTX 5070 Ti):
+     - *GPU savings: about half at 0.5 on bodies that settle* (gate benchmark,
+       `measure/gate_benchmark.gd`, after 10 s, RTX 5070 Ti; iterations of the last substep of a
+       sampled tick, so noisy):
 
-       | Rig | Iterations run at 0 / 0.25 / 0.5 | GPU ms per tick at 0 / 0.5 |
-       |-----|---------------------------------:|---------------------------:|
-       | soft_jelly (675 vertices) | 15 / 14.3 / 13.5 | 8.5 / 8.1 |
-       | soft_drop (343) | 15 / 5.5 / 5.0 | 7.6 / 7.9 |
-       | cloth_on_softbody (1,710) | 15 / 14.0 / 11.3 | 11.5 / 9.5 |
-       | cloth_drop_sphere (529) | 6 / 2.0 / 2.5 | - / 2.6 |
-       | rotating_sphere_layers (13,005, always moving) | 15 / 15 / 15 | 93 / 90 |
+       | Rig | Iterations run at 0 / 0.25 / 0.5 | GPU ms per tick at 0 / 0.25 / 0.5 |
+       |-----|---------------------------------:|----------------------------------:|
+       | soft_jelly (675 vertices) | 15 / 6 / 4 | 8.2 / 4.6 / 4.0 |
+       | soft_drop (343, still bouncing) | 15 / 5 / 5 | 7.7 / 3.2 / 4.3 |
+       | cloth_on_softbody (1,710) | 15 / 15 / 2 | 11.1 / 11.6 / 5.3 |
+       | cloth_drop_sphere (529) | 6 / 2 / 3 | 3.5 / 2.3 / 2.5 |
+       | cloth_hanging (441, swinging) | 6 / 3.6 / 3.1 | 3.6 / 3.1 / 2.8 |
+       | rotating_sphere_layers (13,005, always moving) | 15 / 15 / 15 | 94 / 90 / 91 |
 
-       Small bodies are bound by dispatch and barrier latency, which a switched-off indirect
-       dispatch still pays: the soft ball runs a third of its iterations for the same GPU time. The
-       offline estimate (43-96% skipped at 30 um) came from an ungated run late in settling; live,
-       bodies take far longer to get below the threshold. Kept as an option for large resting
-       bodies; the savings at rest come from sleeping groups. The GPU step checks run two gated
-       variants (warmed up ungated, fractions far above the cap so that steps end early).
+       The pile under load needs 0.5 to open the gate (stiff contact keeps the residual high).
+       *Correction:* the first run of this benchmark found almost no savings ("small bodies are
+       bound by dispatch latency"); that was a measurement error. `gpu_ms` came from the
+       timestamps of the frame the RenderingDevice had just finished, read only when the group
+       stepped; when frames outnumber physics ticks (a gated, cheaper body draws faster) that frame
+       usually holds no tick, so `gpu_ms` kept the value of an earlier, slower tick (and cloth-only
+       groups, which run fast, never got one). The timestamps are now read after every drawn frame
+       (`RenderingServer.frame_post_draw`). The gate stays opt-in for now: it changes the
+       trajectory (the bouncing ball's centroid ends 4-14 cm from the ungated run's; others under
+       2 cm), which is for the user to judge per body. The GPU step checks run two gated variants
+       (warmed up ungated, fractions far above the cap so that steps end early).
    - *Sleeping groups:* a group whose vertices have all stayed below a speed threshold for about
      half a second skips its ticks (no GPU work; it keeps drawing its last state). The check rides
      on the asynchronous step-statistics readback. It wakes when a collider near it moves, a pin
@@ -712,16 +720,47 @@ a second way to say the same thing; it can come later if per-scene solver settin
        20 s (the jelly at 0.3 mm/s after 4 s, 20-30 mm/s later), so the threshold is the largest
        vertex speed at 2 cm/s rather than a near-zero one; once asleep the flicker stops too.
      - *Sleep benchmark* (`measure/sleep_benchmark.gd`, GPU, after 10 s): soft_jelly asleep at
-       1.2 s, cloth_layers 4.0 s, cloth_on_softbody 4.3 s, cloth_self_fold 4.9 s, cloth_drop_sphere
-       9.2 s, each then at 0 GPU ms per tick (from 8.4, 11.4 and 4.5 ms where measured); soft_drop
+       1.2 s, cloth_layers 4.0 s, cloth_on_softbody 4.2 s, cloth_self_fold 4.9 s, cloth_drop_sphere
+       9.2 s, each then at 0 GPU ms per tick (from 8.0, 4.6, 11.3, 4.4 and 3.5 ms awake); soft_drop
        (still bouncing, 20-60 mm/s) and the undamped cloth_hanging stay awake. No intersections.
-     - *Open:* groups of cloth only report no `gpu_ms` in these benchmarks (soft and mixed groups
-       do); unrelated to sleeping, to look into.
+       (Cloth-only groups first reported no `gpu_ms`: see the correction under the gate.)
    - *Off-screen policy* (opt-in per body): `when_off_screen = Keep | Reduce | Freeze` through
      `VisibleOnScreenNotifier3D` on the body's bounds (a shared group is visible if any member is).
      Reduce lowers the iteration count while off screen (and can take a distance-based level of
      detail later); Freeze sleeps the group until it is visible again. Check whether the notifier
      also reflects occlusion culling, or only the view frustum.
+     *Done:* `when_off_screen` (Keep by default) and `off_screen_iterations` (3), `is_on_screen()`,
+     `on_screen` / `frozen` in the stats and the rig HUD. A body with Reduce or Freeze owns an
+     internal `VisibleOnScreenNotifier3D` whose box follows its simulated bounds after each run.
+     `BodyGroup::advance` checks the members after `begin_tick` (so colliders and node transforms
+     stay current): Freeze returns there, Reduce sets the solver's iteration count for the run.
+     Findings and choices:
+     - *Occlusion counts:* the notifier is culled like geometry, by the view frustum and, when the
+       viewport has occlusion culling on, by occluders (a notifier behind a `BoxOccluder3D` went
+       off screen within 30 frames, and stayed on without occlusion culling). Shadows and
+       reflections do not count.
+     - *Headless nothing is drawn* and every notifier stays off screen, so headless bodies count as
+       on screen (a dedicated server keeps simulating).
+     - *Freeze keeps the pose relative to the node:* the notifier's box is in the body's local space
+       and is not updated while frozen, so it travels with the node; on resuming, each member whose
+       node moved is carried rigidly by that motion (`set_positions`, a readback on the GPU, once),
+       and the group wakes (what changed meanwhile went unseen). A cape left hanging where its
+       character walked off screen would otherwise stay off screen for good. A group already asleep
+       is not frozen: it costs nothing and would otherwise wake every time it is seen again.
+     - *Savings* (`measure/off_screen_benchmark.gd`, GPU, camera turned away, can_sleep off):
+
+       | Rig | GPU ms per tick: Keep / Reduce 3 / Freeze |
+       |-----|------------------------------------------:|
+       | soft_jelly (15 iterations) | 8.1 / 2.2 / 0 |
+       | soft_drop (15) | 7.8 / 2.1 / 0 |
+       | cloth_on_softbody (15) | 11.2 / 3.3 / 0 |
+       | cloth_layers (8) | 4.5 / 2.1 / 0 |
+
+       One iteration costs more than three (cloth_on_softbody 16 ms, the jelly 5.7 ms): the solve
+       converges so little that contact work grows, hence the default of 3.
+     - *The test runner awaits tests* (`await instance.call(...)`): notifiers report through
+       deferred calls, so the windowed tests (`tests/gpu/test_off_screen_gpu.gd`) wait for frames
+       while a camera turns away and back.
    - *Per-body sleep inside a shared group:* a sleeping body leaves the solver and becomes a static
      mesh collider (chunk 2; its triangles in DAT, chunk 5) for the bodies still awake, and wakes on
      contact (chunk 6). Needs chunks 2, 5 and 6.

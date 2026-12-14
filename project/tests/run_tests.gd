@@ -39,7 +39,7 @@ func _run_all() -> void:
 				continue
 			var instance: NedoTestCase = script.new()
 			instance.tree = self
-			instance.call(method_name)
+			await instance.call(method_name)  # tests may await frames
 			instance.cleanup()
 			if instance.failures.is_empty():
 				passed += 1

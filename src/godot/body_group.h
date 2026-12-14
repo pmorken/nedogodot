@@ -71,6 +71,11 @@ public:
   [[nodiscard]] bool is_sleeping() const { return sleeping_; }
   void wake();
 
+  // Off screen (NedoDeformable3D::when_off_screen, the lead's): Freeze stops the group while no
+  // member is on screen (it still follows the colliders and nodes) and carries each member along by
+  // the motion of its node when it resumes; Reduce runs fewer iterations.
+  [[nodiscard]] bool is_frozen() const { return frozen_; }
+
   // The only member's solver settings changed: applies them to the running solver.
   void apply_settings();
   // A member's model changed with the same topology (material): updates the running solver.
@@ -107,6 +112,11 @@ private:
   [[nodiscard]] nedo::SolverConfig group_config() const;
   // Steps unless asleep and undisturbed (then only follows the colliders and nodes).
   void advance(int substeps);
+  [[nodiscard]] bool any_member_on_screen() const;
+  void freeze();
+  // Resumes a frozen group: moves each member rigidly by its node's motion since the freeze (reads
+  // back on the GPU), and wakes it (what changed meanwhile went unseen).
+  void thaw();
   void run(int substeps);
   // Shifts this tick's member and collider transforms in (the solver's motion interpolates from the
   // last tick's) and gathers the colliders near the group.
@@ -160,6 +170,10 @@ private:
   std::vector<uint64_t> previous_near_; // the tick before's
   nedo::Vec3 acceleration_;             // gravity + external acceleration of the last tick
   nedo::Vec3 previous_acceleration_;
+
+  bool on_screen_ = true; // this tick: any member on screen
+  bool frozen_ = false;
+  std::vector<std::pair<const NedoDeformable3D *, Transform3D>> frozen_from_; // node transform per member
 
   // Contact signals: after each tick, which colliders each member touches. On the GPU the counts
   // arrive a frame or two late, tagged with the sequence of the tick they belong to.

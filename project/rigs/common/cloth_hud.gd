@@ -58,6 +58,10 @@ func _process(_delta: float) -> void:
 			timing += " (solver shared by %d bodies)" % shared
 		if cloth.is_sleeping():
 			timing += " | ASLEEP"
+		if s.get("frozen", false):
+			timing += " | FROZEN (off screen)"
+		elif not s.get("on_screen", true):
+			timing += " | off screen"
 		# With convergence_tolerance, a step can stop before its iteration count (last substep).
 		var iters := "%d iters" % s.get("iterations", 0)
 		var run: int = s.get("iterations_run", s.get("iterations", 0))

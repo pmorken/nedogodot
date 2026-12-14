@@ -29,6 +29,7 @@
 #include <godot_cpp/classes/array_mesh.hpp>
 #include <godot_cpp/classes/material.hpp>
 #include <godot_cpp/classes/mesh_instance3d.hpp>
+#include <godot_cpp/classes/visible_on_screen_notifier3d.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/packed_int32_array.hpp>
 #include <godot_cpp/variant/packed_vector3_array.hpp>
@@ -51,6 +52,11 @@ public:
   enum Backend {
     BACKEND_CPU = 0,
     BACKEND_GPU = 1,
+  };
+  enum OffScreen {
+    OFF_SCREEN_KEEP = 0,
+    OFF_SCREEN_REDUCE = 1,
+    OFF_SCREEN_FREEZE = 2,
   };
 
   NedoDeformable3D();
@@ -100,6 +106,18 @@ public:
   [[nodiscard]] float get_sleep_speed() const { return sleep_speed_; }
   [[nodiscard]] bool is_sleeping() const;
   void wake_up();
+  // Off screen (BodyGroup::advance): Keep simulates as usual; Reduce runs off_screen_iterations
+  // (at most `iterations`) while no viewport shows the body; Freeze stops it until one does (it
+  // keeps its pose relative to its node: a node that moved meanwhile carries it along rigidly). A
+  // VisibleOnScreenNotifier3D child (internal) watches the body's bounds, so the view frustum and,
+  // where the viewport uses it, occlusion culling count; a shared group is on screen if any member
+  // is. Headless (no drawing) every body counts as on screen.
+  void set_when_off_screen(OffScreen mode);
+  [[nodiscard]] OffScreen get_when_off_screen() const { return when_off_screen_; }
+  void set_off_screen_iterations(int v);
+  [[nodiscard]] int get_off_screen_iterations() const { return off_screen_iterations_; }
+  // Whether a viewport shows the body (true with Keep, which watches nothing, and headless).
+  [[nodiscard]] bool is_on_screen() const;
   [[nodiscard]] float get_convergence_tolerance() const { return config_.convergence_tolerance; }
   // Solver time step in seconds; with substeps = 0 each physics tick runs tick / time_step steps.
   void set_time_step(float v);
@@ -288,6 +306,9 @@ private:
   void leave_group(bool keep_state);
   // World bounds of the simulated vertices now (late on the GPU), or of the start state.
   bool current_world_bounds(AABB &out) const;
+  // Creates or removes the screen notifier for when_off_screen; moves its box to the body's bounds.
+  void update_screen_notifier();
+  void update_screen_box();
   void update_render_mesh();
   void update_embedded_render();
   void update_gpu_render();
@@ -305,6 +326,9 @@ private:
   bool share_solver_ = true;
   bool can_sleep_ = true;
   float sleep_speed_ = kDefaultSleepSpeed;
+  OffScreen when_off_screen_ = OFF_SCREEN_KEEP;
+  int off_screen_iterations_ = 3;
+  VisibleOnScreenNotifier3D *screen_notifier_ = nullptr; // internal child, with Reduce or Freeze
   float pin_stiffness_ = 0.0F;
   float grab_stiffness_ = 400.0F;
   float grab_radius_ = 0.03F;
@@ -333,3 +357,4 @@ private:
 } // namespace godot
 
 VARIANT_ENUM_CAST(NedoDeformable3D::Backend);
+VARIANT_ENUM_CAST(NedoDeformable3D::OffScreen);

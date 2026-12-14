@@ -4,6 +4,7 @@
 #include <cmath>
 #include <utility>
 
+#include <godot_cpp/classes/display_server.hpp>
 #include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/core/object.hpp>
@@ -22,6 +23,7 @@ namespace {
 // Margin around the last read-back world bounds for the culling box: the bounds arrive a frame or
 // two late, and cloth can move about 0.2 m per frame in free fall.
 constexpr real_t kCullMargin = 0.5;
+constexpr real_t kScreenMargin = 0.1F; // around the bounds the screen notifier watches
 
 } // namespace
 
@@ -45,6 +47,7 @@ void NedoDeformable3D::_ready() {
     update_editor_preview();
     return;
   }
+  update_screen_notifier();
   ensure_ready();
 }
 
@@ -697,6 +700,46 @@ void NedoDeformable3D::set_sleep_speed(float v) {
   settings_changed();
 }
 
+void NedoDeformable3D::set_when_off_screen(OffScreen mode) {
+  when_off_screen_ = mode;
+  update_screen_notifier();
+  settings_changed();
+}
+
+void NedoDeformable3D::set_off_screen_iterations(int v) {
+  off_screen_iterations_ = std::clamp(v, 1, 100);
+  settings_changed();
+}
+
+bool NedoDeformable3D::is_on_screen() const {
+  static const bool headless = DisplayServer::get_singleton()->get_name() == "headless";
+  return screen_notifier_ == nullptr || headless || screen_notifier_->is_on_screen();
+}
+
+void NedoDeformable3D::update_screen_notifier() {
+  const bool wanted = when_off_screen_ != OFF_SCREEN_KEEP && !is_editor();
+  if (!wanted && screen_notifier_ != nullptr) {
+    remove_child(screen_notifier_);
+    screen_notifier_->queue_free();
+    screen_notifier_ = nullptr;
+  }
+  // Added once the node is ready (a node cannot take children while it enters the tree).
+  if (wanted && screen_notifier_ == nullptr && is_node_ready()) {
+    screen_notifier_ = memnew(VisibleOnScreenNotifier3D);
+    screen_notifier_->set_name("NedoScreenNotifier");
+    add_child(screen_notifier_, false, INTERNAL_MODE_BACK);
+    update_screen_box();
+  }
+}
+
+void NedoDeformable3D::update_screen_box() {
+  AABB world;
+  if (screen_notifier_ == nullptr || !is_inside_tree() || !current_world_bounds(world)) {
+    return;
+  }
+  screen_notifier_->set_aabb(get_global_transform().affine_inverse().xform(world.grow(kScreenMargin)));
+}
+
 bool NedoDeformable3D::is_sleeping() const { return group_ && group_->is_sleeping(); }
 
 void NedoDeformable3D::wake_up() {
@@ -884,6 +927,11 @@ void NedoDeformable3D::_bind_methods() {
   ClassDB::bind_method(D_METHOD("set_sleep_speed", "metres_per_second"), &NedoDeformable3D::set_sleep_speed);
   ClassDB::bind_method(D_METHOD("get_sleep_speed"), &NedoDeformable3D::get_sleep_speed);
   ClassDB::bind_method(D_METHOD("is_sleeping"), &NedoDeformable3D::is_sleeping);
+  ClassDB::bind_method(D_METHOD("set_when_off_screen", "mode"), &NedoDeformable3D::set_when_off_screen);
+  ClassDB::bind_method(D_METHOD("get_when_off_screen"), &NedoDeformable3D::get_when_off_screen);
+  ClassDB::bind_method(D_METHOD("set_off_screen_iterations", "value"), &NedoDeformable3D::set_off_screen_iterations);
+  ClassDB::bind_method(D_METHOD("get_off_screen_iterations"), &NedoDeformable3D::get_off_screen_iterations);
+  ClassDB::bind_method(D_METHOD("is_on_screen"), &NedoDeformable3D::is_on_screen);
   ClassDB::bind_method(D_METHOD("wake_up"), &NedoDeformable3D::wake_up);
   ADD_SIGNAL(MethodInfo("went_to_sleep"));
   ADD_SIGNAL(MethodInfo("woke_up"));
@@ -946,6 +994,9 @@ void NedoDeformable3D::_bind_methods() {
 
   BIND_ENUM_CONSTANT(BACKEND_CPU);
   BIND_ENUM_CONSTANT(BACKEND_GPU);
+  BIND_ENUM_CONSTANT(OFF_SCREEN_KEEP);
+  BIND_ENUM_CONSTANT(OFF_SCREEN_REDUCE);
+  BIND_ENUM_CONSTANT(OFF_SCREEN_FREEZE);
 
   ADD_GROUP("Pins", "");
   ADD_PROPERTY(PropertyInfo(Variant::PACKED_INT32_ARRAY, "pinned_vertices"), "set_pinned_vertices",
@@ -966,6 +1017,10 @@ void NedoDeformable3D::_bind_methods() {
   ADD_PROPERTY(PropertyInfo(Variant::BOOL, "can_sleep"), "set_can_sleep", "get_can_sleep");
   ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sleep_speed", PROPERTY_HINT_RANGE, "0,0.1,0.001,or_greater,suffix:m/s"),
                "set_sleep_speed", "get_sleep_speed");
+  ADD_PROPERTY(PropertyInfo(Variant::INT, "when_off_screen", PROPERTY_HINT_ENUM, "Keep,Reduce,Freeze"),
+               "set_when_off_screen", "get_when_off_screen");
+  ADD_PROPERTY(PropertyInfo(Variant::INT, "off_screen_iterations", PROPERTY_HINT_RANGE, "1,100,1"),
+               "set_off_screen_iterations", "get_off_screen_iterations");
   ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "time_step", PROPERTY_HINT_RANGE, "0.0005,0.0333,0.0001,suffix:s"),
                "set_time_step", "get_time_step");
   ADD_PROPERTY(PropertyInfo(Variant::INT, "substeps", PROPERTY_HINT_RANGE, "0,20,1"), "set_substeps", "get_substeps");

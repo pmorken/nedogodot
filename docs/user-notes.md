@@ -166,6 +166,35 @@ last state. `is_sleeping()`, `went_to_sleep` / `woke_up`; `can_sleep = false` tu
   is not near zero; a sleeping body stops that flicker too.
 - `simulate_steps` follows the same rules: a sleeping body is not stepped unless disturbed.
 
+## Off screen: when_off_screen
+
+`when_off_screen` (Solver group) says what a body does while no camera shows it:
+
+- **Keep** (default): simulates as usual.
+- **Reduce**: runs `off_screen_iterations` iterations (3 by default) instead of `iterations`. The
+  body keeps moving and colliding, a little softer and stretchier. A soft jelly at 15 iterations
+  takes about a quarter of the GPU time at 3. Do not go below 3: at 1 iteration the solver
+  converges so poorly that contacts cost more than the iterations saved.
+- **Freeze**: stops simulating (no GPU work) until a camera shows the body again. It keeps its pose
+  relative to its node: a cape on a character who walks off screen comes along when the character
+  is seen again, instead of hanging where it froze. It then wakes, like a sleeping body woken. A
+  body already asleep stays asleep instead (it costs nothing either way).
+
+Things to know:
+
+- "On screen" is decided by a `VisibleOnScreenNotifier3D` around the body's bounds. It counts the
+  view frustum of every camera (split screen, SubViewports) and, when the viewport has occlusion
+  culling on, occluders. It does not count shadows or reflections: a frozen body's shadow can be
+  seen and stays still.
+- `is_on_screen()` reports it (always true with Keep). It reacts a frame or two late, so a body
+  entering the view at speed can be seen frozen for a frame.
+- A body frozen with its node standing still resumes exactly where it was; what moved into it
+  meanwhile (a collider, another body) was not simulated and may end up inside it.
+- Headless (a dedicated server) nothing is drawn, so every body counts as on screen.
+- Bodies sharing a solver need the same `when_off_screen` and `off_screen_iterations`; the group
+  counts as on screen while any of them is.
+- `get_last_step_stats()` has `on_screen` and `frozen`.
+
 ## Fewer iterations at rest: convergence_tolerance
 
 `convergence_tolerance` (Solver group, 0 by default) ends a step before its last iteration once
@@ -174,8 +203,10 @@ off) is below this fraction of how far gravity moves a body in one step (|g| x d
 300 Hz). `get_last_step_stats()["iterations_run"]` shows how many ran (on the GPU, of a step a frame
 or two ago).
 
-- It saves most on large bodies at rest (a 1,700-vertex cloth-on-ball pile: 17% less GPU time at
-  0.5). Small bodies gain little GPU time: their cost is launching the work, not doing it.
+- At 0.5 it about halves the GPU time of bodies that settle (soft jelly 8.2 -> 4.0 ms per tick, a
+  1,700-vertex cloth-on-ball pile 11.1 -> 5.3 ms) and saves a little on a swinging curtain.
+- It changes the motion somewhat: a bouncing ball ends up several cm from where it lands without
+  the gate. Judge it per body.
 - Stiff contact (layers pressed together, a pile under load) keeps the residual high, so those steps
   run every iteration as before.
 - It is capped at 0.5: at 1 or more a body hanging still would never start to fall. With zero
