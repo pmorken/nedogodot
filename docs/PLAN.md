@@ -761,6 +761,13 @@ a second way to say the same thing; it can come later if per-scene solver settin
      - *The test runner awaits tests* (`await instance.call(...)`): notifiers report through
        deferred calls, so the windowed tests (`tests/gpu/test_off_screen_gpu.gd`) wait for frames
        while a camera turns away and back.
+   - *Shadows count as on screen (directional lights):* the notifier sees only the body, so a
+     frozen body's shadow on screen stands still. Stretch the watched box along each shadow-casting
+     directional light's direction, as far as the light's shadow max distance (a per-body override
+     for shorter shadows), so a body counts as on screen while its shadow may be. Conservative: it
+     sometimes keeps awake a body whose shadow falls out of view. Omni and spot lights (away from the
+     light, up to its range) later if needed. Occlusion: the rig floor (`NedoRigUtil.add_floor`) has
+     a box occluder, since meshes alone hide nothing from occlusion culling.
    - *Per-body sleep inside a shared group:* a sleeping body leaves the solver and becomes a static
      mesh collider (chunk 2; its triangles in DAT, chunk 5) for the bodies still awake, and wakes on
      contact (chunk 6). Needs chunks 2, 5 and 6.

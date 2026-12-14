@@ -45,6 +45,14 @@ static func add_floor(parent: Node, y: float = 0.0) -> StaticBody3D:
 	visual.mesh = box
 	visual.position = Vector3(0, -0.01, 0)
 	body.add_child(visual)
+	# Hides what is behind the floor when occlusion culling is on (Project Settings > Rendering >
+	# Occlusion Culling): meshes alone hide nothing, only occluders do.
+	var occluder := OccluderInstance3D.new()
+	var occluder_box := BoxOccluder3D.new()
+	occluder_box.size = box.size
+	occluder.occluder = occluder_box
+	occluder.position = visual.position
+	body.add_child(occluder)
 	parent.add_child(body)
 	return body
 
