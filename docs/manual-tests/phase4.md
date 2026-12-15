@@ -122,12 +122,12 @@ The HUD line of a sleeping body ends in "ASLEEP".
 
 | # | Step | Expected | Pass? |
 |---|------|----------|-------|
-| 37 | Open **Soft Jelly** and wait. | After about a second the three puddings' HUD lines say ASLEEP; they stay drawn, exactly still. | |
-| 38 | Press S (shake). | They wake at once (ASLEEP goes) and wobble with the plate; press S again: they settle and fall asleep again within a few seconds. | |
-| 39 | Open **Cloth On Softbody** and wait about 5 s. | The sheet and balls fall asleep in place; nothing visibly jumps or freezes mid-motion. Press Space (drop again): they wake and drop. | |
-| 40 | Open **Cloth Hanging**. | It keeps swinging; never ASLEEP. Arrow keys move the pins as before. | |
-| 41 | In **Soft Jelly**, run from the editor, switch the Scene dock to **Remote**, select `SoftJelly/Plate/Pudding1` and set Convergence Tolerance to 0.5; click back into the game and shake (S). | It wobbles as before (no visible difference). Its HUD line no longer says "solver shared", and shows "15 iters (N run)" with N below 15 at times, more often at rest. | |
-| 42 | Run `python tools/check.py` (editor closed). | Every step ok. | |
+| 37 | Open **Soft Jelly** and wait. | After about a second the three puddings' HUD lines say ASLEEP; they stay drawn, exactly still. | ✅ |
+| 38 | Press S (shake). | They wake at once (ASLEEP goes) and wobble with the plate; press S again: they settle and fall asleep again within a few seconds. | ✅ |
+| 39 | Open **Cloth On Softbody** and wait about 5 s. | The sheet and balls fall asleep in place; nothing visibly jumps or freezes mid-motion. Press Space (drop again): they wake and drop. | ✅ |
+| 40 | Open **Cloth Hanging**. | It keeps swinging; never ASLEEP. Arrow keys move the pins as before. | ✅ |
+| 41 | In **Soft Jelly**, run from the editor, switch the Scene dock to **Remote**, select `SoftJelly/Plate/Pudding1` and set Convergence Tolerance to 0.5; click back into the game and shake (S). | It wobbles as before (no visible difference). Its HUD line no longer says "solver shared", and shows "15 iters (N run)" with N below 15 at times, more often at rest. | ✅ |
+| 42 | Run `python tools/check.py` (editor closed). | Every step ok. | ✅ |
 
 ## Chunk 7: off-screen policy
 
@@ -136,11 +136,11 @@ the body. In the rigs, middle drag pans the camera and right drag orbits it.
 
 | # | Step | Expected | Pass? |
 |---|------|----------|-------|
-| 43 | Run **Cloth Hanging** from the editor. In the Remote scene tree select `ClothHanging/Curtain` and set When Off Screen to Freeze. Click back into the game and pan or orbit until the curtain is out of view. | Its HUD line ends in "FROZEN (off screen)" and the GPU time stops changing. Bring it back into view: within a frame it swings on from where it stopped (no jump). | |
-| 44 | Pan it out of view again, hold the Right arrow for about a second (the curtain's node moves right), then bring it back into view. | The curtain is at its new place, hanging from its pins: it moved with its node instead of staying behind, and it does not stretch or snap. | |
-| 45 | Set When Off Screen to Reduce (Off Screen Iterations 3) and pan it out of view. | The HUD line ends in "off screen" and shows "3 iters" instead of 6; the GPU time drops by about half. Back in view: 6 iters. | |
-| 46 | Set it back to Keep and pan it out of view. | Nothing changes: it keeps swinging at 6 iterations, no "off screen" on the HUD. | |
-| 47 | Turn on Project Settings > Rendering > Occlusion Culling > Use Occlusion Culling. In **Cloth Hanging** set the curtain to Freeze again and orbit below the floor, looking up at the curtain through the floor's middle. | The HUD line ends in "FROZEN (off screen)" within a few frames (the floor's occluder hides it); orbit back above: it swings on. With occlusion culling off it never freezes there. | |
-| 48 | In **Cloth Hanging** (curtain on Freeze) orbit so the curtain is just out of view but its shadow on the floor is in view. | Not frozen while the shadow is in view; turn so the shadow leaves the view too: FROZEN. In the Remote tree, untick Off Screen Shadows on the curtain: it freezes as soon as the curtain itself is out of view. | |
-| 49 | Run `python tools/check.py` (editor closed). | Every step ok. | |
+| 43 | Run **Cloth Hanging** from the editor. In the Remote scene tree select `ClothHanging/Curtain` and set When Off Screen to Freeze. Click back into the game and pan or orbit until the curtain is out of view. | Its HUD line ends in "FROZEN (off screen)" and the GPU time stops changing. Bring it back into view: within a frame it swings on from where it stopped (no jump). | ✅ |
+| 44 | Pan it out of view again, hold the Right arrow for about a second (the curtain's node moves right), then bring it back into view. | The curtain is at its new place, hanging from its pins: it moved with its node instead of staying behind, and it does not stretch or snap. | ✅ |
+| 45 | Set When Off Screen to Reduce (Off Screen Iterations 3) and pan it out of view. | The HUD line ends in "off screen" and shows "3 iters" instead of 6; the GPU time drops by about half. Back in view: 6 iters. | ✅ |
+| 46 | Set it back to Keep and pan it out of view. | Nothing changes: it keeps swinging at 6 iterations, no "off screen" on the HUD. | ✅ |
+| 47 | Turn on Project Settings > Rendering > Occlusion Culling > Use Occlusion Culling. In **Cloth Hanging** set the curtain to Freeze again and orbit below the floor, looking up at the curtain through the floor's middle. | The HUD line ends in "FROZEN (off screen)" within a few frames (the floor's occluder hides it); orbit back above: it swings on. With occlusion culling off it never freezes there. | ✅ |
+| 48 | In **Cloth Hanging** (curtain on Freeze) orbit so the curtain is just out of view but its shadow on the floor is in view. | Not frozen while the shadow is in view; turn so the shadow leaves the view too: FROZEN. In the Remote tree, untick Off Screen Shadows on the curtain: it freezes as soon as the curtain itself is out of view. | ✅ |
+| 49 | Run `python tools/check.py` (editor closed). | Every step ok. | ✅ |
 
