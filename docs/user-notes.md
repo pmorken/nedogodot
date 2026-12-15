@@ -185,13 +185,15 @@ Things to know:
 - "On screen" is decided by a `VisibleOnScreenNotifier3D` around the body's bounds. It counts the
   view frustum of every camera (split screen, SubViewports) and, when the viewport has occlusion
   culling on, occluders (`OccluderInstance3D`: ordinary meshes hide nothing).
-- **Shadows of directional lights count** (`off_screen_shadows`, on by default): the watched box
-  is stretched along each shadow-casting `DirectionalLight3D` (visible, its cull mask including
-  the body, the body casting shadows) as far as a physics ray from the body meets a collider, or
-  else the light's shadow max distance. So a body whose shadow may be in view keeps simulating.
-  It is conservative (a shadow that lands out of view, or on something with no collider, can
-  still keep a body running), and it follows lights that turn or start casting shadows while a
-  body is frozen. Shadows from omni and spot lights, and reflections, do not count yet.
+- **Shadows of directional lights count** (`off_screen_shadows`, on by default): a second box is
+  watched where the body's shadow falls from each shadow-casting `DirectionalLight3D` (visible,
+  its cull mask including the body, the body casting shadows): on the collider a physics ray from
+  the body along the light meets, or, with no collider in reach, all the way to the light's shadow
+  max distance. So a body whose shadow may be in view keeps simulating. A shadow on a surface whose
+  back faces the camera (seen from under the floor) doesn't count. It is conservative (a shadow
+  that lands out of view, or on something with no collider, can still keep a body running), and
+  it follows lights that turn or start casting shadows while a body is frozen. Only the camera of
+  the body's own viewport is checked for the side of the surface. Shadows from omni and spot lights, and reflections, do not count yet.
 - `is_on_screen()` reports it (always true with Keep). It reacts a frame or two late, so a body
   entering the view at speed can be seen frozen for a frame.
 - A body frozen with its node standing still resumes exactly where it was; what moved into it

@@ -768,15 +768,24 @@ a second way to say the same thing; it can come later if per-scene solver settin
      sometimes keeps awake a body whose shadow falls out of view. Omni and spot lights (away from the
      light, up to its range) later if needed. Occlusion: the rig floor (`NedoRigUtil.add_floor`) has
      a box occluder, since meshes alone hide nothing from occlusion culling.
-     *Done (directional lights):* `off_screen_shadows` (on by default). The shadow's length is where
-     a physics ray from the body's centre along the light meets a collider, plus half the body's
-     diagonal, else `PARAM_SHADOW_MAX_DISTANCE` (100 m by default, which would make nearly any body
-     on screen). The body's own bounds are kept in node space after each run; the stretched box is
+     *Done (directional lights):* `off_screen_shadows` (on by default). A second internal
+     notifier watches where the shadow falls: a physics ray from the body's centre along the light
+     finds the receiving surface, and the body's box corners are projected along the light onto
+     its plane (a flat box, lifted by the margin). No hit (or a grazing light): the sweep up to
+     `PARAM_SHADOW_MAX_DISTANCE` (100 m by default, which would make nearly any body on screen).
+     A shadow is skipped while the viewport's camera is behind its surface (the lit side alone
+     shows it). *Found in manual test 47:* the first version stretched one box (body and shadow)
+     past the hit, so it poked through the floor and, seen from beneath, never froze. Clipping it
+     to the lit side was not enough: occlusion culling tests a box's whole screen rectangle against
+     a depth buffer level that is coarser the bigger the box looks, and from close beneath the floor
+     that level reached past the floor's edge. Hence the separate shadow box and the camera-side
+     test. The body's own bounds are kept in node space after each run; the shadow box is
      recomputed every tick, frozen ticks included, so a light that turns or starts casting
      shadows while a body is frozen resumes it. The lights are cached and found again only when a
      `DirectionalLight3D` enters or leaves the tree. A sleeping body's box is not updated (it does
      no work either way). Test: `test_a_shadow_in_view_keeps_a_body_running` (a body 8 m left of
-     the view, a low sun throwing its shadow into it).
+     the view, a low sun throwing its shadow into it; then a camera just beneath the floor looking
+     up at the shadow freezes it, and one just above resumes it).
    - *Per-body sleep inside a shared group:* a sleeping body leaves the solver and becomes a static
      mesh collider (chunk 2; its triangles in DAT, chunk 5) for the bodies still awake, and wakes on
      contact (chunk 6). Needs chunks 2, 5 and 6.

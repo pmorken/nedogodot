@@ -214,4 +214,15 @@ func test_a_shadow_in_view_keeps_a_body_running() -> void:
 		check(
 			await _until(func() -> bool: return not frozen.call()), label + "shadow back: resumes"
 		)
+		# Just beneath the floor, looking straight up at the shadow (the body is out of view): the
+		# shadow is on the floor's top, which this camera cannot see.
+		var shadow_at := Vector3(-2, -2, 0)
+		_camera.look_at_from_position(shadow_at + Vector3(0, -1, 0), shadow_at, Vector3(0, 0, -1))
+		check(await _until(frozen), label + "seen from beneath the floor: frozen")
+		# And from just above it, looking down: in view again.
+		_camera.look_at_from_position(shadow_at + Vector3(0, 1, 0), shadow_at, Vector3(0, 0, -1))
+		check(
+			await _until(func() -> bool: return not frozen.call()),
+			label + "seen from above: resumes"
+		)
 		_cleanup_between()

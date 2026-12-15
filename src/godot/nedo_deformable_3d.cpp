@@ -4,12 +4,14 @@
 #include <cmath>
 #include <utility>
 
+#include <godot_cpp/classes/camera3d.hpp>
 #include <godot_cpp/classes/directional_light3d.hpp>
 #include <godot_cpp/classes/display_server.hpp>
 #include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/classes/physics_direct_space_state3d.hpp>
 #include <godot_cpp/classes/physics_ray_query_parameters3d.hpp>
 #include <godot_cpp/classes/scene_tree.hpp>
+#include <godot_cpp/classes/viewport.hpp>
 #include <godot_cpp/classes/window.hpp>
 #include <godot_cpp/classes/world3d.hpp>
 #include <godot_cpp/core/class_db.hpp>
@@ -767,21 +769,30 @@ void NedoDeformable3D::set_off_screen_iterations(int v) {
 
 bool NedoDeformable3D::is_on_screen() const {
   static const bool headless = DisplayServer::get_singleton()->get_name() == "headless";
-  return screen_notifier_ == nullptr || headless || screen_notifier_->is_on_screen();
+  if (screen_notifier_ == nullptr || headless || screen_notifier_->is_on_screen()) {
+    return true;
+  }
+  return shadow_notifier_ != nullptr && shadow_notifier_->is_visible() && shadow_notifier_->is_on_screen();
 }
 
 void NedoDeformable3D::update_screen_notifier() {
   const bool wanted = when_off_screen_ != OFF_SCREEN_KEEP && !is_editor();
   if (!wanted && screen_notifier_ != nullptr) {
-    remove_child(screen_notifier_);
-    screen_notifier_->queue_free();
-    screen_notifier_ = nullptr;
+    for (VisibleOnScreenNotifier3D **notifier : {&screen_notifier_, &shadow_notifier_}) {
+      remove_child(*notifier);
+      (*notifier)->queue_free();
+      *notifier = nullptr;
+    }
   }
   // Added once the node is ready (a node cannot take children while it enters the tree).
   if (wanted && screen_notifier_ == nullptr && is_node_ready()) {
     screen_notifier_ = memnew(VisibleOnScreenNotifier3D);
     screen_notifier_->set_name("NedoScreenNotifier");
     add_child(screen_notifier_, false, INTERNAL_MODE_BACK);
+    shadow_notifier_ = memnew(VisibleOnScreenNotifier3D);
+    shadow_notifier_->set_name("NedoShadowNotifier");
+    shadow_notifier_->set_visible(false);
+    add_child(shadow_notifier_, false, INTERNAL_MODE_BACK);
     update_screen_bounds();
   }
 }
@@ -799,44 +810,69 @@ void NedoDeformable3D::update_screen_box() {
   if (screen_notifier_ == nullptr || !is_inside_tree()) {
     return;
   }
-  if (!off_screen_shadows_) {
-    screen_notifier_->set_aabb(screen_bounds_);
-    return;
-  }
+  screen_notifier_->set_aabb(screen_bounds_);
   const Transform3D xform = get_global_transform();
-  screen_notifier_->set_aabb(xform.affine_inverse().xform(with_shadows(xform.xform(screen_bounds_))));
+  AABB shadow;
+  const bool shadows = off_screen_shadows_ && shadow_box(xform.xform(screen_bounds_), shadow);
+  if (shadows) {
+    shadow_notifier_->set_aabb(xform.affine_inverse().xform(shadow));
+  }
+  shadow_notifier_->set_visible(shadows);
 }
 
-AABB NedoDeformable3D::with_shadows(const AABB &world) const {
+bool NedoDeformable3D::shadow_box(const AABB &world, AABB &out) const {
   if (get_cast_shadows_setting() == SHADOW_CASTING_SETTING_OFF || get_world_3d().is_null()) {
-    return world;
+    return false;
   }
   PhysicsDirectSpaceState3D *space = get_world_3d()->get_direct_space_state();
   const Vector3 center = world.get_center();
-  const real_t reach = world.size.length() * static_cast<real_t>(0.5);
-  AABB out = world;
+  const Camera3D *camera = get_viewport() != nullptr ? get_viewport()->get_camera_3d() : nullptr;
+  bool found = false;
+  const auto add = [&](const Vector3 &point) {
+    out = found ? out.expand(point) : AABB(point, Vector3());
+    found = true;
+  };
   for (DirectionalLight3D *light : directional_lights(get_tree())) {
     if (!light->is_visible_in_tree() || !light->has_shadow() || light->get_world_3d() != get_world_3d() ||
         (light->get_cull_mask() & get_layer_mask()) == 0) {
       continue;
     }
-    // A directional light shines along its -Z; the shadow ends where that ray meets a collider (the
-    // ground, presumably), else at the light's shadow distance.
+    // A directional light shines along its -Z. The shadow falls where that ray meets a collider (the
+    // ground, presumably): the body's corners projected along the light onto that surface, lifted
+    // by the margin (the box must stay on the lit side, or it would be seen from beneath the ground).
     const Vector3 direction = -light->get_global_transform().basis.get_column(2).normalized();
-    auto length = static_cast<real_t>(light->get_param(Light3D::PARAM_SHADOW_MAX_DISTANCE));
+    const auto length = static_cast<real_t>(light->get_param(Light3D::PARAM_SHADOW_MAX_DISTANCE));
+    Dictionary hit;
     if (space != nullptr) {
-      const Ref<PhysicsRayQueryParameters3D> ray =
-          PhysicsRayQueryParameters3D::create(center, center + direction * length);
-      const Dictionary hit = space->intersect_ray(ray);
-      if (!hit.is_empty()) {
-        length = (Vector3(hit["position"]) - center).length() + reach;
-      }
+      hit = space->intersect_ray(PhysicsRayQueryParameters3D::create(center, center + direction * length));
     }
-    AABB shadow = world;
-    shadow.position += direction * length;
-    out = out.merge(shadow);
+    const Vector3 normal = hit.is_empty() ? Vector3() : Vector3(hit["normal"]).normalized();
+    const real_t facing = normal.dot(direction);
+    if (facing > static_cast<real_t>(-0.1)) {
+      // Nothing hit, or a grazing light (the shadow streaks off): the whole sweep up to the shadow
+      // distance, or to the hit.
+      const real_t reach = hit.is_empty() ? length : (Vector3(hit["position"]) - center).length();
+      for (int i = 0; i < 8; ++i) {
+        add(world.get_endpoint(i));
+        add(world.get_endpoint(i) + direction * reach);
+      }
+      continue;
+    }
+    // A shadow lies on the lit side of the surface: a camera behind it cannot see it (and the box
+    // alone isn't enough: from close by it covers so much of the screen that occlusion culling
+    // tests it against a coarse buffer that reaches past the ground's edge).
+    const Vector3 point = hit["position"];
+    if (camera != nullptr && normal.dot(camera->get_global_position() - point) <= 0) {
+      continue;
+    }
+    for (int i = 0; i < 8; ++i) {
+      const Vector3 corner = world.get_endpoint(i);
+      const Vector3 landed = corner + direction * std::max(normal.dot(point - corner) / facing, real_t(0));
+      add(landed);
+      add(landed + normal * kScreenMargin);
+    }
   }
-  return out;
+  return found;
 }
 
 void NedoDeformable3D::set_off_screen_shadows(bool enabled) {
