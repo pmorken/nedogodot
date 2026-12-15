@@ -152,6 +152,6 @@ the iteration count in every rig.
 
 | # | Step | Expected | Pass? |
 |---|------|----------|-------|
-| 50 | Open **Soft Jelly** and wait until the puddings rest. | Their HUD line shows "15 iters (N run)" with N well below 15 (often 1-6), and the GPU time is about half what it was (about 4 ms instead of 8). Shake (S): N rises while they wobble, and they wobble as before. | |
-| 51 | Open **Soft Drop** and watch the ball land and bounce. | It bounces and settles as before (about four visible bounces, then rolls a little). In the Remote tree set the body's Convergence Tolerance to 0 and press Space: the HUD shows "15 iters" without "(N run)", and the bounce looks the same. | |
-| 52 | Run `python tools/check.py` (editor closed). | Every step ok. | |
+| 50 | Open **Soft Jelly** and wait until the puddings rest. | Their HUD line shows "15 iters (N run)" with N well below 15 (often 1-6), and the GPU time is about half what it was (about 4 ms instead of 8). Shake (S): N rises while they wobble, and they wobble as before. | ✅ |
+| 51 | Open **Soft Drop** and watch the ball land and bounce. | It bounces and settles as before (about four visible bounces, then rolls a little). In the Remote tree set the body's Convergence Tolerance to 0 and press Space: the HUD shows "15 iters" without "(N run)", and the bounce looks the same. | ✅ |
+| 52 | Run `python tools/check.py` (editor closed). | Every step ok. | ✅ |
