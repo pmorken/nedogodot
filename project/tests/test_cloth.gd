@@ -137,6 +137,10 @@ func test_convergence_tolerance_ends_resting_steps_early() -> void:
 
 func test_bodies_with_different_tolerances_do_not_share_a_solver() -> void:
 	var capped := NedoCloth3D.new()
+	check(is_equal_approx(capped.convergence_tolerance, 0.1), "default 0.1 (cloth)")
+	var soft := NedoSoftBody3D.new()
+	check(is_equal_approx(soft.convergence_tolerance, 0.1), "default 0.1 (soft body)")
+	soft.free()
 	capped.convergence_tolerance = 2.0
 	check_eq(capped.convergence_tolerance, 0.5, "capped below the gravity step")
 	capped.free()

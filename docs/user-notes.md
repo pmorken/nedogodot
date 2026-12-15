@@ -205,16 +205,22 @@ Things to know:
 
 ## Fewer iterations at rest: convergence_tolerance
 
-`convergence_tolerance` (Solver group, 0 by default) ends a step before its last iteration once
+`convergence_tolerance` (Solver group, 0.1 by default) ends a step before its last iteration once
 every free vertex is close to balance: its residual (force x dt^2 / mass, how far a vertex is still
 off) is below this fraction of how far gravity moves a body in one step (|g| x dt^2, 0.1 mm at
 300 Hz). `get_last_step_stats()["iterations_run"]` shows how many ran (on the GPU, of a step a frame
-or two ago).
+or two ago). 0 runs every iteration, as upstream does.
 
-- At 0.5 it about halves the GPU time of bodies that settle (soft jelly 8.2 -> 4.0 ms per tick, a
-  1,700-vertex cloth-on-ball pile 11.1 -> 5.3 ms) and saves a little on a swinging curtain.
-- It changes the motion somewhat: a bouncing ball ends up several cm from where it lands without
-  the gate. Judge it per body.
+- At the default 0.1 it about halves the GPU time of bodies that settle (soft jelly 8.2 -> 4.0 ms
+  per tick, a cloth on a sphere 3.4 -> 2.4 ms) with no measurable change in behaviour: a bouncing
+  ball's bounce heights, impact times and squash stay within what a 1 um nudge to its start
+  changes.
+- Higher values save a little more and damp bounces slightly: at 0.25 the ball bounces about 1%
+  lower, at 0.5 about 1.5%. A cloth pile resting on soft bodies saves nothing below 0.5 (stiff
+  contact under load keeps the residual high).
+- The exact trajectory differs from an ungated run, but so does any run nudged by a micrometre:
+  a ball's roll and a cloth's folds are chaotic (centimetres apart within seconds). Runs repeat
+  exactly on the same backend at any value.
 - Stiff contact (layers pressed together, a pile under load) keeps the residual high, so those steps
   run every iteration as before.
 - It is capped at 0.5: at 1 or more a body hanging still would never start to fall. With zero

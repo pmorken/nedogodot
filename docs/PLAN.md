@@ -695,10 +695,37 @@ a second way to say the same thing; it can come later if per-scene solver settin
        stepped; when frames outnumber physics ticks (a gated, cheaper body draws faster) that frame
        usually holds no tick, so `gpu_ms` kept the value of an earlier, slower tick (and cloth-only
        groups, which run fast, never got one). The timestamps are now read after every drawn frame
-       (`RenderingServer.frame_post_draw`). The gate stays opt-in for now: it changes the
-       trajectory (the bouncing ball's centroid ends 4-14 cm from the ungated run's; others under
-       2 cm), which is for the user to judge per body. The GPU step checks run two gated variants
-       (warmed up ungated, fractions far above the cap so that steps end early).
+       (`RenderingServer.frame_post_draw`). The GPU step checks run two gated variants (warmed
+       up ungated, fractions far above the cap so that steps end early).
+     - *Default 0.1 (was 0, opt-in): the gate's trajectory change is within the scene's own
+       sensitivity.* The ball's centroid ending 4-14 cm from the ungated run's looked like an
+       error, but had no baseline. `measure/gate_drift.gd` runs five rigs 10 s from the same start
+       as: the reference (GPU, ungated), a repeat, every vertex nudged 1 um or 30 um (three seeds
+       each), the CPU backend, and the gate at 0.25 and 0.5; RMS vertex distance to the reference
+       at 10 s, mm:
+
+       | Rig | repeat | 1 um nudge | 30 um nudge | CPU | gate 0.25 | gate 0.5 |
+       |-----|-------:|-----------:|------------:|----:|----------:|---------:|
+       | soft_jelly | 0 | 0 | 0 | 0.02 | 0.04 | 0.01 |
+       | cloth_drop_sphere | 0 | 29-34 | 32-39 | 39 | 29 | 41 |
+       | cloth_on_softbody | 0.03 | 12-16 | 13-16 | 14 | 16 | 17 |
+       | cloth_hanging | 0 | 9-23 | 11-23 | 25 | 9 | 18 |
+       | soft_drop | 0 | 33-88 | 35-103 | 5 | 154 | 254 |
+
+       Runs repeat exactly (cloth_on_softbody to 0.03 mm on the GPU: contact order). Cloth is
+       chaotic (a 1 um nudge reaches centimetres within half a second: folds and wrinkles are
+       tipping points), and the gate lies within that spread. Only soft_drop's ball drifts further
+       than its nudges, 3-5x for the first 2 s. `measure/gate_plausibility.gd` then compared its
+       behaviour rather than its trajectory (bounce apexes, impact times, squash, kinetic energy,
+       distance rolled; gated runs nudged too): the roll is chaos (32-169 mm ungated, 59-245 mm
+       gated), squash and impact times match, and the bounce loses a little energy, consistently:
+       apexes 0.2-0.4 mm lower at 0.1 (inside the ungated spread of 177.4-178.1 mm), 0.6-1.3%
+       lower at 0.25, 1.3-1.8% at 0.5. At 0.1 the ball runs 7.4 of 15 iterations. So 0.1 is the
+       node default (`kDefaultConvergenceTolerance`; the core's `SolverConfig` keeps 0, upstream's
+       fixed count, for the golden and kernel checks). A screen-space tolerance (pixels at the
+       body's distance) was considered and dropped: the gate's effect is a slight damping wherever
+       the body is, not an error that matters less far away. Benchmarks recorded before this (the
+       Phase 4 exit table, sleep and off-screen) ran ungated.
    - *Sleeping groups:* a group whose vertices have all stayed below a speed threshold for about
      half a second skips its ticks (no GPU work; it keeps drawing its last state). The check rides
      on the asynchronous step-statistics readback. It wakes when a collider near it moves, a pin

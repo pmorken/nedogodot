@@ -100,6 +100,9 @@ public:
   // half a second while nothing near it moves stops simulating until disturbed. Bodies sharing a
   // solver sleep together and need the same settings.
   static constexpr float kDefaultSleepSpeed = 0.02F;
+  // The convergence gate's default fraction: half the iterations at rest with no measurable change
+  // in behaviour (PLAN, Phase 4 chunk 7). The core's default stays 0 (upstream's fixed count).
+  static constexpr float kDefaultConvergenceTolerance = 0.1F;
   void set_can_sleep(bool enabled);
   [[nodiscard]] bool get_can_sleep() const { return can_sleep_; }
   void set_sleep_speed(float v);

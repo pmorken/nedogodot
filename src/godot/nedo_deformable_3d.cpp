@@ -83,7 +83,10 @@ std::vector<DirectionalLight3D *> directional_lights(SceneTree *tree) {
 
 } // namespace
 
-NedoDeformable3D::NedoDeformable3D() { set_physics_process(true); }
+NedoDeformable3D::NedoDeformable3D() {
+  config_.convergence_tolerance = kDefaultConvergenceTolerance;
+  set_physics_process(true);
+}
 
 NedoDeformable3D::~NedoDeformable3D() {
   gpu_render_.reset();
