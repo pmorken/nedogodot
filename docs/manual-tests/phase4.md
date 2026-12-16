@@ -165,10 +165,10 @@ do.
 
 | # | Step | Expected | Pass? |
 |---|------|----------|-------|
-| 53 | Open **Soft Stress** (GPU) and press Up until 64 balls. | Each step up shows its balls within about half a second at 64 (it used to freeze for many seconds: 39 s at 64 balls in the benchmark). The balls fall and pile as before. | |
-| 54 | With 64 balls press Space (drop again). | They reappear at the top within about half a second and fall again (one rebuild, not 64). | |
-| 55 | Open **Cloth On Softbody**, press Space a few times, then M twice. | The sheet drops again each time over the two balls, which reset with it; with M the sheet switches between matched and default settings as before. | |
-| 56 | Run `python tools/check.py` (editor closed). | Every step ok. | |
+| 53 | Open **Soft Stress** (GPU) and press Up until 64 balls. | Each step up shows its balls within about half a second at 64 (it used to freeze for many seconds: 39 s at 64 balls in the benchmark). The balls fall and pile as before. | ✅ |
+| 54 | With 64 balls press Space (drop again). | They reappear at the top within about half a second and fall again (one rebuild, not 64). | ✅ |
+| 55 | Open **Cloth On Softbody**, press Space a few times, then M twice. | The sheet drops again each time over the two balls, which reset with it; with M the sheet switches between matched and default settings as before. | ✅ |
+| 56 | Run `python tools/check.py` (editor closed). | Every step ok. | ✅ |
 
 ## Chunk 7: per-body sleep
 
@@ -178,8 +178,8 @@ HUD line in the other rigs ends in "PARKED".
 
 | # | Step | Expected | Pass? |
 |---|------|----------|-------|
-| 57 | Open **Soft Stress** (GPU), press Up to 16 balls and wait until they rest in the tray. Grab a ball on top (left mouse), lift it about half a metre above the pile and hold it there. | About 3 s after the others come to rest the info line shows "(15 parked)" and the bodies' time drops (blue line: about 21 ms to 8 ms per tick, or lower). The parked balls look exactly as they were. | |
-| 58 | Still holding it, lower the ball slowly onto the pile. | The parked count drops back before it touches (the balls it nears return to the solver, with one short hitch at most), and it presses into them and they move as before: no ball passes through another. | |
-| 59 | Release it and wait. | Everything settles and the bodies' time drops to almost nothing (the whole group asleep). Grab any ball: everything wakes as before. | |
-| 60 | Press Space (drop again) with 16 balls, then grab one ball and drag it around the tray floor in circles while the others rest. | Balls far from the dragged one park after about 3 s; balls it comes near return first and are pushed aside, never passed through. | |
-| 61 | Run `python tools/check.py` (editor closed). | Every step ok. | |
+| 57 | Open **Soft Stress** (GPU), press Up to 16 balls and wait until they rest in the tray. Grab a ball on top (left mouse), lift it about half a metre above the pile and hold it there. | About 3 s after the others come to rest the info line shows "(15 parked)" and the bodies' time drops (blue line: about 21 ms to 8 ms per tick, or lower). The parked balls look exactly as they were. | ✅ |
+| 58 | Still holding it, lower the ball slowly onto the pile. | The parked count drops back before it touches (the balls it nears return to the solver, with one short hitch at most), and it presses into them and they move as before: no ball passes through another. | ✅ |
+| 59 | Release it and wait. | Everything settles and the bodies' time drops to almost nothing (the whole group asleep). Grab any ball: everything wakes as before. | ✅ |
+| 60 | Press Space (drop again) with 16 balls, then grab one ball and drag it around the tray floor in circles while the others rest. | Balls far from the dragged one park after about 3 s; balls it comes near return first and are pushed aside, never passed through. | ✅ |
+| 61 | Run `python tools/check.py` (editor closed). | Every step ok. | ✅ |
