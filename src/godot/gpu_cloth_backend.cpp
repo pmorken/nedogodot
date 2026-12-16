@@ -101,14 +101,19 @@ private:
   std::shared_ptr<GpuReadbackMailbox> box_;
 };
 
+// The main device and its compiled kernels, kept until module unload: freed with the last solver,
+// a group rebuilding alone compiled its kernels again each time (about 18 ms).
+std::shared_ptr<nedo::gpu::Device> &main_device_cache() {
+  static std::shared_ptr<nedo::gpu::Device> cache;
+  return cache;
+}
+
 std::shared_ptr<nedo::gpu::Device> shared_main_device(String &error) {
-  static std::weak_ptr<nedo::gpu::Device> cache;
-  if (auto device = cache.lock()) {
-    return device;
+  std::shared_ptr<nedo::gpu::Device> &cache = main_device_cache();
+  if (!cache) {
+    cache = nedo::gpu::Device::main_device(error);
   }
-  std::shared_ptr<nedo::gpu::Device> device = nedo::gpu::Device::main_device(error);
-  cache = device;
-  return device;
+  return cache;
 }
 
 // One compiled shader per cull mode, shared by every body's materials: a new Shader per material
@@ -144,10 +149,11 @@ void request(nedo::gpu::Device &device, const nedo::gpu::Buffer &buffer,
 
 } // namespace
 
-void release_render_shaders() {
+void release_shared_gpu_resources() {
   for (Ref<Shader> &shader : render_shaders()) {
     shader.unref();
   }
+  main_device_cache().reset();
 }
 
 static bool check_renderer(String &error) {

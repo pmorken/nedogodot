@@ -37,7 +37,7 @@ void uninitialize_nedogodot_module(ModuleInitializationLevel p_level) {
   if (p_level != MODULE_INITIALIZATION_LEVEL_SCENE) {
     return;
   }
-  release_render_shaders();
+  release_shared_gpu_resources();
 }
 
 extern "C" {
