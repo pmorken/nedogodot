@@ -166,7 +166,14 @@ last state. `is_sleeping()`, `went_to_sleep` / `woke_up`; `can_sleep = false` tu
   or `external_acceleration` changes, it is grabbed, or on `wake_up()`, a settings change,
   `set_simulated_positions` or `set_attachments`. Changing anything else from a script (a collider's
   shape resource, say) does not wake it: call `wake_up()`.
-- Bodies sharing a solver sleep and wake together (and need the same `can_sleep` / `sleep_speed`).
+- Bodies sharing a solver need the same `can_sleep` / `sleep_speed`. They sleep together when all
+  rest; and a body that rests for 2.5 s while others keep moving is *parked*: taken out of the
+  shared solver (which then costs less: about 0.9 ms of GPU time per tick per 343-vertex ball) and
+  drawn where it stopped. It counts as asleep (`went_to_sleep`, `is_sleeping()`; stats `parked`,
+  and `group_parked` on the others). It is only parked while no moving body is near it, and is put
+  back (one solver rebuild, a few ms) when a moving body comes near, before they can touch, or when
+  disturbed as above. A resting pile parks together; a body touching one that keeps moving stays
+  in.
 - Resting cloth never quite stops (single vertices flicker at a few cm/s), which is why the threshold
   is not near zero; a sleeping body stops that flicker too.
 - `simulate_steps` follows the same rules: a sleeping body is not stepped unless disturbed.

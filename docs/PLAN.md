@@ -813,9 +813,10 @@ a second way to say the same thing; it can come later if per-scene solver settin
      no work either way). Test: `test_a_shadow_in_view_keeps_a_body_running` (a body 8 m left of
      the view, a low sun throwing its shadow into it; then a camera just beneath the floor looking
      up at the shadow freezes it, and one just above resumes it).
-   - *Per-body sleep inside a shared group:* a sleeping body leaves the solver and becomes a static
-     mesh collider (chunk 2; its triangles in DAT, chunk 5) for the bodies still awake, and wakes on
-     contact (chunk 6). Needs chunks 2, 5 and 6.
+   - *Per-body sleep inside a shared group:* first planned as a sleeping body leaving the solver
+     and becoming a static mesh collider for the bodies still awake, waking on contact. Done
+     differently (step 3 below): a parked body is no collider; awake members put it back before
+     they can reach it.
      *Measured first* (`measure/group_scaling.gd`: N resting 343-vertex balls, 15 iterations,
      gate off, so one moving body keeps the group iterating): a group costs about 7 ms of GPU time
      per tick plus 0.9 ms per body (1: 7.3, 4: 9.0, 16: 21.5, 64: 65 ms), so a sleeping body that
@@ -869,6 +870,28 @@ a second way to say the same thing; it can come later if per-scene solver settin
         sleeping for a while (2-3 s) is it taken out, in the background. A body that wakes soon
         costs nothing; one that keeps sleeping pays one background rebuild, then saves its share
         of every tick.
+        *Done, without step 2* (rebuilds now take 1-8 ms up to 16 balls, 44 ms at 64): a member
+        whose largest vertex speed stays below `sleep_speed` for `BodyGroup::kParkAfter` (2.5 s),
+        with nothing near it changing, while others keep the group awake, is *parked*: taken out
+        of the solver (rebuilt without it at the next tick, its state kept) and drawn where it
+        stopped (a GPU body keeps its render textures). It still belongs to the group and counts
+        as asleep (`went_to_sleep`, `is_sleeping()`). A parked body is not a collider for the
+        others: it parks only when no awake member is within twice the reach that wakes it
+        (query radius + 5 cm + 0.1 s of the member's motion: bounds read back late, and the
+        rebuild takes effect at the next tick), and is put back when an awake member comes within
+        that reach (and, in turn, the parked bodies near it), or when disturbed: its node moves, a
+        collider near it moves, appears or leaves, gravity changes, a grab, `wake_up()`,
+        `set_simulated_positions`. Members parked together (a resting pile) stay as they are with
+        each other. When the last awake member leaves, the parked ones are put back (then the
+        group sleeps as a whole). Each member's largest speed: exact on the CPU, a new
+        `member_speeds` kernel and an asynchronous readback on the GPU. Stats: `group_parked` (the
+        group), `parked` (a body). Tests: `test_a_quiet_body_parks_while_another_keeps_the_group_awake`,
+        `test_parked_bodies_return_when_the_last_awake_one_leaves` (both backends).
+        `measure/park_benefit.gd` (N balls 0.3 m apart, one kept awake; the two beside it stay
+        in): GPU ms per tick 4 balls 9.4 -> 5.3, 16 balls 21.2 -> 8.9, 32 balls 36.0 -> 7.9; the
+        quiet ones park 3.2 s after they land, in one rebuild (the longest frame then 81 ms at 32
+        balls, mostly the readback waiting for the GPU's queued 36 ms tick). New joiners also
+        avoid starting inside a parked body.
      Caching more of each body's pieces (the uploaded weights) and reusing buffers would make a
      rebuild cheaper still; later, if background rebuilds take too many frames.
    Not planned: half precision (accuracy, and Godot may not enable it), skipping network evaluations
