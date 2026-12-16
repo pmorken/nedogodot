@@ -1098,6 +1098,20 @@ the skinned-arm rig shows no penetration at the elbow.
    have a start and an end position per tick, lerped per vertex over the substeps; contact planes
    with the closest point's own motion (its triangle's corners, interpolated). GPU: vertices and
    nodes uploaded each tick. Measure skinning, refit and upload at 5K, 20K and 50K triangles.
+   *Done:* `skinning.h` (`skin_vertices`, normalised weights, any affine bone matrices);
+   `Collider::motion` (`MeshMotion`: each vertex's position at the tick's start and end, a key
+   for the GPU's slot) with `motion_start` / `motion_end` for the substep. One refit per tick
+   bounds both ends, so it holds every position in between and serves every substep; the mesh
+   keeps its rest pose's BVH layout. Pseudo-normals of a deforming mesh are computed where needed
+   from new topology lists in `ColliderMesh` (faces per edge, corners per vertex, in face order:
+   an undeformed mesh answers bit for bit as the rigid one). A plane's displacement is the
+   closest point's own material motion (its barycentric weights at the substep's start). GPU:
+   deforming `MeshPool` entries per collider key, of which only the nodes and vertices are
+   re-uploaded when a tick's motion arrives; `body_planes` reads a 12th collider vec4. Checks: a
+   kernel check (two motions of one mesh beside a rigid copy, then a second tick refreshed in
+   place) and a solver step check (a sheet on a swelling, rising, twisting ball); the step checks'
+   rounding sensitivity now nudges a deforming collider's vertices too, as the GPU rounds them
+   differently. Not in DAT yet (chunk 3). `measure/deforming_collider.gd`, see the findings.
 2. `NedoSkinnedCollider3D`: reads the `MeshInstance3D`, `Skeleton3D` and `Skin` (or a proxy mesh),
    excluded bones, margin, collision layer; found by the body groups; a reset for teleports and
    animation cuts (cloth must not be dragged across the jump). Rig `skinned_arm.tscn`.
@@ -1112,6 +1126,26 @@ the skinned-arm rig shows no penetration at the elbow.
    `panel_sewing.tscn`.
 6. Character rig and exit: the CC0 character and a dance loop, a dress and a jacket, HUD; a row in
    the scene benchmark; tuning (iterations, contact radii) against the exit target.
+
+**Findings so far**
+- *A skinned collider costs little on the CPU; no GPU skinning or refit kernel is needed:* a tube
+  of 8 bones with 8K cloth vertices within 3 cm of it (`measure/deforming_collider.gd`, ms per
+  tick on the dev machine, body_planes GPU ms per dispatch, i.e. per substep):
+
+  | Triangles | Skin (worker pool) | Refit | Pack + upload | Uploaded | body_planes deforming / rigid |
+  |----------:|-------------------:|------:|--------------:|---------:|------------------------------:|
+  | 4,970 | 0.06 | 0.09 | 0.03 | 197 KB | 0.37 / 0.27 |
+  | 19,880 | 0.08 | 0.27 | 0.17 | 787 KB | 0.80 / 0.67 |
+  | 49,950 | 0.12 | 0.65 | 0.77 | 1.8 MB | 1.05 / 0.81 |
+
+  The rigid column is a mesh built at the same pose (a fresh BVH). A deforming mesh costs 25-35%
+  more per dispatch (interpolated corners, a refitted BVH); neither the vertex layout nor the
+  normals are the cost (storing each face's corners side by side, or skipping the edge and vertex
+  normals, changed nothing). A first measurement showed the deforming mesh 3-5 times slower: its
+  query points were sampled around the rest pose, far from the bent tube.
+- *Every mesh collider's contact planes cost GPU time per substep:* 0.3-0.8 ms per dispatch for 8K
+  cloth vertices near a 5K-50K triangle mesh, deforming or not, so a proxy of 5-10K triangles is
+  the sensible default for characters (an open question below).
 
 **Open questions**
 - *Fast-moving characters*: a character running or in a vehicle drags its clothes through world
