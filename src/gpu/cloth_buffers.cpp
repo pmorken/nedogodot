@@ -61,7 +61,7 @@ bool is_moving(const Collider &c) { return c.shape == ColliderShape::Mesh && c.m
 
 // Deforming entries: one per distinct (key, mesh); a key of 0 is matched by its motion instead.
 bool same_entry(const MeshPool::Moving &m, const Collider &c) {
-  return m.mesh == c.mesh.get() && (c.motion->key != 0 ? m.key == c.motion->key : m.motion == c.motion.get());
+  return m.mesh == c.mesh && (c.motion->key != 0 ? m.key == c.motion->key : m.motion == c.motion);
 }
 
 std::vector<const Collider *> distinct_moving(const std::vector<Collider> &colliders) {
@@ -110,8 +110,8 @@ void pack_motion(std::vector<float> &data, const MeshPool::Moving &m, const Mesh
 void append_moving(MeshPool &pool, const Collider &c) {
   const ColliderMesh &mesh = *c.mesh;
   MeshPool::Moving m;
-  m.mesh = &mesh;
-  m.motion = c.motion.get();
+  m.mesh = c.mesh;
+  m.motion = c.motion;
   m.key = c.motion->key;
   std::vector<float> &data = pool.data;
   const auto vec4s = [&] { return static_cast<uint32_t>(data.size() / 4); };
@@ -205,8 +205,8 @@ void MeshPool::update_motions(const std::vector<Collider> &colliders,
   const std::vector<const Collider *> now = distinct_moving(colliders);
   for (size_t i = 0; i < now.size() && i < moving.size(); ++i) {
     Moving &m = moving[i];
-    if (m.motion != now[i]->motion.get()) {
-      m.motion = now[i]->motion.get();
+    if (m.motion != now[i]->motion) {
+      m.motion = now[i]->motion;
       pack_motion(data, m, *m.motion);
       ranges.emplace_back(m.dynamic_begin, m.dynamic_end);
     }

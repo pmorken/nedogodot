@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -68,11 +69,13 @@ struct MeshPool {
   std::vector<uint32_t> node_offsets;       // vec4 index of each rigid mesh's first node
   std::vector<uint32_t> face_offsets;       // vec4 index of each rigid mesh's first face
   struct Moving {
-    const ColliderMesh *mesh = nullptr;
-    const MeshMotion *motion = nullptr; // the one packed
-    uint64_t key = 0;                   // MeshMotion::key
-    uint32_t header = 0;                // vec4 index of the entry's header
-    uint32_t dynamic_begin = 0;         // vec4 range refreshed every tick: nodes and vertices
+    // Held, not only compared: a freed mesh or motion could otherwise come back at the same address
+    // with other contents (a skinned collider renews its motion every tick, its mesh on a rebuild).
+    std::shared_ptr<const ColliderMesh> mesh;
+    std::shared_ptr<const MeshMotion> motion; // the one packed
+    uint64_t key = 0;                         // MeshMotion::key
+    uint32_t header = 0;                      // vec4 index of the entry's header
+    uint32_t dynamic_begin = 0;               // vec4 range refreshed every tick: nodes and vertices
     uint32_t dynamic_end = 0;
   };
   std::vector<Moving> moving; // deforming mesh colliders, in order of first use

@@ -108,6 +108,15 @@ public:
   [[nodiscard]] GpuSimulation *gpu() const { return gpu_.get(); }
 
 private:
+  // Where a collider is this tick: its shape's transform, or a skinned collider's motion serial
+  // (which changes whenever its vertices move).
+  struct ColliderPose {
+    Transform3D xform;
+    uint64_t serial = 0;
+    [[nodiscard]] bool same(const ColliderPose &o) const {
+      return serial == o.serial && xform.is_equal_approx(o.xform);
+    }
+  };
   struct Placed {
     NedoDeformable3D *body = nullptr;
     size_t offset = 0;
@@ -116,11 +125,11 @@ private:
   // A parked member: where it stopped, and what it would notice changing.
   struct Parked {
     NedoDeformable3D *body = nullptr;
-    AABB box;                                           // world bounds where it stopped
-    Transform3D node;                                   // its node's transform when parked
-    bool baseline = false;                              // `near` taken (the tick after parking)
-    std::vector<std::pair<uint64_t, Transform3D>> near; // colliders near it then (sorted ids)
-    std::vector<uint64_t> near_now;                     // colliders near it this tick (sorted)
+    AABB box;                                            // world bounds where it stopped
+    Transform3D node;                                    // its node's transform when parked
+    bool baseline = false;                               // `near` taken (the tick after parking)
+    std::vector<std::pair<uint64_t, ColliderPose>> near; // colliders near it then (sorted ids)
+    std::vector<uint64_t> near_now;                      // colliders near it this tick (sorted)
   };
 
   [[nodiscard]] bool accepts(const NedoDeformable3D *body) const;
@@ -209,8 +218,8 @@ private:
   std::vector<TickBody> tick_bodies_;
   std::vector<nedo::Collider> colliders_;
   std::vector<nedo::DatBody> dat_bodies_;
-  std::unordered_map<uint64_t, Transform3D> collider_previous_;
-  std::unordered_map<uint64_t, Transform3D> collider_current_;
+  std::unordered_map<uint64_t, ColliderPose> collider_previous_;
+  std::unordered_map<uint64_t, ColliderPose> collider_current_;
   Dictionary stats_;
 
   bool sleeping_ = false;

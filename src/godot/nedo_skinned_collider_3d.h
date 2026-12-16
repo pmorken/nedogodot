@@ -1,0 +1,146 @@
+// NedoSkinnedCollider3D: a collider that follows a skinned MeshInstance3D (a character's body, or a
+// lower-resolution proxy skinned to the same skeleton). Godot has no skinned collision shape, so
+// this node is found like the CollisionShape3Ds are: by its collision_layer against each body's
+// collision_mask.
+//
+// Godot skins in its renderer and that result cannot be read back, so the node skins its own copy
+// (linear blend skinning on the CPU, from the Skeleton3D's bone poses and the Skin's bind poses)
+// when a body steps and the pose changed since the last time (a sample; bodies sharing the
+// collider share it). The cloth sees each connected part of the mesh as a mesh collider whose
+// vertices move from the sample its body saw at the last tick to the current one, interpolated per
+// vertex over the substeps. Vertices at the same position (UV and normal seams) are welded.
+//
+// The pose is read when a body steps, so animations should run in the physics process
+// (AnimationMixer.callback_mode_process = Physics); otherwise the collider is a tick behind or
+// ahead of what is drawn. reset() (teleports, animation cuts) makes the next tick start from the
+// new pose instead of sweeping the cloth across the jump; so does a body that missed a sample (two
+// pose changes between its ticks).
+// Triangles whose corners mostly follow excluded_bones (or their children) are left out of contact,
+// such as the hands (upstream's exclude_hand_contact).
+//
+// Not in DAT yet: a fast limb can still pass through cloth (Phase 5 chunk 3).
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+#include <godot_cpp/classes/mesh.hpp>
+#include <godot_cpp/classes/node3d.hpp>
+#include <godot_cpp/classes/skin.hpp>
+#include <godot_cpp/variant/node_path.hpp>
+#include <godot_cpp/variant/packed_int32_array.hpp>
+#include <godot_cpp/variant/packed_string_array.hpp>
+#include <godot_cpp/variant/packed_vector3_array.hpp>
+
+#include "collider_mesh.h"
+#include "skinning.h"
+
+namespace godot {
+
+class MeshInstance3D;
+class Skeleton3D;
+
+class NedoSkinnedCollider3D : public Node3D {
+  GDCLASS(NedoSkinnedCollider3D, Node3D)
+
+public:
+  // One connected part of the collider at this tick.
+  struct Part {
+    std::shared_ptr<const nedo::ColliderMesh> mesh;
+    std::shared_ptr<const nedo::MeshMotion> motion;
+  };
+
+  NedoSkinnedCollider3D() = default;
+  ~NedoSkinnedCollider3D() override = default;
+
+  void set_mesh_instance(const NodePath &path);
+  [[nodiscard]] NodePath get_mesh_instance() const { return mesh_instance_path_; }
+  void set_collision_layer(uint32_t layer) { collision_layer_ = layer; }
+  [[nodiscard]] uint32_t get_collision_layer() const { return collision_layer_; }
+  void set_margin(float margin) { margin_ = margin; }
+  [[nodiscard]] float get_margin() const { return margin_; }
+  void set_excluded_bones(const PackedStringArray &bones);
+  [[nodiscard]] PackedStringArray get_excluded_bones() const { return excluded_bones_; }
+  void set_enabled(bool enabled) { enabled_ = enabled; }
+  [[nodiscard]] bool is_enabled() const { return enabled_; }
+
+  // The next tick starts from the pose of that tick: the collider jumps there without dragging
+  // cloth along.
+  void reset();
+  // World positions of the collider's (welded) vertices at the current pose, and its triangles (three
+  // indices each, wound counter-clockwise seen from outside), every part together.
+  [[nodiscard]] PackedVector3Array get_skinned_vertices();
+  [[nodiscard]] PackedInt32Array get_triangles();
+  [[nodiscard]] int64_t get_part_count();
+  // Why the collider is not working ("" when it is).
+  [[nodiscard]] String get_error();
+
+  PackedStringArray _get_configuration_warnings() const override;
+
+  // For BodyGroup: the current sample (skins if the pose changed), and its number, which changes
+  // whenever the collider moves (or resets, or is rebuilt), not while it stands still; 0 when
+  // disabled or broken.
+  uint64_t sample();
+  // The parts moving from sample `seen` (the one a body saw at its last tick) to the current one:
+  // still at the current pose when `seen` is not the sample just before (a jump, a first tick).
+  // Call sample() first. Empty when disabled or broken.
+  const std::vector<Part> &tick_parts(uint64_t seen);
+
+protected:
+  static void _bind_methods();
+  void _notification(int what);
+
+private:
+  struct Source {
+    std::vector<nedo::Vec3> rest; // welded vertices, mesh space
+    nedo::SkinWeights weights;    // per welded vertex, bind indices
+    std::vector<std::array<int32_t, 3>> triangles;
+    std::vector<int32_t> bind_bones; // skeleton bone of each bind
+    std::vector<Transform3D> bind_poses;
+    struct PartSource {
+      std::vector<int32_t> vertices; // welded ids, in the part's order
+      std::shared_ptr<const nedo::ColliderMesh> mesh;
+    };
+    std::vector<PartSource> parts;
+  };
+
+  [[nodiscard]] MeshInstance3D *mesh_instance_node() const;
+  [[nodiscard]] Skeleton3D *skeleton_node() const;
+  // Rebuilds the source when the mesh, skin, skeleton or settings changed; false if broken.
+  bool ensure_source();
+  bool build_source(MeshInstance3D *instance, Skeleton3D *skeleton);
+  void fail(const String &message);
+  void build_parts(std::vector<Part> &out, const std::vector<nedo::Vec3> &from) const;
+
+  NodePath mesh_instance_path_;
+  uint32_t collision_layer_ = 1;
+  float margin_ = 0.0F;
+  PackedStringArray excluded_bones_;
+  bool enabled_ = true;
+
+  // What the source was built from.
+  bool dirty_ = true;
+  uint64_t built_instance_ = 0;
+  uint64_t built_mesh_ = 0;
+  uint64_t built_skin_ = 0;
+  uint64_t built_skeleton_ = 0;
+  int64_t built_bones_ = -1;
+  Ref<Skin> rest_skin_; // when the instance has no Skin: the skeleton's rest, as Godot uses
+  std::unique_ptr<Source> source_;
+  String error_;
+  String warned_;
+
+  // Samples: numbered from 2, skipping one after a jump (so that no body sees it as a step).
+  bool sampled_ = false;
+  bool reset_ = false;
+  uint64_t sample_ = 0;
+  std::vector<nedo::Affine> bones_; // world matrix per bind, this sample
+  std::vector<nedo::Vec3> current_; // welded world positions, this sample
+  std::vector<nedo::Vec3> last_;    // the sample before (sample_ - 1)
+  std::vector<Part> moving_;        // last_ to current_, built when first asked for
+  std::vector<Part> still_;         // current_ to current_, built when first asked for
+};
+
+} // namespace godot

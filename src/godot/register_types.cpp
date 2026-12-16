@@ -13,6 +13,7 @@
 #include "nedo_gpu_dat_demo.h"
 #include "nedo_gpu_diagnostics.h"
 #include "nedo_grabber.h"
+#include "nedo_skinned_collider_3d.h"
 #include "nedo_soft_body_3d.h"
 #include "nedo_tet_demo.h"
 
@@ -31,6 +32,7 @@ void initialize_nedogodot_module(ModuleInitializationLevel p_level) {
   GDREGISTER_CLASS(NedoGpuDatDemo);
   GDREGISTER_CLASS(NedoTetDemo);
   GDREGISTER_CLASS(NedoGrabber);
+  GDREGISTER_CLASS(NedoSkinnedCollider3D);
 }
 
 void uninitialize_nedogodot_module(ModuleInitializationLevel p_level) {

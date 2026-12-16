@@ -26,6 +26,7 @@
 #include "godot_parallel.h"
 #include "gpu_cloth_backend.h"
 #include "nedo_deformable_3d.h"
+#include "nedo_skinned_collider_3d.h"
 #include "ray_pick.h"
 #include "tet_model.h"
 
@@ -211,16 +212,21 @@ bool shape_to_collider(const Ref<Shape3D> &shape, nedo::Collider &out) {
   return false;
 }
 
-void collect_shapes(Node *node, uint32_t mask, std::vector<CollisionShape3D *> &out) {
+void collect_shapes(Node *node, uint32_t mask, std::vector<CollisionShape3D *> &out,
+                    std::vector<NedoSkinnedCollider3D *> &skinned) {
   if (auto *shape = Object::cast_to<CollisionShape3D>(node)) {
     const auto *owner = Object::cast_to<CollisionObject3D>(shape->get_parent());
     if (owner != nullptr && (owner->get_collision_layer() & mask) != 0 && !shape->is_disabled() &&
         shape->get_shape().is_valid()) {
       out.push_back(shape);
     }
+  } else if (auto *collider = Object::cast_to<NedoSkinnedCollider3D>(node)) {
+    if ((collider->get_collision_layer() & mask) != 0 && collider->is_enabled()) {
+      skinned.push_back(collider);
+    }
   }
   for (int64_t i = 0; i < node->get_child_count(); ++i) {
-    collect_shapes(node->get_child(static_cast<int32_t>(i)), mask, out);
+    collect_shapes(node->get_child(static_cast<int32_t>(i)), mask, out, skinned);
   }
 }
 
@@ -765,7 +771,7 @@ bool BodyGroup::disturbed() const {
     const auto previous = collider_previous_.find(id);
     const auto current = collider_current_.find(id);
     if (previous == collider_previous_.end() || current == collider_current_.end() ||
-        !previous->second.is_equal_approx(current->second)) {
+        !previous->second.same(current->second)) {
       return true;
     }
   }
@@ -896,7 +902,7 @@ bool BodyGroup::member_disturbed(const NedoDeformable3D *member) const {
     const auto previous = collider_previous_.find(entry.shape_id);
     const auto current = collider_current_.find(entry.shape_id);
     const bool moved = previous == collider_previous_.end() || current == collider_current_.end() ||
-                       !previous->second.is_equal_approx(current->second);
+                       !previous->second.same(current->second);
     if (moved && nedo::collider_near(entry.collider, lo, hi, kNearMargin)) {
       return true;
     }
@@ -1029,7 +1035,7 @@ bool BodyGroup::unpark_disturbed() {
     for (size_t k = 0; !disturbed && k < p.near.size(); ++k) {
       const auto current = collider_current_.find(p.near[k].first);
       disturbed = p.near[k].first != p.near_now[k] || current == collider_current_.end() ||
-                  !current->second.is_equal_approx(p.near[k].second);
+                  !current->second.same(p.near[k].second);
     }
     wake[i] = disturbed;
   }
@@ -1306,26 +1312,52 @@ void BodyGroup::gather_colliders(double f0, double f1) {
     const nedo::Vec3 lo = to_nedo(near.position);
     const nedo::Vec3 hi = to_nedo(near.position + near.size);
     std::vector<CollisionShape3D *> shapes;
-    collect_shapes(in_tree->get_tree()->get_root(), members_[0]->collision_mask_, shapes);
+    std::vector<NedoSkinnedCollider3D *> skinned;
+    collect_shapes(in_tree->get_tree()->get_root(), members_[0]->collision_mask_, shapes, skinned);
     std::vector<nedo::Collider> built;
     for (Parked &p : parked_) {
       p.near_now.clear();
+    }
+    const auto note_parked_near = [this](const nedo::Collider &c, uint64_t id) {
+      for (Parked &p : parked_) {
+        if (nedo::collider_near(c, to_nedo(p.box.position), to_nedo(p.box.position + p.box.size), kNearMargin)) {
+          p.near_now.push_back(id);
+        }
+      }
+    };
+    // Skinned colliders: their vertices move in world space (identity poses); not in DAT yet.
+    for (NedoSkinnedCollider3D *node : skinned) {
+      const auto id = static_cast<uint64_t>(node->get_instance_id());
+      // The motion from the sample this group saw at its last tick (a still pose after a gap).
+      const uint64_t sample = node->sample();
+      const auto seen = collider_previous_.find(id);
+      const std::vector<NedoSkinnedCollider3D::Part> &parts =
+          node->tick_parts(seen != collider_previous_.end() ? seen->second.serial : 0);
+      collider_current_[id] = {Transform3D(), sample};
+      for (const NedoSkinnedCollider3D::Part &part : parts) {
+        nedo::Collider c;
+        c.shape = nedo::ColliderShape::Mesh;
+        c.mesh = part.mesh;
+        c.motion = part.motion;
+        c.cull_distance = kMeshCullDistance;
+        c.margin = node->get_margin();
+        note_parked_near(c, id);
+        if (!bounded || nedo::collider_near(c, lo, hi, kNearMargin)) {
+          tick_colliders_.push_back({id, id, c});
+        }
+      }
     }
     for (CollisionShape3D *shape : shapes) {
       const Transform3D xform = shape->get_global_transform();
       const uint64_t id = shape->get_instance_id();
       const Node *owner = shape->get_parent();
       const uint64_t owner_id = owner != nullptr ? static_cast<uint64_t>(owner->get_instance_id()) : 0;
-      collider_current_[id] = xform;
+      collider_current_[id] = {xform, 0};
       shape_to_colliders(shape->get_shape(), built);
       int body = -1;
       for (nedo::Collider &c : built) {
         c.current = to_nedo(xform);
-        for (Parked &p : parked_) {
-          if (nedo::collider_near(c, to_nedo(p.box.position), to_nedo(p.box.position + p.box.size), kNearMargin)) {
-            p.near_now.push_back(id);
-          }
-        }
+        note_parked_near(c, id);
         if (!bounded || nedo::collider_near(c, lo, hi, kNearMargin)) {
           if (in_dat && body < 0) {
             // The whole shape (every part) goes into DAT once any part is near.
@@ -1346,18 +1378,25 @@ void BodyGroup::gather_colliders(double f0, double f1) {
     }
   }
   for (const TickCollider &entry : tick_colliders_) {
-    const Transform3D &current = collider_current_[entry.shape_id];
-    const auto prev_it = collider_previous_.find(entry.shape_id);
-    const Transform3D previous = prev_it != collider_previous_.end() ? prev_it->second : current;
     nedo::Collider collider = entry.collider;
+    if (collider.motion) {
+      // A skinned collider: its vertices move over the tick; this substep covers [f0, f1] of it.
+      collider.motion_start = static_cast<float>(f0);
+      collider.motion_end = static_cast<float>(f1);
+      colliders_.push_back(collider);
+      continue;
+    }
+    const Transform3D &current = collider_current_[entry.shape_id].xform;
+    const auto prev_it = collider_previous_.find(entry.shape_id);
+    const Transform3D previous = prev_it != collider_previous_.end() ? prev_it->second.xform : current;
     collider.previous = to_nedo(previous.interpolate_with(current, static_cast<real_t>(f0)));
     collider.current = to_nedo(previous.interpolate_with(current, static_cast<real_t>(f1)));
     colliders_.push_back(collider);
   }
   for (const TickBody &entry : tick_bodies_) {
-    const Transform3D &current = collider_current_[entry.shape_id];
+    const Transform3D &current = collider_current_[entry.shape_id].xform;
     const auto prev_it = collider_previous_.find(entry.shape_id);
-    const Transform3D previous = prev_it != collider_previous_.end() ? prev_it->second : current;
+    const Transform3D previous = prev_it != collider_previous_.end() ? prev_it->second.xform : current;
     nedo::DatBody body;
     body.key = entry.shape_id;
     body.mesh = entry.mesh;
