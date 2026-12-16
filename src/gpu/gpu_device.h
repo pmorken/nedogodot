@@ -92,6 +92,11 @@ public:
   [[nodiscard]] uint64_t dispatch_count() const { return dispatch_count_; }
   void count_dispatch() { ++dispatch_count_; }
 
+  // Compute lists open (Commands): buffers cannot be updated or cleared meanwhile.
+  [[nodiscard]] bool in_compute_list() const { return open_lists_ > 0; }
+  void list_opened() { ++open_lists_; }
+  void list_closed() { --open_lists_; }
+
 private:
   Device(godot::RenderingDevice *rd, bool owned) : rd_(rd), owned_(owned) {}
 
@@ -101,6 +106,7 @@ private:
   std::map<std::vector<int64_t>, godot::RID> uniform_sets_;
   std::unique_ptr<Buffer> placeholder_;
   uint64_t dispatch_count_ = 0;
+  int open_lists_ = 0;
   struct Retired {
     uint64_t frame = 0; // Engine frames drawn when retired
     std::shared_ptr<void> resource;

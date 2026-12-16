@@ -233,12 +233,18 @@ RID Device::uniform_set(const Kernel &kernel, const std::vector<const Buffer *> 
 // ------------------------------------------------------------------------------------------------
 
 Buffer::Buffer(Device &device, uint32_t bytes, const void *data, bool indirect_args)
-    : device_(&device), size_(std::max(bytes, kMinBufferBytes)) {
+    : device_(&device), size_((std::max(bytes, kMinBufferBytes) + 3U) & ~3U) {
+  const uint64_t usage = indirect_args ? RenderingDevice::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT : 0;
+  if ((data == nullptr || bytes == 0) && !device.in_compute_list()) {
+    // Zeroed on the device (a solver's buffers run to tens of MB: no zeros built and uploaded).
+    rid_ = device.rd()->storage_buffer_create(size_, PackedByteArray(), usage);
+    device.rd()->buffer_clear(rid_, 0, size_);
+    return;
+  }
   PackedByteArray initial = to_bytes(nullptr, size_);
   if (data != nullptr && bytes > 0) {
     std::memcpy(initial.ptrw(), data, bytes);
   }
-  const uint64_t usage = indirect_args ? RenderingDevice::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT : 0;
   rid_ = device.rd()->storage_buffer_create(size_, initial, usage);
 }
 
@@ -356,6 +362,7 @@ void Texture::release() {
 // ------------------------------------------------------------------------------------------------
 
 Commands::Commands(Device &device) : device_(device), list_(device.rd()->compute_list_begin()) {
+  device.list_opened();
   device.release_retired();
 }
 
@@ -364,6 +371,7 @@ Commands::Commands(Device &device, std::vector<uint32_t> *grids) : device_(devic
 Commands::~Commands() {
   if (grids_ == nullptr) {
     device_.rd()->compute_list_end();
+    device_.list_closed();
   }
 }
 
