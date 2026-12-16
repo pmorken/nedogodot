@@ -1014,20 +1014,151 @@ a second way to say the same thing; it can come later if per-scene solver settin
 
 ## Phase 5: Characters
 
-Skinned-mesh colliders (GPU skinning from `Skeleton3D` poses, reusing Phase 4's mesh queries and
-collider triangles in DAT), bone attachments, and stitching energy.
-Rig: Mixamo-style character with a dress and a jacket, looping dance animation.
+**Deliverables**
+- Skinned-mesh colliders: a `NedoSkinnedCollider3D` node that follows a skinned `MeshInstance3D`
+  (its `Skeleton3D` pose, `Skin` bind poses, bone weights), or a lower-resolution proxy mesh skinned
+  to the same skeleton. The cloth sees it as a mesh collider whose vertices move every tick: contact
+  planes against the deformed mesh, interpolated per vertex over the substeps, and its triangles in
+  DAT so that cloth cannot pass through a limb, however fast. Bones can be excluded (hands, as
+  upstream's `exclude_hand_contact`).
+- Surface attachments: cloth (or soft body) vertices bound to a point on a skinned collider's
+  surface (a triangle, barycentric weights and an offset in the triangle's frame, as upstream's body
+  attachments), so a waistband or a collar stays where it was put. Built on Phase 4's attachment
+  springs, with targets updated every substep.
+- Garments from panels: a cloth's rest shape taken from its UVs (the sewing pattern, in metres),
+  so a garment modelled in 3D keeps its pattern's proportions; vertices split only by UV seams are
+  welded. Stitching energy (upstream's `StitchEnergy`: a vertex pulled onto a point of an edge,
+  `x_i - (x_j + r (x_k - x_j))`, stiffness 10-1000), for panels that start apart and are sewn
+  together by the simulation, and its contact filter (stitched vertices count as one).
+- Garments run in shared solvers with everything else (stitches merge like the contact filter
+  keys).
+
+**Automated tests**: linear blend skinning against a hand computation and against Godot's own
+pose on a test skeleton; a refitted BVH answers closest-point queries exactly as a rebuilt one;
+deforming-mesh contact planes against brute force, and on the GPU against the CPU; a deforming
+collider in DAT against upstream's `JointBody` with a synthetic body (golden), and a sweep test (an
+elbow folding inside a sleeve leaves no intersection); attachment targets against upstream's
+`attachment_targets` (golden); stitch energy and gradient against upstream (golden) and finite
+differences, on the GPU against the CPU; the stitch contact filter against upstream's
+`stitch_contact_filter_keys` (golden); a flat panel's UV rest gives the same model as its 3D rest.
+Goldens use synthetic bodies (upstream's character scenes are SMPL-derived and non-commercial, so
+no fixture comes from them).
+
+**Manual tests / rigs**: `rigs/skinned_arm.tscn` (a procedural two-bone arm bending and twisting
+inside a sleeve attached at the shoulder; no assets), `rigs/panel_sewing.tscn` (flat panels placed
+around a mannequin and sewn into a skirt by stitches, upstream's "unseen stitching" case),
+`rigs/character_dress.tscn` (a CC0 character looping a dance, in a dress and a short jacket over
+it: two layers).
+
+**Exit**: the character rig loops its animation with no cloth inside the body (bar excluded
+bones), no intersections between or within the garments, and the garments staying on; its frame
+time measured and recorded (target: 30 fps or better on the dev GPU with about 8K cloth vertices);
+the skinned-arm rig shows no penetration at the elbow.
+
+**How upstream does it** (5f9e94f)
+- *Body motion*: no skinning in the solver. A scene's body is a sequence of precomputed vertex
+  positions per frame (SMPL, `body.npz`), linearly interpolated in time (`Scene.body_at`); the
+  solver sees it as a mesh collider whose vertices move (BVH refit) and, in its body-motion scenes
+  (Franka, kick), as `BodyDAT` triangles truncated per vertex (the copy deforms). Hands can be left
+  out of contact (`body_triangles_without_hands`). Body contact radius 2-5 mm, stiffness
+  1000-2000; 1/300 s steps.
+- *Attachments* (`scene.attachment_targets`): cloth vertex ids, each with a body triangle, its
+  barycentric weights and an offset in the frame (first edge, normal x first edge, normal); the
+  target is the triangle point plus the rotated offset, refreshed per step; a spring of stiffness
+  1000 (basketball, breakdancing, kick).
+- *Stitches* (`energy/stitch.py`, `scene.py`): rows (i, j, k, r); rest panels are 2D patterns
+  aligned rigidly to their 3D starting placement per panel (`place_panels`, Kabsch). Stiffness 10
+  (rumba, panels drawn slowly together) to 1000 (kick). The contact filter groups vertices joined
+  by end-point stitches (r = 0 or 1) and adds stitched mid-edge vertices to their edges' and faces'
+  neighbourhoods (`stitch_contact_filter_keys`), so a seam does not count as a contact.
+- The network has never seen stitches (README: "unseen stitching energy"); it still converges.
+
+**Decisions**
+- *Our own skinning, on the CPU first.* Godot skins in its renderer, and that buffer cannot be read
+  back. The collider runs linear blend skinning from the bone poses at the physics tick (blend
+  shapes later), refits its BVH on the CPU and uploads vertices and nodes. A proxy of 5-10K
+  triangles should take well under a millisecond; a GPU skinning and refit kernel comes only if
+  measured too slow. Animations should run in the physics process
+  (`AnimationMixer.callback_mode_process = PHYSICS`), or the pose lags a tick; the node warns.
+- *A node, not a shape.* Godot has no skinned collision shape, so `NedoSkinnedCollider3D` is found
+  like the `CollisionShape3D`s (by collision layer, against the bodies' mask), and holds its own
+  mesh data.
+- *Welded seams before stitches.* A garment modelled in 3D, split only by UV seams, is welded by
+  position and each triangle takes its rest shape from its UVs (the model already stores rest per
+  triangle: `dm_inverse`; bending rests flat). No stitch energy is needed and the seam is exact.
+  Stitches are for panels that start apart (and for Phase 6's sewing tools).
+- *Assets.* The character is CC0 (for example from Quaternius's packs, with animations) and
+  committed with its licence in `THIRD_PARTY_NOTICES.md`; garments come from a generator script
+  (`tools/examples/make_garments.py`). Upstream's example sequences may be used locally to compare
+  behaviour, never committed.
+
+**Chunks** (one checklist section each in `docs/manual-tests/phase5.md`)
+1. Deforming mesh colliders (core and GPU): linear blend skinning in `src/core`; `ColliderMesh`
+   refit (topology kept, bounds and pseudo-normals recomputed); a collider shape whose vertices
+   have a start and an end position per tick, lerped per vertex over the substeps; contact planes
+   with the closest point's own motion (its triangle's corners, interpolated). GPU: vertices and
+   nodes uploaded each tick. Measure skinning, refit and upload at 5K, 20K and 50K triangles.
+2. `NedoSkinnedCollider3D`: reads the `MeshInstance3D`, `Skeleton3D` and `Skin` (or a proxy mesh),
+   excluded bones, margin, collision layer; found by the body groups; a reset for teleports and
+   animation cuts (cloth must not be dragged across the jump). Rig `skinned_arm.tscn`.
+3. Deforming colliders in DAT: each vertex of the copy truncated separately, as upstream (the
+   rigid copy of Phase 4 is held back as a whole); contact planes against the copy; Phase 4's
+   "inert until clear of the cloth" rule carries over. Golden against `JointBody`; elbow sweep test.
+4. Surface attachments: binding vertices to the nearest collider triangle at bind time; the API
+   (`attach_to` a collider; vertices from a vertex colour channel, as pins use red, or from a list);
+   targets per substep on CPU and GPU. Soft bodies can attach too (a pad that jiggles on a bone).
+5. Garments: UV rest with welded seams; stitch energy (CPU, GPU, golden); the stitch contact filter
+   (golden), cached per body as the contact filter is; `set_stitches`; the garment generator. Rig
+   `panel_sewing.tscn`.
+6. Character rig and exit: the CC0 character and a dance loop, a dress and a jacket, HUD; a row in
+   the scene benchmark; tuning (iterations, contact radii) against the exit target.
+
+**Open questions**
+- *Fast-moving characters*: a character running or in a vehicle drags its clothes through world
+  space at full speed. Many engines simulate in the character's space and pass on only part of its
+  acceleration ("inertia scale"); NeDO's predict step could take a frame's acceleration instead of
+  world gravity alone. Decide after the character rig runs.
+- *Proxy or render mesh*: game characters have 20-50K triangles; a proxy is cheaper and smoother to
+  collide against but must be authored. Chunk 1's measurements decide the default.
+- *Penetrating poses*: animations often push limbs into the body (an arm through the torso). Cloth
+  caught between two body parts that cross cannot be resolved without intersection; DAT will hold
+  the body copy back instead. How visible that is decides whether we need per-bone exclusion pairs.
 
 ## Phase 6: Editor tools
 
 Stitch panels into a garment, drape/settle in the editor and save the result, and bake to a vertex
 animation texture for low-end playback.
 
+## Later: inelastic contact, compression and fracture
+
+Not scheduled; notes for a future phase. None of it is in upstream's code. Each is a new energy or
+a topology change; the learned optimizer only proposes steps on the energy we hand it, so new
+energies need no retraining (as tets and stitches showed), though fine-tuning against them becomes
+possible with upstream's self-supervised training (see "Upstream sync").
+- *Inelastic collisions* (bodies that land without bouncing, or bounce a set amount): implicit
+  Euler already loses energy, but the amount depends on the step and iteration count, not on a
+  material. A contact damping term (a dissipation potential on the normal velocity of each contact,
+  lagged like friction) would give a restitution setting per body or collider. Check first how
+  close the convergence gate and sleep already get to "no bounce".
+- *Compression (plasticity)*: dents that stay. A plastic rest state per element: when a tet's (or
+  triangle's) deformation passes a yield limit, its rest shape (`dm_inverse`) moves towards the
+  deformed one, between steps, so the energy stays smooth within a step. Includes crushable
+  volumes (a can, foam) and cloth that keeps creases. Volume loss must stay bounded (tets near
+  inversion are already guarded by Stable Neo-Hookean). If "compression" means compression
+  resistance instead (cloth that buckles rather than shrinks), that is a material setting
+  (`tri_ka` against `tri_ke`), not new physics.
+- *Fracture and tearing*: elements whose strain passes a threshold are removed, or their vertices
+  split along the crack. That changes the model, the contact filter and the graph, so it costs a
+  rebuild (1-44 ms now, Phase 4 chunk 7; the background rebuild would hide it). New crack faces
+  start touching, so the pairs across a fresh crack must be excluded until they separate, like a
+  collider that joins DAT across cloth (Phase 4 chunk 5). Render meshes embedded in tets need
+  their cut faces generated. Start with cloth tearing (simplest topology), then tets.
+
 ## Out of scope
 
 Training our own weights (upstream released its training code on 2026-12-08; see "Upstream sync";
-fine-tuning may become useful for new materials), tearing/plasticity/fracture (not in upstream's
-code), two-way coupling into Jolt rigid bodies (maybe later).
+fine-tuning may become useful for new materials), two-way coupling into Jolt rigid bodies (maybe
+later).
 
 ## Licensing
 
