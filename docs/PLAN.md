@@ -851,6 +851,13 @@ a second way to say the same thing; it can come later if per-scene solver settin
         cached by its mesh, rest positions and settings (16 balls 68 -> 29 ms, 64 balls 0.24 ->
         0.07 s; test "a merged model's contact filter is its bodies' filters"). Start-up of 64
         balls 0.64 -> 0.40 s (identical balls at different positions do not share a cache entry).
+        *Found while profiling step 2:* the shared main device was held through a weak pointer,
+        so a group rebuilding with no other GPU simulation alive freed it with the old solver and
+        compiled every kernel again (about 18 ms). It is now kept until module unload. Rebuilds: 2
+        balls 22 -> 1.2 ms, 16 balls 29 -> 7.7 ms, 64 balls 66 -> 44 ms. What remains at 64
+        (21,609 vertices): shifting the cached filter keys 12 ms, filter rows 5 ms and other
+        contact buffers 3 ms, the old state readback and model merge 6 ms, network state, cloth
+        and DAT buffers 5 ms, the graph, pins and vertex buffers 5 ms, render setup 3 ms.
      2. *Rebuild in the background and swap:* the old solver keeps running while the new one is
         built over a few frames (the filter, model merge and graph on a worker thread; buffers
         spread over frames on the main thread), then takes over with one state readback. A
