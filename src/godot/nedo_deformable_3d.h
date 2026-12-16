@@ -249,7 +249,10 @@ protected:
   // simulation over to the rebuilt solver.
   void keep_state_for_rebuild();
   [[nodiscard]] bool is_running() const;
-  // Applies a rebuilt model with the same topology to the running solver (state kept).
+  // The model is built and in a group (whose solver may not be built yet).
+  [[nodiscard]] bool has_model() const { return group_ != nullptr && !dirty_; }
+  // Applies a rebuilt model with the same topology to the running solver (state kept), or to the
+  // model the group will build with.
   void replace_running_model(const nedo::ClothModel &model);
   // A solver setting changed: applied to the running solver, or the body moves to another group,
   // at the next use.
@@ -305,7 +308,13 @@ private:
     bool has_previous = false;
   };
 
-  bool ensure_ready();
+  // Builds the model if it changed, joins a group and (with `build`) builds the group's solver.
+  // False when this body cannot run (or, without `build`, has no group).
+  bool ensure_ready(bool build = true);
+  // Joins without building and builds at the end of the frame (a deferred call, before drawing),
+  // so bodies added or reset in the same frame build their shared solver once, not once each.
+  void prepare_and_schedule_build();
+  void build_scheduled();
   // ensure_ready() for this body and then every other member of its group, so the group steps their
   // current models (a member changed this frame, e.g. pinned after joining, may not have processed
   // yet; simulate_steps would otherwise never apply it). False when this body cannot run.
@@ -358,8 +367,9 @@ private:
 
   // Runtime.
   bool dirty_ = true;
-  bool regroup_ = false;    // settings or tree changed: find the group again
-  bool keep_state_ = false; // the next rebuild or regroup carries the simulation over
+  bool regroup_ = false;         // settings or tree changed: find the group again
+  bool build_scheduled_ = false; // prepare_and_schedule_build: a deferred build_scheduled is queued
+  bool keep_state_ = false;      // the next rebuild or regroup carries the simulation over
   std::shared_ptr<const nedo::NetworkWeights> weights_;
   std::shared_ptr<BodyGroup> group_;
   std::unique_ptr<GpuBodyRender> gpu_render_;   // GPU groups: draws this body

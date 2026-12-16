@@ -90,13 +90,14 @@ bool NedoCloth3D::build_model() {
 }
 
 void NedoCloth3D::apply_material_to_model() {
-  if (!is_running()) {
-    return;
+  if (!has_model()) {
+    return; // the next build_model uses the material
   }
   nedo::ClothModel updated;
-  if (nedo::build_cloth_model(model_.rest, model_.faces, model_.pinned, material_, updated).ok()) {
-    replace_running_model(updated); // same topology: the state is kept
+  if (!nedo::build_cloth_model(model_.rest, model_.faces, model_.pinned, material_, updated).ok()) {
+    return;
   }
+  replace_running_model(updated); // same topology: the state is kept
 }
 
 String NedoCloth3D::source_error() const {

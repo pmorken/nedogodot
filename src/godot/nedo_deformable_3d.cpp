@@ -107,7 +107,22 @@ void NedoDeformable3D::_ready() {
     return;
   }
   update_screen_notifier();
-  ensure_ready();
+  prepare_and_schedule_build();
+}
+
+void NedoDeformable3D::prepare_and_schedule_build() {
+  if (!ensure_ready(false) || build_scheduled_) {
+    return;
+  }
+  build_scheduled_ = true;
+  callable_mp(this, &NedoDeformable3D::build_scheduled).call_deferred();
+}
+
+void NedoDeformable3D::build_scheduled() {
+  build_scheduled_ = false;
+  if (is_inside_tree()) {
+    ensure_group_ready();
+  }
 }
 
 bool NedoDeformable3D::build_model() {
@@ -122,7 +137,7 @@ Transform3D NedoDeformable3D::build_transform() {
 
 bool NedoDeformable3D::is_running() const { return group_ && group_->is_built(); }
 
-bool NedoDeformable3D::ensure_ready() {
+bool NedoDeformable3D::ensure_ready(bool build) {
   if (!dirty_ && !regroup_ && is_running()) {
     return true;
   }
@@ -170,6 +185,9 @@ bool NedoDeformable3D::ensure_ready() {
   }
   if (!group_) {
     return false;
+  }
+  if (!build) {
+    return true;
   }
   String error;
   if (!group_->ensure_built(error)) {
@@ -237,7 +255,10 @@ void NedoDeformable3D::keep_state_for_rebuild() {
 
 void NedoDeformable3D::replace_running_model(const nedo::ClothModel &model) {
   model_ = model;
-  if (group_ && !group_->model_changed()) {
+  if (!is_running()) {
+    return; // joined, not built yet: the group builds with it
+  }
+  if (!group_->model_changed()) {
     // The material no longer fits the other bodies' (e.g. a different Poisson's ratio).
     keep_state_for_rebuild();
     leave_group(true);
@@ -261,7 +282,7 @@ void NedoDeformable3D::reset_simulation() {
   keep_state_ = false;
   handover_.reset();
   dirty_ = true;
-  ensure_ready();
+  prepare_and_schedule_build();
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -502,7 +523,17 @@ void NedoDeformable3D::update_gpu_render() {
 // ------------------------------------------------------------------------------------------------
 
 std::vector<nedo::Vec3> NedoDeformable3D::simulated_positions() const {
-  return is_running() ? group_->positions(this) : std::vector<nedo::Vec3>();
+  if (is_running()) {
+    return group_->positions(this);
+  }
+  if (!group_ || dirty_) {
+    return {};
+  }
+  // Joined, not built yet (the build is deferred to the end of the frame): the start state.
+  if (handover_ && handover_->positions.size() == model_.vertex_count()) {
+    return handover_->positions;
+  }
+  return model_.rest;
 }
 
 bool NedoDeformable3D::current_world_bounds(AABB &out) const {
@@ -573,7 +604,7 @@ bool NedoDeformable3D::set_simulated_positions(const PackedVector3Array &positio
 Dictionary NedoDeformable3D::get_last_step_stats() const { return last_stats_; }
 
 int NedoDeformable3D::count_self_intersections() const {
-  if (!is_running()) {
+  if (model_.vertex_count() == 0) {
     return 0;
   }
   return static_cast<int>(nedo::count_intersections(simulated_positions(), model_.faces, model_.edges));

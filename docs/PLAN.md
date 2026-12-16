@@ -816,6 +816,38 @@ a second way to say the same thing; it can come later if per-scene solver settin
    - *Per-body sleep inside a shared group:* a sleeping body leaves the solver and becomes a static
      mesh collider (chunk 2; its triangles in DAT, chunk 5) for the bodies still awake, and wakes on
      contact (chunk 6). Needs chunks 2, 5 and 6.
+     *Measured first* (`measure/group_scaling.gd`: N resting 343-vertex balls, 15 iterations,
+     gate off, so one moving body keeps the group iterating): a group costs about 7 ms of GPU time
+     per tick plus 0.9 ms per body (1: 7.3, 4: 9.0, 16: 21.5, 64: 65 ms), so a sleeping body that
+     leaves saves about 0.9 ms per tick. But leaving or joining rebuilds the group's solver, which
+     stalls the game about 16 ms per body in the group (2 bodies: 38 ms, 16: 263 ms, 64: 1 s):
+     taking a body out at every sleep and back at every wake would stutter. Of a rebuild at 5,145
+     vertices (about 150-190 ms), creating the GPU solver is most: the self-contact filter about
+     40 ms, contact buffers and the dry run sizing the gated dispatches about 60 ms, other buffers
+     about 30 ms, the network weights 7 ms; reading back the old state and the members' render
+     setup about 30 ms; merging the models 1 ms. So, in order:
+     1. *Build once per frame.* A body's `_ready` built its group's solver at once, so N bodies
+        added together built it N times (O(N^2)): 16 balls took 2.7 s to start, 64 took 39 s.
+        *Done:* `_ready` and `reset_simulation` join without building and queue one deferred
+        build (end of the frame, before drawing); explicit calls (`simulate_steps`,
+        `set_simulated_positions`, grabs) still build at once. Until the build,
+        `get_simulated_positions()` returns the start state, and a material change goes into the
+        model the group will build with. Start-up is one build: 16 balls 0.38 s, 32 0.72 s, 64
+        1.4 s. Stats report `group_builds`; test
+        `test_bodies_added_in_one_frame_build_their_solver_once`.
+     2. *Rebuild in the background and swap:* the old solver keeps running while the new one is
+        built over a few frames (the filter, model merge and graph on a worker thread; buffers
+        spread over frames on the main thread), then takes over with one state readback. A
+        joining body runs alone meanwhile (or stays still if new); a leaving one is dropped at
+        the swap. Removes the stall without making a rebuild cheaper. Rebuilding less often (a
+        body waiting half a second to join) was considered and dropped: the waiting body would
+        hang still or pass through the group it joins.
+     3. *Per-body sleep with a delay:* a body that falls asleep stays in its solver; only after
+        sleeping for a while (2-3 s) is it taken out, in the background. A body that wakes soon
+        costs nothing; one that keeps sleeping pays one background rebuild, then saves its share
+        of every tick.
+     Caching each body's pieces (its filter, the uploaded weights) and reusing buffers would make
+     a rebuild itself cheaper; later, if background rebuilds take too many frames.
    Not planned: half precision (accuracy, and Godot may not enable it), skipping network evaluations
    on some iterations (changes the trained algorithm), a lower solver rate (slow motion, not cheaper).
 

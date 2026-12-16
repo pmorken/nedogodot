@@ -447,3 +447,35 @@ func test_shared_bodies_regroup_when_settings_change_and_keep_their_state() -> v
 	check(a.simulate_steps(1), a.get_last_error())
 	check_eq(a.get_last_step_stats().get("group_bodies", 0), 1, "alone after the other is freed")
 	check(a.get_simulated_positions()[0].y < moved[0].y + 0.001, "a carries on from where it was")
+
+
+func test_bodies_added_in_one_frame_build_their_solver_once() -> void:
+	# Each body joining used to rebuild the shared solver at once (N builds for N bodies); the build
+	# now waits for the end of the frame.
+	var balls: Array[NedoSoftBody3D] = []
+	for i in 4:
+		var ball := NedoSoftBody3D.new()
+		ball.shape = NedoSoftBody3D.SHAPE_BALL
+		ball.radius = 0.1
+		ball.resolution = 4
+		ball.position = Vector3(i * 0.3, 0.5, 0)
+		add_to_tree(ball)
+		balls.append(ball)
+	check_eq(
+		balls[0].get_simulated_positions().size(),
+		balls[0].get_simulated_vertex_count(),
+		"start state before the build"
+	)
+	await tree.process_frame
+	await tree.physics_frame
+	await tree.physics_frame
+	var stats := balls[0].get_last_step_stats()
+	check_eq(stats.get("group_bodies", 0), 4, "one group")
+	check_eq(stats.get("group_builds", 0), 1, "built once")
+	# Resetting them all in one frame rebuilds once more.
+	for ball in balls:
+		ball.reset_simulation()
+	await tree.process_frame
+	await tree.physics_frame
+	await tree.physics_frame
+	check_eq(balls[0].get_last_step_stats().get("group_builds", 0), 2, "reset: built once more")

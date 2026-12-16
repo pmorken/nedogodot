@@ -255,13 +255,14 @@ Ref<Material> NedoSoftBody3D::embedded_surface_material(int surface) const {
 }
 
 void NedoSoftBody3D::apply_material_to_model() {
-  if (!is_running()) {
-    return;
+  if (!has_model()) {
+    return; // the next build_model uses the material
   }
   nedo::ClothModel updated;
-  if (nedo::build_tet_model(model_.rest, model_.tets, model_.pinned, material_, updated, overrides_).ok()) {
-    replace_running_model(updated); // same topology: the state is kept
+  if (!nedo::build_tet_model(model_.rest, model_.tets, model_.pinned, material_, updated, overrides_).ok()) {
+    return;
   }
+  replace_running_model(updated); // same topology: the state is kept
 }
 
 String NedoSoftBody3D::source_error() const {

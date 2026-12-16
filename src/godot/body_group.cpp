@@ -582,6 +582,7 @@ bool BodyGroup::ensure_built(String &error) {
   collider_current_.clear();
   stats_ = Dictionary();
   dirty_ = false;
+  ++builds_;
   wake(); // a rebuilt solver starts awake
   for (NedoDeformable3D *member : members_) {
     member->last_stats_ = Dictionary();
@@ -874,6 +875,7 @@ void BodyGroup::run(int substeps) {
   stats_["frame_ms"] = ms; // GPU: CPU time spent recording (the GPU work runs later)
   stats_["step_ms"] = substeps > 0 ? ms / substeps : 0.0;
   stats_["group_bodies"] = static_cast<int64_t>(members_.size());
+  stats_["group_builds"] = builds_;
   stats_["group_id"] = static_cast<int64_t>(reinterpret_cast<uintptr_t>(this) & 0x7fffffffffffLL);
   stats_["group_vertices"] =
       static_cast<int64_t>(gpu_ ? gpu_->solver().model().vertex_count() : cpu_->model().vertex_count());

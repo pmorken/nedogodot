@@ -155,3 +155,15 @@ the iteration count in every rig.
 | 50 | Open **Soft Jelly** and wait until the puddings rest. | Their HUD line shows "15 iters (N run)" with N well below 15 (often 1-6), and the GPU time is about half what it was (about 4 ms instead of 8). Shake (S): N rises while they wobble, and they wobble as before. | ✅ |
 | 51 | Open **Soft Drop** and watch the ball land and bounce. | It bounces and settles as before (about four visible bounces, then rolls a little). In the Remote tree set the body's Convergence Tolerance to 0 and press Space: the HUD shows "15 iters" without "(N run)", and the bounce looks the same. | ✅ |
 | 52 | Run `python tools/check.py` (editor closed). | Every step ok. | ✅ |
+
+## Chunk 7: shared solvers build once per frame
+
+Bodies added or reset in the same frame now build their shared solver once, at the end of the frame,
+instead of once each. The HUD does not show it; the stalls do.
+
+| # | Step | Expected | Pass? |
+|---|------|----------|-------|
+| 53 | Open **Soft Stress** (GPU) and press Up until 64 balls. | Each step up shows its balls within about a second and a half at 64 (it used to freeze for many seconds: 39 s at 64 balls in the benchmark). The balls fall and pile as before. | |
+| 54 | With 64 balls press Space (drop again). | They reappear at the top within about a second and a half and fall again (one rebuild, not 64). | |
+| 55 | Open **Cloth On Softbody**, press Space a few times, then M twice. | The sheet drops again each time over the two balls, which reset with it; with M the sheet switches between matched and default settings as before. | |
+| 56 | Run `python tools/check.py` (editor closed). | Every step ok. | |

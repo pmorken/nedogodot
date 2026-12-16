@@ -136,6 +136,7 @@ private:
   std::vector<NedoDeformable3D *> members_;
   std::vector<Placed> placed_; // members at the last build, where their vertices are
   bool dirty_ = true;
+  int64_t builds_ = 0; // solver builds so far (stats: group_builds)
   std::unique_ptr<nedo::ClothSolver> cpu_;
   std::unique_ptr<GpuSimulation> gpu_;
   uint64_t last_tick_frame_ = UINT64_MAX;

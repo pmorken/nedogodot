@@ -78,8 +78,13 @@ with each other only within one solver.**
 - **Coarse bodies resting on each other:** contact concentrates on single surface vertices of a
   coarse mesh and can keep a few of its tets inverted (a 4-cell ball in a pile, even when barely
   squashed). Resolution 6 or finer avoids it; more iterations only reduce it.
-- `get_last_step_stats()` reports the group: `group_bodies`, `group_vertices`, `group_id`; the
-  times and contact counts in it are the whole group's.
+- `get_last_step_stats()` reports the group: `group_bodies`, `group_vertices`, `group_id`,
+  `group_builds`; the times and contact counts in it are the whole group's.
+- **Joining, leaving and resetting rebuild the group's solver,** which stalls the game: about 40 ms
+  for two 343-vertex balls, 0.27 s for 16, 1 s for 64 (dev machine, GPU). Bodies added or reset in
+  the same frame build it once, at the end of that frame (`group_builds` counts the builds), so
+  spawn a pile at once rather than one body per frame. Until then, `get_simulated_positions()`
+  returns the start state; `simulate_steps(0)` builds at once.
 
 Measured (Soft Stress rig, resolution-4 balls, GPU ms per tick): 4 balls 7.8 shared vs 30 separate,
 16 balls 11.8 vs 119, 32 balls 17 shared. Larger groups are limited by the network (about 0.2 ms
