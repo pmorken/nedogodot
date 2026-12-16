@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <set>
 #include <utility>
 
@@ -44,6 +45,13 @@ std::vector<std::weak_ptr<BodyGroup>> &registry() {
 constexpr float kMeshCullDistance = 0.1F;
 // Colliders farther than this from the group's (late) bounds are left out of the tick.
 constexpr float kNearMargin = 0.5F;
+// Per-body sleep: an awake member closer to a parked body than its query radius, this margin and
+// kWakeLead seconds of its motion puts the parked body back (the bounds read back on the GPU are a
+// frame or two late, and the rebuild takes effect at the next tick). Parking needs twice that gap.
+constexpr float kWakeMargin = 0.05F;
+constexpr float kWakeLead = 0.1F;
+// Speed assumed for a member whose speed is not known yet (just rebuilt), in m/s.
+constexpr float kUnknownSpeed = 1.0F;
 
 // Mesh parts per shape, rebuilt when the shape's data changes (compared by a fingerprint); and the
 // shape's triangles for DAT (all parts as one mesh), built when first asked for.
@@ -354,6 +362,11 @@ bool BodyGroup::accepts(const NedoDeformable3D *body) const {
       return false;
     }
   }
+  for (const Parked &p : parked_) {
+    if (box.intersects(p.box)) {
+      return false; // it would start inside a body that is put back later
+    }
+  }
   return true;
 }
 
@@ -367,11 +380,31 @@ const BodyGroup::Placed *BodyGroup::placed(const NedoDeformable3D *body) const {
 }
 
 void BodyGroup::leave(NedoDeformable3D *body, std::unique_ptr<nedo::SolverState> *keep) {
-  const auto it = std::find(members_.begin(), members_.end(), body);
-  if (it == members_.end()) {
-    return;
+  member_quiet_.erase(body);
+  member_speed_.erase(body);
+  const auto parked = find_parked(body);
+  if (parked != parked_.end()) {
+    parked_.erase(parked);
+    if (placed(body) == nullptr) {
+      // Its state is already in handover_ (parked after the last build).
+      if (keep == nullptr) {
+        body->handover_.reset();
+      }
+      return;
+    }
+  } else {
+    const auto it = std::find(members_.begin(), members_.end(), body);
+    if (it == members_.end()) {
+      return;
+    }
+    members_.erase(it);
   }
-  members_.erase(it);
+  if (members_.empty()) {
+    // Parked bodies need an awake one to keep the group: put them all back.
+    while (!parked_.empty()) {
+      unpark(parked_.size() - 1);
+    }
+  }
   const Placed *where = placed(body);
   if (keep != nullptr && where != nullptr && (cpu_ || gpu_)) {
     const nedo::SolverState all = full_state();
@@ -472,6 +505,20 @@ bool BodyGroup::ensure_built(String &error) {
   nedo::SolverState old;
   if (had_solver && !placed_.empty()) {
     old = full_state();
+  }
+  // Bodies parked since the last build keep their state there until they are put back.
+  for (const Parked &p : parked_) {
+    const Placed *where = placed(p.body);
+    if (where == nullptr || old.positions.empty()) {
+      continue;
+    }
+    auto kept = std::make_unique<nedo::SolverState>();
+    slice_into(kept->positions, old.positions, where->offset, where->count);
+    slice_into(kept->velocity, old.velocity, where->offset, where->count);
+    if (!old.previous_velocity.empty()) {
+      slice_into(kept->previous_velocity, old.previous_velocity, where->offset, where->count);
+    }
+    p.body->handover_ = std::move(kept);
   }
   nedo::SolverState state;
   bool full = false;
@@ -574,6 +621,16 @@ bool BodyGroup::ensure_built(String &error) {
       }
       render.vertex_offset = offsets[m];
       member->gpu_render_ = GpuBodyRender::create(*gpu_, render);
+      // Its bounds until the new render's arrive: where it starts.
+      const size_t count = member->model_.vertex_count();
+      if (state.positions.size() >= offsets[m] + count && count > 0) {
+        std::vector<nedo::Vec3> start;
+        slice_into(start, state.positions, offsets[m], count);
+        member->known_bounds_ = bounds_of(start);
+      } else {
+        member->known_bounds_ = bounds_of(member->model_.rest);
+      }
+      member->has_known_bounds_ = true;
       String render_error;
       member->gpu_render_->record(*gpu_, render_error); // draw the start state until the first tick
     }
@@ -583,7 +640,8 @@ bool BodyGroup::ensure_built(String &error) {
   stats_ = Dictionary();
   dirty_ = false;
   ++builds_;
-  wake(); // a rebuilt solver starts awake
+  speeds_valid_from_ = speed_sequence_ + 1; // GPU speeds in flight are in the old solver's order
+  wake();                                   // a rebuilt solver starts awake
   for (NedoDeformable3D *member : members_) {
     member->last_stats_ = Dictionary();
     member->update_render_mesh();
@@ -655,6 +713,16 @@ void BodyGroup::wake() {
   }
 }
 
+void BodyGroup::wake(NedoDeformable3D *body) {
+  const auto parked = find_parked(body);
+  if (parked != parked_.end()) {
+    unpark(static_cast<size_t>(parked - parked_.begin()));
+  } else {
+    member_quiet_[body] = 0.0;
+  }
+  wake();
+}
+
 void BodyGroup::begin_tick() {
   for (NedoDeformable3D *member : members_) {
     member->node_previous_ = member->node_current_;
@@ -663,19 +731,23 @@ void BodyGroup::begin_tick() {
     }
   }
   collider_previous_ = collider_current_;
+  previous_near_ = std::move(near_shapes_);
+  gather_tick_colliders();
+  const nedo::PhysicsParams physics = lead_physics();
+  previous_acceleration_ = acceleration_;
+  acceleration_ = nedo::Vec3{0.0F, -physics.gravity, 0.0F} + physics.external_acceleration;
+}
+
+void BodyGroup::gather_tick_colliders() {
   collider_current_.clear();
   tick_gathered_ = false;
   gather_colliders(0.0, 1.0); // this tick's shapes (substeps reuse them)
-  previous_near_ = std::move(near_shapes_);
   near_shapes_.clear();
   for (const TickCollider &entry : tick_colliders_) {
     near_shapes_.push_back(entry.shape_id);
   }
   std::sort(near_shapes_.begin(), near_shapes_.end());
   near_shapes_.erase(std::unique(near_shapes_.begin(), near_shapes_.end()), near_shapes_.end());
-  const nedo::PhysicsParams physics = lead_physics();
-  previous_acceleration_ = acceleration_;
-  acceleration_ = nedo::Vec3{0.0F, -physics.gravity, 0.0F} + physics.external_acceleration;
 }
 
 bool BodyGroup::disturbed() const {
@@ -706,6 +778,12 @@ void BodyGroup::advance(int substeps) {
     return;
   }
   begin_tick();
+  if (unpark_disturbed()) {
+    if (!ensure_built(error)) {
+      return;
+    }
+    gather_tick_colliders(); // with the bodies put back (the rebuild woke the group)
+  }
   on_screen_ = any_member_on_screen();
   // A sleeping group costs nothing already: it stays asleep (and wakes when disturbed) rather than
   // freezing, which would wake it each time it is seen again.
@@ -724,6 +802,7 @@ void BodyGroup::advance(int substeps) {
   }
   run(substeps);
   update_sleep(substeps);
+  update_parking(substeps);
 }
 
 bool BodyGroup::any_member_on_screen() const {
@@ -788,6 +867,206 @@ void BodyGroup::update_sleep(int substeps) {
   }
 }
 
+// ------------------------------------------------------------------------------------------------
+// Per-body sleep
+// ------------------------------------------------------------------------------------------------
+
+bool BodyGroup::parking_enabled() const { return members_.size() >= 2 && members_[0]->can_sleep_; }
+
+float BodyGroup::wake_reach(const NedoDeformable3D *member) const {
+  const auto speed = member_speed_.find(member);
+  const float v = speed != member_speed_.end() ? speed->second : kUnknownSpeed;
+  return member->config_.dat.query_radius + kWakeMargin + v * kWakeLead;
+}
+
+bool BodyGroup::member_disturbed(const NedoDeformable3D *member) const {
+  const nedo::Vec3 change = acceleration_ - previous_acceleration_;
+  if (!member->node_previous_.is_equal_approx(member->node_current_) ||
+      member->grab_.phase != NedoDeformable3D::GrabPhase::None || nedo::dot(change, change) > 0.0F ||
+      near_shapes_ != previous_near_) {
+    return true;
+  }
+  AABB box;
+  if (!member->current_world_bounds(box)) {
+    return true;
+  }
+  const nedo::Vec3 lo = to_nedo(box.position);
+  const nedo::Vec3 hi = to_nedo(box.position + box.size);
+  for (const TickCollider &entry : tick_colliders_) {
+    const auto previous = collider_previous_.find(entry.shape_id);
+    const auto current = collider_current_.find(entry.shape_id);
+    const bool moved = previous == collider_previous_.end() || current == collider_current_.end() ||
+                       !previous->second.is_equal_approx(current->second);
+    if (moved && nedo::collider_near(entry.collider, lo, hi, kNearMargin)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void BodyGroup::update_parking(int substeps) {
+  if (!parking_enabled()) {
+    return;
+  }
+  // The largest speed of each member: exact on the CPU, a frame or two late on the GPU.
+  if (cpu_) {
+    const std::vector<nedo::Vec3> &velocity = cpu_->velocity();
+    for (const Placed &p : placed_) {
+      float fastest = 0.0F;
+      for (size_t i = p.offset; i < p.offset + p.count && i < velocity.size(); ++i) {
+        fastest = std::max(fastest, nedo::dot(velocity[i], velocity[i]));
+      }
+      member_speed_[p.body] = std::sqrt(fastest);
+    }
+  } else if (gpu_ && gpu_->poll_member_speeds(speed_words_) && !speed_words_.empty() &&
+             speed_words_[0] >= speeds_valid_from_ && speed_words_.size() >= 1 + placed_.size()) {
+    for (size_t m = 0; m < placed_.size(); ++m) {
+      float speed = 0.0F;
+      std::memcpy(&speed, &speed_words_[1 + m], sizeof(float));
+      member_speed_[placed_[m].body] = speed;
+    }
+  }
+  const NedoDeformable3D *lead = members_[0];
+  const double elapsed = substeps * static_cast<double>(lead->physics_.dt);
+  for (const NedoDeformable3D *member : members_) {
+    double &quiet = member_quiet_[member];
+    if (member_disturbed(member)) {
+      quiet = 0.0;
+      continue;
+    }
+    const auto speed = member_speed_.find(member);
+    if (speed != member_speed_.end()) {
+      quiet = speed->second < lead->sleep_speed_ ? quiet + elapsed : 0.0;
+    }
+  }
+  if (sleeping_) {
+    return; // asleep as a whole: nothing to save
+  }
+  // Park the members quiet long enough that no awake member is near (twice the reach that would put
+  // them back). Members parked together stay as they are with each other.
+  std::vector<NedoDeformable3D *> quiet;
+  std::vector<AABB> awake;
+  for (NedoDeformable3D *member : members_) {
+    AABB box;
+    if (!member->current_world_bounds(box)) {
+      return; // a member of unknown extent could be anywhere
+    }
+    if (member_quiet_[member] >= kParkAfter && member->is_inside_tree()) {
+      quiet.push_back(member);
+    } else {
+      awake.push_back(box.grow(2.0F * wake_reach(member)));
+    }
+  }
+  if (awake.empty()) {
+    return; // all quiet: the whole group falls asleep instead
+  }
+  for (NedoDeformable3D *member : quiet) {
+    AABB box;
+    member->current_world_bounds(box);
+    if (std::none_of(awake.begin(), awake.end(), [&box](const AABB &reach) { return reach.intersects(box); })) {
+      park(member);
+    }
+  }
+}
+
+void BodyGroup::park(NedoDeformable3D *body) {
+  AABB box;
+  if (!body->current_world_bounds(box)) {
+    return;
+  }
+  members_.erase(std::remove(members_.begin(), members_.end(), body), members_.end());
+  parked_.push_back({body, box, body->get_global_transform(), false, {}, {}});
+  member_quiet_.erase(body);
+  member_speed_.erase(body);
+  dirty_ = true; // rebuilt without it at the next use, which keeps its state for it
+  body->gpu_pick_.reset();
+  body->last_stats_["sleeping"] = true;
+  body->last_stats_["parked"] = true;
+  body->emit_signal("went_to_sleep");
+}
+
+void BodyGroup::unpark(size_t index) {
+  NedoDeformable3D *body = parked_[index].body;
+  parked_.erase(parked_.begin() + static_cast<std::ptrdiff_t>(index));
+  members_.push_back(body);
+  dirty_ = true;
+  if (body->is_inside_tree()) {
+    body->node_current_ = body->get_global_transform();
+  }
+  body->node_previous_ = body->node_current_;
+  member_quiet_[body] = 0.0;
+  member_speed_[body] = 0.0F; // it was at rest
+  body->last_stats_["parked"] = false;
+  body->last_stats_["sleeping"] = sleeping_;
+  if (!sleeping_) {
+    body->emit_signal("woke_up"); // else the rebuild wakes the group, and it with it
+  }
+}
+
+bool BodyGroup::unpark_disturbed() {
+  if (parked_.empty()) {
+    return false;
+  }
+  const nedo::Vec3 change = acceleration_ - previous_acceleration_;
+  const bool gravity_changed = nedo::dot(change, change) > 0.0F;
+  std::vector<bool> wake(parked_.size(), false);
+  for (size_t i = 0; i < parked_.size(); ++i) {
+    Parked &p = parked_[i];
+    if (!p.baseline) {
+      // The tick after parking: what it would notice changing from now on.
+      p.baseline = true;
+      p.near.clear();
+      for (const uint64_t id : p.near_now) {
+        const auto current = collider_current_.find(id);
+        if (current != collider_current_.end()) {
+          p.near.emplace_back(id, current->second);
+        }
+      }
+    }
+    bool disturbed = gravity_changed || p.body->grab_.phase != NedoDeformable3D::GrabPhase::None ||
+                     (p.body->is_inside_tree() && !p.body->get_global_transform().is_equal_approx(p.node)) ||
+                     p.near.size() != p.near_now.size();
+    for (size_t k = 0; !disturbed && k < p.near.size(); ++k) {
+      const auto current = collider_current_.find(p.near[k].first);
+      disturbed = p.near[k].first != p.near_now[k] || current == collider_current_.end() ||
+                  !current->second.is_equal_approx(p.near[k].second);
+    }
+    wake[i] = disturbed;
+  }
+  // Awake members near enough, and in turn the parked bodies near those put back.
+  std::vector<AABB> reach;
+  for (const NedoDeformable3D *member : members_) {
+    AABB box;
+    if (member->current_world_bounds(box)) {
+      reach.push_back(box.grow(wake_reach(member)));
+    }
+  }
+  for (size_t i = 0; i < parked_.size(); ++i) {
+    if (wake[i]) {
+      reach.push_back(parked_[i].box.grow(parked_[i].body->config_.dat.query_radius + kWakeMargin));
+    }
+  }
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (size_t i = 0; i < parked_.size(); ++i) {
+      const AABB &box = parked_[i].box;
+      if (!wake[i] && std::any_of(reach.begin(), reach.end(), [&box](const AABB &r) { return r.intersects(box); })) {
+        wake[i] = true;
+        reach.push_back(box.grow(parked_[i].body->config_.dat.query_radius + kWakeMargin));
+        changed = true;
+      }
+    }
+  }
+  bool any = false;
+  for (size_t i = parked_.size(); i-- > 0;) {
+    if (wake[i]) {
+      unpark(i);
+      any = true;
+    }
+  }
+  return any;
+}
+
 void BodyGroup::run(int substeps) {
   String error;
   resolve_grabs();
@@ -831,6 +1110,9 @@ void BodyGroup::run(int substeps) {
       }
     }
     request_gpu_contacts();
+    if (parking_enabled()) {
+      gpu_->request_member_speeds(member_of_vertex_, static_cast<uint32_t>(placed_.size()), ++speed_sequence_);
+    }
     gpu_->finish_tick();
     String warning;
     if (!gpu_->poll(stats_, warning)) {
@@ -876,6 +1158,7 @@ void BodyGroup::run(int substeps) {
   stats_["step_ms"] = substeps > 0 ? ms / substeps : 0.0;
   stats_["group_bodies"] = static_cast<int64_t>(members_.size());
   stats_["group_builds"] = builds_;
+  stats_["group_parked"] = static_cast<int64_t>(parked_.size());
   stats_["group_id"] = static_cast<int64_t>(reinterpret_cast<uintptr_t>(this) & 0x7fffffffffffLL);
   stats_["group_vertices"] =
       static_cast<int64_t>(gpu_ ? gpu_->solver().model().vertex_count() : cpu_->model().vertex_count());
@@ -1025,6 +1308,9 @@ void BodyGroup::gather_colliders(double f0, double f1) {
     std::vector<CollisionShape3D *> shapes;
     collect_shapes(in_tree->get_tree()->get_root(), members_[0]->collision_mask_, shapes);
     std::vector<nedo::Collider> built;
+    for (Parked &p : parked_) {
+      p.near_now.clear();
+    }
     for (CollisionShape3D *shape : shapes) {
       const Transform3D xform = shape->get_global_transform();
       const uint64_t id = shape->get_instance_id();
@@ -1035,6 +1321,11 @@ void BodyGroup::gather_colliders(double f0, double f1) {
       int body = -1;
       for (nedo::Collider &c : built) {
         c.current = to_nedo(xform);
+        for (Parked &p : parked_) {
+          if (nedo::collider_near(c, to_nedo(p.box.position), to_nedo(p.box.position + p.box.size), kNearMargin)) {
+            p.near_now.push_back(id);
+          }
+        }
         if (!bounded || nedo::collider_near(c, lo, hi, kNearMargin)) {
           if (in_dat && body < 0) {
             // The whole shape (every part) goes into DAT once any part is near.
@@ -1048,6 +1339,10 @@ void BodyGroup::gather_colliders(double f0, double f1) {
           tick_colliders_.push_back({id, owner_id, c});
         }
       }
+    }
+    for (Parked &p : parked_) {
+      std::sort(p.near_now.begin(), p.near_now.end());
+      p.near_now.erase(std::unique(p.near_now.begin(), p.near_now.end()), p.near_now.end());
     }
   }
   for (const TickCollider &entry : tick_colliders_) {
@@ -1191,6 +1486,9 @@ void BodyGroup::resolve_grabs() {
 
 std::vector<nedo::Vec3> BodyGroup::positions(const NedoDeformable3D *body) const {
   const Placed *where = placed(body);
+  if (where == nullptr && is_parked(body) && body->handover_) {
+    return body->handover_->positions; // parked (since the last build)
+  }
   if (where == nullptr || !(cpu_ || gpu_)) {
     return {};
   }
@@ -1204,6 +1502,14 @@ std::vector<nedo::Vec3> BodyGroup::positions(const NedoDeformable3D *body) const
 }
 
 void BodyGroup::set_positions(const NedoDeformable3D *body, const std::vector<nedo::Vec3> &positions) {
+  const auto parked = find_parked(body);
+  if (parked != parked_.end()) {
+    unpark(static_cast<size_t>(parked - parked_.begin()));
+    String error;
+    if (!ensure_built(error)) {
+      return;
+    }
+  }
   const Placed *where = placed(body);
   if (where == nullptr || positions.size() != where->count) {
     return;

@@ -53,10 +53,15 @@ func _process(_delta: float) -> void:
 				"GPU %.2f ms per tick, CPU %.2f ms" % [s.get("gpu_ms", 0.0), s.get("frame_ms", 0.0)]
 			)
 		var shared: int = s.get("group_bodies", 1)
+		var parked: int = s.get("group_parked", 0)
 		if shared > 1:
 			# Bodies sharing a solver report the whole group's times and contacts.
 			timing += " (solver shared by %d bodies)" % shared
-		if cloth.is_sleeping():
+		if parked > 0:
+			timing += " (%d parked)" % parked
+		if s.get("parked", false):
+			timing += " | PARKED (asleep, out of the solver)"
+		elif cloth.is_sleeping():
 			timing += " | ASLEEP"
 		if s.get("frozen", false):
 			timing += " | FROZEN (off screen)"

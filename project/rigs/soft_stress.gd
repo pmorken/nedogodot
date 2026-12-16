@@ -138,12 +138,15 @@ func _spawn() -> void:
 	_inverted = 0
 
 
-## Sums a value over the solvers (shared bodies report their group's numbers each).
+## Sums a value over the solvers (shared bodies report their group's numbers each; a parked body's
+## are from before it was parked).
 func _sum_over_groups(key: String) -> float:
 	var seen := {}
 	var total := 0.0
 	for body in _bodies:
 		var stats := body.get_last_step_stats()
+		if stats.get("parked", false):
+			continue
 		var group: int = stats.get("group_id", body.get_instance_id())
 		if seen.has(group):
 			continue
@@ -164,6 +167,12 @@ func _process(delta: float) -> void:
 	if _bodies.is_empty():
 		return
 	var stats := _bodies[0].get_last_step_stats()
+	var parked := 0
+	for body in _bodies:
+		if body.get_last_step_stats().get("parked", false):
+			parked += 1
+		else:
+			stats = body.get_last_step_stats()
 	var gpu: bool = stats.get("backend", "CPU") == "GPU"
 	var body_ms := _sum_over_groups("gpu_ms" if gpu else "frame_ms")
 	_push(_body_ms, body_ms)
@@ -189,9 +198,13 @@ func _process(delta: float) -> void:
 		lines
 		. append(
 			(
-				"%d bodies of resolution %d (%d vertices in all) in %d %s, %d iterations x %d substeps"
+				(
+					"%d bodies (%d parked) of resolution %d (%d vertices in all) in %d %s, %d"
+					+ " iterations x %d substeps"
+				)
 				% [
 					_bodies.size(),
+					parked,
 					RESOLUTIONS[_resolution_index],
 					vertices,
 					_group_count(),

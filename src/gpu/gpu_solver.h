@@ -117,6 +117,10 @@ public:
   // is int[N]. Returns the number of colliders counted (0: none, nothing recorded).
   uint32_t record_collider_contacts(const Buffer &member_of_vertex, uint32_t members, float distance, uint32_t sequence,
                                     Buffer &counts, godot::String &error);
+  // The largest vertex speed of each member after the last step, recorded into `speeds`
+  // (uint[1 + members], grown as needed; [0] = `sequence`, then each member's speed as float bits).
+  bool record_member_speeds(const Buffer &member_of_vertex, uint32_t members, uint32_t sequence, Buffer &speeds,
+                            godot::String &error);
   // DAT colliders kept out at the last step because they cross the cloth (admit_dat_bodies).
   [[nodiscard]] size_t waiting_bodies() const { return waiting_bodies_; }
 

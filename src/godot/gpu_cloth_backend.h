@@ -62,8 +62,19 @@ public:
   // the last call.
   bool poll_contacts(std::vector<uint32_t> &words);
 
+  // Per-member sleep: after the tick, records each member's largest vertex speed
+  // (GpuClothSolver::record_member_speeds) and requests its readback, tagged with `sequence`
+  // (skipped while an earlier readback is in flight).
+  void request_member_speeds(const std::vector<int32_t> &member_of_vertex, uint32_t members, uint32_t sequence);
+  // The newest speeds read back: [sequence, float bits per member]; false if none arrived since the
+  // last call.
+  bool poll_member_speeds(std::vector<uint32_t> &words);
+
 private:
   GpuSimulation() = default;
+  // Uploads `member_of_vertex` into member_buffer_ if it changed.
+  void ensure_member_buffer(const std::vector<int32_t> &member_of_vertex);
+
   // The GPU time of the newest tick among the frame's captured timestamps (those of the frame the
   // RenderingDevice just finished). Every live simulation reads after each drawn frame
   // (RenderingServer.frame_post_draw): when frames outnumber physics ticks, most frames hold no
@@ -78,6 +89,8 @@ private:
   nedo::gpu::Buffer member_buffer_;
   nedo::gpu::Buffer contact_counts_;
   std::shared_ptr<GpuReadbackMailbox> contacts_box_;
+  nedo::gpu::Buffer member_speeds_;
+  std::shared_ptr<GpuReadbackMailbox> speeds_box_;
   String timestamp_begin_;
   String timestamp_end_;
   double gpu_ms_ = -1.0;

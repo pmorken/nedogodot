@@ -523,11 +523,14 @@ void NedoDeformable3D::update_gpu_render() {
 // ------------------------------------------------------------------------------------------------
 
 std::vector<nedo::Vec3> NedoDeformable3D::simulated_positions() const {
-  if (is_running()) {
-    return group_->positions(this);
-  }
   if (!group_ || dirty_) {
     return {};
+  }
+  // From the solver (also while the group waits to rebuild for a member joining or leaving), or
+  // where it stopped if parked.
+  std::vector<nedo::Vec3> positions = group_->positions(this);
+  if (!positions.empty()) {
+    return positions;
   }
   // Joined, not built yet (the build is deferred to the end of the frame): the start state.
   if (handover_ && handover_->positions.size() == model_.vertex_count()) {
@@ -538,14 +541,22 @@ std::vector<nedo::Vec3> NedoDeformable3D::simulated_positions() const {
 
 bool NedoDeformable3D::current_world_bounds(AABB &out) const {
   if (gpu_render_ && gpu_render_->world_bounds(out)) {
+    known_bounds_ = out;
+    has_known_bounds_ = true;
+    return true;
+  }
+  if (gpu_render_ && has_known_bounds_) {
+    out = known_bounds_;
     return true;
   }
   std::vector<nedo::Vec3> points;
-  if (is_running() && !group_->is_gpu()) {
-    points = group_->positions(this);
-  } else if (handover_ && handover_->positions.size() == model_.vertex_count()) {
+  if (group_ && !group_->is_gpu()) {
+    points = group_->positions(this); // empty unless in the solver or parked
+  }
+  if (points.empty() && handover_ && handover_->positions.size() == model_.vertex_count()) {
     points = handover_->positions;
-  } else {
+  }
+  if (points.empty()) {
     points = model_.rest;
   }
   if (points.empty()) {
@@ -914,11 +925,11 @@ void NedoDeformable3D::set_off_screen_shadows(bool enabled) {
   update_screen_box();
 }
 
-bool NedoDeformable3D::is_sleeping() const { return group_ && group_->is_sleeping(); }
+bool NedoDeformable3D::is_sleeping() const { return group_ && group_->is_sleeping(this); }
 
 void NedoDeformable3D::wake_up() {
   if (group_) {
-    group_->wake();
+    group_->wake(this);
   }
 }
 

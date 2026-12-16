@@ -374,10 +374,14 @@ private:
   std::shared_ptr<BodyGroup> group_;
   std::unique_ptr<GpuBodyRender> gpu_render_;   // GPU groups: draws this body
   std::unique_ptr<nedo::SolverState> handover_; // state carried into the next group
-  std::vector<int32_t> pin_indices_;            // set by the group
-  Ref<Material> user_material_override_;        // replaced at runtime by its GPU version
-  bool override_hidden_ = false;                // embedded GPU mesh: the override is applied per surface
-  bool gpu_render_mesh_ = false;                // render_mesh_ holds the static GPU-drawn surface
+  // GPU: the world bounds at the last build (from its start state) or as last read back, for the
+  // frames before the new render's bounds arrive.
+  mutable AABB known_bounds_;
+  mutable bool has_known_bounds_ = false;
+  std::vector<int32_t> pin_indices_;     // set by the group
+  Ref<Material> user_material_override_; // replaced at runtime by its GPU version
+  bool override_hidden_ = false;         // embedded GPU mesh: the override is applied per surface
+  bool gpu_render_mesh_ = false;         // render_mesh_ holds the static GPU-drawn surface
   Ref<ArrayMesh> render_mesh_;
   Transform3D node_previous_;
   Transform3D node_current_;

@@ -712,6 +712,27 @@ uint32_t GpuClothSolver::record_collider_contacts(const Buffer &member_of_vertex
   return collider_count_;
 }
 
+bool GpuClothSolver::record_member_speeds(const Buffer &member_of_vertex, uint32_t members, uint32_t sequence,
+                                          Buffer &speeds, godot::String &error) {
+  const Kernel *fill = device_->kernel("fill_uint", error);
+  const Kernel *kernel = fill != nullptr ? device_->kernel("member_speeds", error) : nullptr;
+  if (kernel == nullptr || members == 0) {
+    return false;
+  }
+  const uint32_t words = 1 + members;
+  const uint32_t padded = (words + 3) / 4 * 4; // readbacks of whole 16-byte blocks
+  if (speeds.size() < padded * sizeof(uint32_t)) {
+    replace(speeds, Buffer(*device_, padded * static_cast<uint32_t>(sizeof(uint32_t))));
+  }
+  const CountPush zero{words, 0, {0, 0}};
+  const CountPush push{n_, members, {sequence, 0}};
+  Commands commands(*device_);
+  commands.dispatch(*fill, {&speeds}, &zero, sizeof(zero), words);
+  commands.barrier();
+  commands.dispatch(*kernel, {&velocity_, &member_of_vertex, &speeds}, &push, sizeof(push), std::max<uint32_t>(n_, 1));
+  return true;
+}
+
 bool GpuClothSolver::step(const StepControl &control, godot::String &error) {
   const bool with_bodies = config_.self_collision && control.dat_bodies != nullptr && !control.dat_bodies->empty();
   if (!sync_bodies(with_bodies ? control.dat_bodies : nullptr, error)) {

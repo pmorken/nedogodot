@@ -191,6 +191,7 @@ std::unique_ptr<GpuSimulation> GpuSimulation::create(const nedo::ClothModel &mod
   }
   s->stats_box_ = std::make_shared<GpuReadbackMailbox>();
   s->contacts_box_ = std::make_shared<GpuReadbackMailbox>();
+  s->speeds_box_ = std::make_shared<GpuReadbackMailbox>();
   s->stats_box_->words.assign(nedo::gpu::GpuClothSolver::kStatsWords, 0);
   const String id = String::num_uint64(reinterpret_cast<uintptr_t>(s.get()), 16);
   s->timestamp_begin_ = "nedo_cloth_" + id + "_begin";
@@ -262,11 +263,7 @@ void GpuSimulation::request_contacts(const std::vector<int32_t> &member_of_verte
   if (contacts_box_->pending || contacts_box_->fresh) {
     return; // one in flight, or one arrived and not read yet (the words would be overwritten)
   }
-  if (member_of_vertex != contact_members_ || !member_buffer_.valid()) {
-    contact_members_ = member_of_vertex;
-    device_->retire(std::move(member_buffer_));
-    member_buffer_ = nedo::gpu::Buffer::from_ints(*device_, member_of_vertex);
-  }
+  ensure_member_buffer(member_of_vertex);
   String error;
   const uint32_t colliders =
       solver_->record_collider_contacts(member_buffer_, members, distance, sequence, contact_counts_, error);
@@ -278,6 +275,37 @@ void GpuSimulation::request_contacts(const std::vector<int32_t> &member_of_verte
   }
   contacts_box_->words.assign((1 + static_cast<size_t>(members) * colliders + 3) / 4 * 4, 0);
   request(*device_, contact_counts_, contacts_box_);
+}
+
+void GpuSimulation::ensure_member_buffer(const std::vector<int32_t> &member_of_vertex) {
+  if (member_of_vertex != contact_members_ || !member_buffer_.valid()) {
+    contact_members_ = member_of_vertex;
+    device_->retire(std::move(member_buffer_));
+    member_buffer_ = nedo::gpu::Buffer::from_ints(*device_, member_of_vertex);
+  }
+}
+
+void GpuSimulation::request_member_speeds(const std::vector<int32_t> &member_of_vertex, uint32_t members,
+                                          uint32_t sequence) {
+  if (speeds_box_->pending || speeds_box_->fresh) {
+    return; // one in flight, or one arrived and not read yet
+  }
+  ensure_member_buffer(member_of_vertex);
+  String error;
+  if (!solver_->record_member_speeds(member_buffer_, members, sequence, member_speeds_, error)) {
+    return;
+  }
+  speeds_box_->words.assign((1 + static_cast<size_t>(members) + 3) / 4 * 4, 0);
+  request(*device_, member_speeds_, speeds_box_);
+}
+
+bool GpuSimulation::poll_member_speeds(std::vector<uint32_t> &words) {
+  if (!speeds_box_->fresh) {
+    return false;
+  }
+  speeds_box_->fresh = false;
+  words = speeds_box_->words;
+  return true;
 }
 
 bool GpuSimulation::poll_contacts(std::vector<uint32_t> &words) {

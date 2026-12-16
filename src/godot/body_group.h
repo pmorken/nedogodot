@@ -13,8 +13,16 @@
 // the merged solver at the next use, carrying every remaining body's positions and velocities over
 // (and the whole solver state when a body is alone before and after). tick() steps the group once
 // per physics frame, from whichever member's _physics_process comes first.
+//
+// Per-body sleep: a member that stays quiet (its vertices below sleep_speed, nothing near it
+// changing) for kParkAfter seconds while others keep the group awake, and that no awake member is
+// near, is parked: taken out of the solver (the group rebuilds without it) and drawn where it
+// stopped. It still belongs to the group (member_count) and counts as asleep. It is put back when
+// disturbed (its node moves, a collider near it moves, appears or leaves, gravity changes, a grab,
+// wake_up(), set_simulated_positions) or when an awake member comes near, before they can touch.
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -55,8 +63,11 @@ public:
   bool ensure_built(String &error);
   [[nodiscard]] bool is_built() const { return !dirty_ && (cpu_ || gpu_); }
   [[nodiscard]] bool is_gpu() const { return gpu_ != nullptr; }
-  [[nodiscard]] size_t member_count() const { return members_.size(); }
+  // Members, parked or not.
+  [[nodiscard]] size_t member_count() const { return members_.size() + parked_.size(); }
+  // The members in the solver (not parked).
   [[nodiscard]] const std::vector<NedoDeformable3D *> &members() const { return members_; }
+  [[nodiscard]] bool is_parked(const NedoDeformable3D *body) const { return find_parked(body) != parked_.end(); }
 
   // Steps the group by one physics tick of `delta` seconds, once per physics frame.
   void tick(double delta);
@@ -68,8 +79,14 @@ public:
   // moves, appears or leaves, a member node moves (its pins follow), gravity changes, a grab, or
   // wake() (settings, positions, attachments, a rebuild).
   static constexpr double kSleepAfter = 0.5;
+  // Quiet seconds before a member is parked (per-body sleep).
+  static constexpr double kParkAfter = 2.5;
   [[nodiscard]] bool is_sleeping() const { return sleeping_; }
+  // `body` asleep: parked, or the whole group asleep.
+  [[nodiscard]] bool is_sleeping(const NedoDeformable3D *body) const { return sleeping_ || is_parked(body); }
   void wake();
+  // Wakes the group and `body` (puts it back if parked; its quiet time starts over).
+  void wake(NedoDeformable3D *body);
 
   // Off screen (NedoDeformable3D::when_off_screen, the lead's): Freeze stops the group while no
   // member is on screen (it still follows the colliders and nodes) and carries each member along by
@@ -96,6 +113,15 @@ private:
     size_t offset = 0;
     size_t count = 0;
   };
+  // A parked member: where it stopped, and what it would notice changing.
+  struct Parked {
+    NedoDeformable3D *body = nullptr;
+    AABB box;                                           // world bounds where it stopped
+    Transform3D node;                                   // its node's transform when parked
+    bool baseline = false;                              // `near` taken (the tick after parking)
+    std::vector<std::pair<uint64_t, Transform3D>> near; // colliders near it then (sorted ids)
+    std::vector<uint64_t> near_now;                     // colliders near it this tick (sorted)
+  };
 
   [[nodiscard]] bool accepts(const NedoDeformable3D *body) const;
   // The settings (property name and both values) that keep `a` and `b` in different solvers;
@@ -105,6 +131,21 @@ private:
   // differ (they pass through each other).
   void warn_about_separate_groups();
   [[nodiscard]] const Placed *placed(const NedoDeformable3D *body) const;
+  [[nodiscard]] std::vector<Parked>::const_iterator find_parked(const NedoDeformable3D *body) const {
+    return std::find_if(parked_.begin(), parked_.end(), [body](const Parked &p) { return p.body == body; });
+  }
+  // Per-body sleep (see the top of the file).
+  [[nodiscard]] bool parking_enabled() const;
+  // How near an awake member may come to a parked body before it is put back.
+  [[nodiscard]] float wake_reach(const NedoDeformable3D *member) const;
+  // Puts back the parked bodies that are disturbed or that an awake member comes near; true if any.
+  bool unpark_disturbed();
+  void unpark(size_t index);
+  // After a run: each member's quiet time from its largest speed; parks the members quiet long
+  // enough that no awake member is near.
+  void update_parking(int substeps);
+  [[nodiscard]] bool member_disturbed(const NedoDeformable3D *member) const;
+  void park(NedoDeformable3D *body);
   [[nodiscard]] nedo::SolverState full_state() const;
   void set_full_state(const nedo::SolverState &state);
   [[nodiscard]] bool merge_models(nedo::ClothModel &out, std::vector<size_t> &offsets) const;
@@ -126,6 +167,8 @@ private:
   // After a run: quiet time and falling asleep.
   void update_sleep(int substeps);
   void gather_colliders(double f0, double f1);
+  // This tick's colliders (once per tick) and the shapes near the group.
+  void gather_tick_colliders();
   // World box of the members' simulated vertices (late on the GPU); false if none is known.
   bool member_bounds(AABB &out) const;
   // Hard pins' targets and the attachment springs (compliant pins, grabs) at `fraction` of the tick.
@@ -135,6 +178,12 @@ private:
 
   std::vector<NedoDeformable3D *> members_;
   std::vector<Placed> placed_; // members at the last build, where their vertices are
+  std::vector<Parked> parked_;
+  std::unordered_map<const NedoDeformable3D *, double> member_quiet_; // seconds quiet (in the solver)
+  std::unordered_map<const NedoDeformable3D *, float> member_speed_;  // newest largest speed (m/s)
+  uint32_t speed_sequence_ = 0;                                       // GPU speed requests so far
+  uint32_t speeds_valid_from_ = 0;                                    // the first request of the current build
+  std::vector<uint32_t> speed_words_;
   bool dirty_ = true;
   int64_t builds_ = 0; // solver builds so far (stats: group_builds)
   std::unique_ptr<nedo::ClothSolver> cpu_;
