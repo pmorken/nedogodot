@@ -113,7 +113,7 @@ per iteration at 5,000 vertices).
 
 `ConcavePolygonShape3D` and `ConvexPolygonShape3D` collide with cloth and soft bodies like the
 other shapes (sphere, capsule, box, world boundary), static or moved through their node (rigid
-motion only; skinned meshes are Phase 5).
+motion only; for skinned meshes see the next section).
 
 - **Concave shapes are solid behind their front faces.** A closed mesh works as expected; an open
   one (terrain, a wall) pushes bodies out through its front side, so face its front towards them.
@@ -125,6 +125,30 @@ motion only; skinned meshes are Phase 5).
   it, and vertices more than 10 cm from a mesh's bounds skip the search. The step statistics'
   `colliders` counts the colliders included (one per piece).
 - A shape's mesh is prepared once and reused; editing the shape's data rebuilds it at the next tick.
+
+## Skinned colliders: NedoSkinnedCollider3D
+
+A character's body collides through a `NedoSkinnedCollider3D` node: point its `mesh_instance` at
+the skinned `MeshInstance3D` (or at a hidden, lower-resolution proxy skinned to the same skeleton)
+and give it a `collision_layer` the bodies' `collision_mask` includes. Each tick it skins its own
+copy of the mesh on the CPU (Godot's skinned vertices stay on the GPU) and the cloth collides with
+it as with a mesh collider whose vertices move.
+
+- **Animate in the physics process.** The pose is read when the cloth steps. Set the
+  `AnimationPlayer` / `AnimationTree`'s `callback_mode_process` to Physics, or the collider is a
+  tick away from what is drawn (the node warns in the editor). A script that poses bones should do
+  so in `_physics_process`.
+- **Call reset() after a jump** (a teleport, an animation cut): the collider then starts the next
+  tick at the new pose. Without it the jump is one tick's motion and sweeps the cloth along.
+- **Prefer a proxy of 5-10K triangles.** Every mesh collider costs GPU time per substep, about
+  0.3-0.8 ms for 8K cloth vertices near 5K-50K triangles; skinning and uploading the mesh cost
+  well under a millisecond on the CPU.
+- **excluded_bones** leaves out the triangles that mostly follow those bones or their children,
+  such as the hands, which often clip into clothes in animations.
+- **Creases pinch.** Where a limb bends sharply (an elbow past 90 degrees), linear blend skinning
+  folds the mesh into itself and cloth caught in the crease can end up inside one of the two
+  surfaces.
+- Not in DAT yet: a fast limb can still push through cloth (Phase 5).
 
 ## Thin and fast colliders: colliders_in_dat
 

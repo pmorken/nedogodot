@@ -1115,6 +1115,23 @@ the skinned-arm rig shows no penetration at the elbow.
 2. `NedoSkinnedCollider3D`: reads the `MeshInstance3D`, `Skeleton3D` and `Skin` (or a proxy mesh),
    excluded bones, margin, collision layer; found by the body groups; a reset for teleports and
    animation cuts (cloth must not be dragged across the jump). Rig `skinned_arm.tscn`.
+   *Done:* a `Node3D` found in the body groups' tree walk by `collision_layer`; welds the mesh's
+   vertices by position (all triangle surfaces with bone weights), one collider per connected part
+   (key per part for the GPU slot). Binds from the instance's `Skin` (by bone index or name) or the
+   skeleton's rest; a bind's world matrix is the mesh instance's global transform times the bone's
+   global pose times the bind pose (what Godot draws: checked against
+   `bake_mesh_from_current_skeleton_pose`, with the instance offset from its skeleton). Skins only
+   when the pose changed (a numbered sample); each group passes the sample it saw at its last tick
+   and gets the motion from it, or a still pose after a jump (`reset()`, a rebuild, a sample missed),
+   so `simulate_steps` and several groups work without frames. A still collider reuses its motion
+   (no GPU upload) and lets bodies sleep (the sample number stands in for the shape's transform in
+   the disturbance checks). Excluded bones: triangles whose corners all have half their weight or
+   more on those bones or their children. The node warns when an `AnimationMixer` does not run in
+   the physics process. `MeshPool` now holds deforming meshes and motions (a freed motion could
+   come back at the same address while a group sleeps). Tests (CPU and GPU): Godot's own skinning,
+   welding, excluded bones, a rising arm lifting a sheet (and falling through it when disabled),
+   sleep and wake, reset against a sweep, a broken mesh instance. Rig: `rigs/common/skinned_arm.gd`
+   (a three-bone tube with named binds) in a pinned sleeve.
 3. Deforming colliders in DAT: each vertex of the copy truncated separately, as upstream (the
    rigid copy of Phase 4 is held back as a whole); contact planes against the copy; Phase 4's
    "inert until clear of the cloth" rule carries over. Golden against `JointBody`; elbow sweep test.
@@ -1143,6 +1160,12 @@ the skinned-arm rig shows no penetration at the elbow.
   normals are the cost (storing each face's corners side by side, or skipping the edge and vertex
   normals, changed nothing). A first measurement showed the deforming mesh 3-5 times slower: its
   query points were sampled around the rest pose, far from the bent tube.
+- *Linear blend skinning folds a sharp crease into itself:* in `skinned_arm.tscn` (a 4.5 cm tube
+  bent to 130 degrees) the forearm and upper arm overlap for about 10 cm from the elbow, and sleeve
+  vertices pinched there end up to 4 cm inside one of the two tubes. Farther than 10 cm from the
+  elbow the deepest was 8 mm, only at full bend just outside that zone (three bends on the GPU,
+  depth against the bones' ideal cylinders). The collider's own cost is not visible in the
+  rig: 7.1 ms GPU per tick with it, 10.9 ms without (the sleeve then falls into itself).
 - *Every mesh collider's contact planes cost GPU time per substep:* 0.3-0.8 ms per dispatch for 8K
   cloth vertices near a 5K-50K triangle mesh, deforming or not, so a proxy of 5-10K triangles is
   the sensible default for characters (an open question below).
