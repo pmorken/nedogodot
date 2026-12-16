@@ -1,8 +1,13 @@
 #include "cloth_solver.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstring>
+#include <deque>
 #include <limits>
+#include <memory>
+#include <mutex>
 
 namespace nedo {
 
@@ -41,37 +46,216 @@ std::vector<int32_t> contact_query_vertices(const ClothModel &model) {
   return out;
 }
 
-ContactFilter build_contact_filter(const ClothModel &model, const SolverConfig &config, const PhysicsParams &physics) {
-  ContactFilter filter = ContactFilter::build(model.faces, model.edges, model.vertex_count(), config.filter_rings);
-  if (model.is_volumetric() && config.rest_exclusion_radius > 0.0F) {
-    const std::vector<int32_t> queries = contact_query_vertices(model);
-    // Several bodies: detect at rest with the bodies moved apart, so only pairs within a body are
-    // excluded (bodies that touch at rest still collide).
-    std::vector<Vec3> apart;
-    if (!model.component.empty()) {
-      Vec3 lo = model.rest.front();
-      Vec3 hi = lo;
-      for (const Vec3 &p : model.rest) {
-        lo = {std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
-        hi = {std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
+namespace {
+
+// One body's filter: its faces, edges and rest positions numbered from 0.
+struct FilterPart {
+  std::vector<Vec3> rest;
+  std::vector<std::array<int32_t, 3>> faces;
+  std::vector<std::array<int32_t, 2>> edges;
+  bool volumetric = false;
+  int rings = 0;
+  float radius = 0.0F;
+  float edge_epsilon = 0.0F;
+
+  bool operator==(const FilterPart &other) const {
+    return volumetric == other.volumetric && rings == other.rings && radius == other.radius &&
+           edge_epsilon == other.edge_epsilon && faces == other.faces && edges == other.edges &&
+           rest.size() == other.rest.size() &&
+           std::memcmp(rest.data(), other.rest.data(), rest.size() * sizeof(Vec3)) == 0;
+  }
+};
+
+uint64_t fnv1a(uint64_t hash, const void *data, size_t bytes) {
+  const auto *p = static_cast<const unsigned char *>(data);
+  for (size_t i = 0; i < bytes; ++i) {
+    hash = (hash ^ p[i]) * 1099511628211ULL;
+  }
+  return hash;
+}
+
+uint64_t part_hash(const FilterPart &part) {
+  uint64_t h = 14695981039346656037ULL;
+  h = fnv1a(h, part.rest.data(), part.rest.size() * sizeof(Vec3));
+  h = fnv1a(h, part.faces.data(), part.faces.size() * sizeof(part.faces[0]));
+  h = fnv1a(h, part.edges.data(), part.edges.size() * sizeof(part.edges[0]));
+  const std::array<float, 4> params{part.volumetric ? 1.0F : 0.0F, static_cast<float>(part.rings), part.radius,
+                                    part.edge_epsilon};
+  return fnv1a(h, params.data(), sizeof(params));
+}
+
+ContactFilter build_part_filter(const FilterPart &part) {
+  ContactFilter filter = ContactFilter::build(part.faces, part.edges, part.rest.size(), part.rings);
+  if (part.volumetric && part.radius > 0.0F) {
+    // Vertices of the boundary faces query (contact_query_vertices).
+    std::vector<uint8_t> on_surface(part.rest.size(), 0);
+    for (const auto &f : part.faces) {
+      for (const int32_t v : f) {
+        on_surface[static_cast<size_t>(v)] = 1;
       }
-      const float spacing = (hi.x - lo.x) + 4.0F * config.rest_exclusion_radius + 1.0F;
-      apart = model.rest;
-      for (size_t v = 0; v < apart.size(); ++v) {
-        apart[v].x += spacing * static_cast<float>(model.component[v]);
+    }
+    std::vector<int32_t> queries;
+    for (size_t v = 0; v < on_surface.size(); ++v) {
+      if (on_surface[v] != 0) {
+        queries.push_back(static_cast<int32_t>(v));
       }
     }
     DetectionInput in;
-    in.positions = apart.empty() ? &model.rest : &apart;
-    in.faces = &model.faces;
-    in.edges = &model.edges;
+    in.positions = &part.rest;
+    in.faces = &part.faces;
+    in.edges = &part.edges;
     in.filter = &filter;
     in.query_vertices = &queries;
-    in.radius = config.rest_exclusion_radius;
-    in.edge_epsilon = physics.edge_epsilon;
+    in.radius = part.radius;
+    in.edge_epsilon = part.edge_epsilon;
     ContactPairs at_rest;
     detect_contacts(in, at_rest);
     filter.exclude(at_rest);
+  }
+  return filter;
+}
+
+// Bodies keep their filters across rebuilds of a shared solver (a body joining or leaving rebuilds
+// it): the filters of recent bodies, the oldest dropped first past kFilterCacheBytes. Locked, since
+// solvers may be built off the main thread.
+constexpr size_t kFilterCacheBytes = size_t{64} << 20U;
+
+class FilterCache {
+public:
+  std::shared_ptr<const ContactFilter> get(const FilterPart &part) {
+    const uint64_t hash = part_hash(part);
+    {
+      const std::lock_guard<std::mutex> lock(mutex_);
+      for (const Entry &entry : entries_) {
+        if (entry.hash == hash && entry.part == part) {
+          return entry.filter;
+        }
+      }
+    }
+    auto filter = std::make_shared<const ContactFilter>(build_part_filter(part));
+    const size_t bytes = entry_bytes(part, *filter);
+    const std::lock_guard<std::mutex> lock(mutex_);
+    entries_.push_back({hash, part, filter, bytes});
+    bytes_ += bytes;
+    while (bytes_ > kFilterCacheBytes && entries_.size() > 1) {
+      bytes_ -= entries_.front().bytes;
+      entries_.pop_front();
+    }
+    return filter;
+  }
+
+private:
+  struct Entry {
+    uint64_t hash;
+    FilterPart part;
+    std::shared_ptr<const ContactFilter> filter;
+    size_t bytes;
+  };
+
+  static size_t entry_bytes(const FilterPart &part, const ContactFilter &filter) {
+    return part.rest.size() * sizeof(Vec3) + part.faces.size() * sizeof(part.faces[0]) +
+           part.edges.size() * sizeof(part.edges[0]) +
+           (filter.vt_keys.size() + filter.ee_keys.size()) * sizeof(int64_t);
+  }
+
+  std::mutex mutex_;
+  std::deque<Entry> entries_;
+  size_t bytes_ = 0;
+};
+
+FilterCache &filter_cache() {
+  static FilterCache cache;
+  return cache;
+}
+
+// The bodies of a model (merge_models lays each out as contiguous runs of vertices, faces and
+// edges), renumbered from 0, with each one's first vertex, face and edge. False if the model is not
+// laid out that way.
+bool split_parts(const ClothModel &model, const FilterPart &settings, std::vector<FilterPart> &parts,
+                 std::vector<std::array<size_t, 3>> &offsets) {
+  const size_t n = model.vertex_count();
+  size_t face = 0;
+  size_t edge = 0;
+  for (size_t begin = 0; begin < n;) {
+    size_t end = n;
+    if (!model.component.empty()) {
+      end = begin + 1;
+      while (end < n && model.component[end] == model.component[begin]) {
+        ++end;
+      }
+    }
+    FilterPart part = settings;
+    part.rest.assign(model.rest.begin() + static_cast<ptrdiff_t>(begin),
+                     model.rest.begin() + static_cast<ptrdiff_t>(end));
+    const auto lo = static_cast<int32_t>(begin);
+    const auto hi = static_cast<int32_t>(end);
+    offsets.push_back({begin, face, edge});
+    for (; face < model.faces.size() && model.faces[face][0] >= lo && model.faces[face][0] < hi; ++face) {
+      std::array<int32_t, 3> f = model.faces[face];
+      for (int32_t &v : f) {
+        if (v < lo || v >= hi) {
+          return false;
+        }
+        v -= lo;
+      }
+      part.faces.push_back(f);
+    }
+    for (; edge < model.edges.size() && model.edges[edge][0] >= lo && model.edges[edge][0] < hi; ++edge) {
+      const std::array<int32_t, 2> &e = model.edges[edge];
+      if (e[1] < lo || e[1] >= hi) {
+        return false;
+      }
+      part.edges.push_back({e[0] - lo, e[1] - lo});
+    }
+    parts.push_back(std::move(part));
+    begin = end;
+  }
+  return face == model.faces.size() && edge == model.edges.size();
+}
+
+} // namespace
+
+ContactFilter build_contact_filter(const ClothModel &model, const SolverConfig &config, const PhysicsParams &physics) {
+  // Pairs of different bodies are never excluded: the filter is each body's own (cached), shifted.
+  FilterPart settings;
+  settings.volumetric = model.is_volumetric();
+  settings.rings = config.filter_rings;
+  settings.radius = settings.volumetric ? config.rest_exclusion_radius : 0.0F;
+  settings.edge_epsilon = settings.radius > 0.0F ? physics.edge_epsilon : 0.0F;
+  std::vector<FilterPart> parts;
+  std::vector<std::array<size_t, 3>> offsets;
+  if (!split_parts(model, settings, parts, offsets)) {
+    parts.clear();
+    offsets.clear();
+    FilterPart whole = settings;
+    whole.rest = model.rest;
+    whole.faces = model.faces;
+    whole.edges = model.edges;
+    parts.push_back(std::move(whole));
+    offsets.push_back({0, 0, 0});
+  }
+  if (parts.size() == 1) {
+    return *filter_cache().get(parts[0]);
+  }
+  ContactFilter filter;
+  filter.face_count = model.faces.size();
+  filter.edge_count = model.edges.size();
+  const auto faces = static_cast<int64_t>(filter.face_count);
+  const auto edges = static_cast<int64_t>(filter.edge_count);
+  // The parts follow each other in vertices, faces and edges, so the shifted keys stay sorted.
+  for (size_t k = 0; k < parts.size(); ++k) {
+    const std::shared_ptr<const ContactFilter> part = filter_cache().get(parts[k]);
+    const auto vertex0 = static_cast<int64_t>(offsets[k][0]);
+    const auto face0 = static_cast<int64_t>(offsets[k][1]);
+    const auto edge0 = static_cast<int64_t>(offsets[k][2]);
+    const auto part_faces = static_cast<int64_t>(part->face_count);
+    const auto part_edges = static_cast<int64_t>(part->edge_count);
+    for (const int64_t key : part->vt_keys) {
+      filter.vt_keys.push_back((vertex0 + key / part_faces) * faces + face0 + key % part_faces);
+    }
+    for (const int64_t key : part->ee_keys) {
+      filter.ee_keys.push_back((edge0 + key / part_edges) * edges + edge0 + key % part_edges);
+    }
   }
   return filter;
 }

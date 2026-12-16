@@ -533,3 +533,60 @@ TEST_CASE("merged cloth and tet models keep each part's elasticity") {
   CHECK_FALSE(models_mergeable(sheet_a, sheet_c));
   CHECK(models_mergeable(sheet_a, ball));
 }
+
+// A merged model's self-contact filter is its bodies' own filters, shifted: the topological
+// neighbours (the same as for the whole model) and the rest exclusions within each body only.
+TEST_CASE("a merged model's contact filter is its bodies' filters") {
+  TetMesh mesh;
+  REQUIRE(make_tet_ball(0.05F, 4, mesh).ok());
+  ClothModel a;
+  ClothModel b;
+  REQUIRE(build_tet_model(mesh.vertices, mesh.tets, {}, TetMaterial{}, a).ok());
+  std::vector<Vec3> shifted = mesh.vertices;
+  for (Vec3 &p : shifted) {
+    p.x += 0.1F + 0.001F; // touching the first ball (1 mm gap)
+  }
+  REQUIRE(build_tet_model(shifted, mesh.tets, {}, TetMaterial{}, b).ok());
+  ClothModel sheet;
+  REQUIRE(make_grid_cloth(5, 0.2F, ClothMaterial{}, sheet).ok());
+  ClothModel merged;
+  REQUIRE(merge_models({&a, &sheet, &b}, merged).ok());
+
+  SolverConfig config;
+  const PhysicsParams physics;
+  const ContactFilter topology = build_contact_filter(merged, config, physics);
+  const ContactFilter whole =
+      ContactFilter::build(merged.faces, merged.edges, merged.vertex_count(), config.filter_rings);
+  CHECK(topology.vt_keys == whole.vt_keys);
+  CHECK(topology.ee_keys == whole.ee_keys);
+
+  config.rest_exclusion_radius = 0.02F; // larger than a cell: excludes every rest pair in a ball
+  REQUIRE(merge_models({&a, &b}, merged).ok());
+  const ContactFilter filter = build_contact_filter(merged, config, physics);
+  const ContactFilter fa = build_contact_filter(a, config, physics);
+  const ContactFilter fb = build_contact_filter(b, config, physics);
+  CHECK(fa.vt_keys.size() > whole.vt_keys.size() / 3); // the rest exclusions add pairs
+  CHECK(filter.vt_keys.size() == fa.vt_keys.size() + fb.vt_keys.size());
+  CHECK(filter.ee_keys.size() == fa.ee_keys.size() + fb.ee_keys.size());
+  CHECK(std::is_sorted(filter.vt_keys.begin(), filter.vt_keys.end()));
+  CHECK(std::is_sorted(filter.ee_keys.begin(), filter.ee_keys.end()));
+  const auto nv = static_cast<int32_t>(a.vertex_count());
+  const auto nf = static_cast<int32_t>(a.faces.size());
+  const auto ne = static_cast<int32_t>(a.edges.size());
+  for (int32_t v = 0; v < nv; ++v) {
+    for (int32_t f = 0; f < nf; ++f) {
+      CHECK(filter.excludes_vt(v, f) == fa.excludes_vt(v, f));
+      CHECK(filter.excludes_vt(v + nv, f + nf) == fb.excludes_vt(v, f));
+      CHECK_FALSE(filter.excludes_vt(v, f + nf));
+    }
+  }
+  for (int32_t e = 0; e < ne; ++e) {
+    for (int32_t o = 0; o < ne; ++o) {
+      CHECK(filter.excludes_ee(e + ne, o + ne) == fb.excludes_ee(e, o));
+    }
+  }
+  // Again (the bodies' filters come from the cache): the same keys.
+  const ContactFilter again = build_contact_filter(merged, config, physics);
+  CHECK(again.vt_keys == filter.vt_keys);
+  CHECK(again.ee_keys == filter.ee_keys);
+}
