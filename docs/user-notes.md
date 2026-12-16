@@ -80,8 +80,8 @@ with each other only within one solver.**
   squashed). Resolution 6 or finer avoids it; more iterations only reduce it.
 - `get_last_step_stats()` reports the group: `group_bodies`, `group_vertices`, `group_id`,
   `group_builds`; the times and contact counts in it are the whole group's.
-- **Joining, leaving and resetting rebuild the group's solver,** which stalls the game: about 40 ms
-  for two 343-vertex balls, 0.27 s for 16, 1 s for 64 (dev machine, GPU). Bodies added or reset in
+- **Joining, leaving and resetting rebuild the group's solver,** which stalls the game: about 25 ms
+  for two 343-vertex balls, 0.1 s for 16, 0.34 s for 64 (dev machine, GPU). Bodies added or reset in
   the same frame build it once, at the end of that frame (`group_builds` counts the builds), so
   spawn a pile at once rather than one body per frame. Until then, `get_simulated_positions()`
   returns the start state; `simulate_steps(0)` builds at once.
