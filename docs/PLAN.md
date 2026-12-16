@@ -845,6 +845,12 @@ a second way to say the same thing; it can come later if per-scene solver settin
         buffers 16 ms, the dry run 18 ms, filter rows and masks 17 ms, the state upload 16 ms; the
         buffer creation calls themselves 7 ms), reading back and reassembling the old state, and
         freeing the old solver.
+        *Two quick fixes from that profile:* buffers created without data are cleared on the GPU
+        (`buffer_clear`) instead of uploading zeros (16 balls 94 -> 68 ms, 64 balls 0.34 ->
+        0.24 s); a merged model's self-contact filter is its bodies' own filters, shifted, each
+        cached by its mesh, rest positions and settings (16 balls 68 -> 29 ms, 64 balls 0.24 ->
+        0.07 s; test "a merged model's contact filter is its bodies' filters"). Start-up of 64
+        balls 0.64 -> 0.40 s (identical balls at different positions do not share a cache entry).
      2. *Rebuild in the background and swap:* the old solver keeps running while the new one is
         built over a few frames (the filter, model merge and graph on a worker thread; buffers
         spread over frames on the main thread), then takes over with one state readback. A
@@ -856,8 +862,8 @@ a second way to say the same thing; it can come later if per-scene solver settin
         sleeping for a while (2-3 s) is it taken out, in the background. A body that wakes soon
         costs nothing; one that keeps sleeping pays one background rebuild, then saves its share
         of every tick.
-     Caching each body's pieces (its filter, the uploaded weights) and reusing buffers would make
-     a rebuild itself cheaper; later, if background rebuilds take too many frames.
+     Caching more of each body's pieces (the uploaded weights) and reusing buffers would make a
+     rebuild cheaper still; later, if background rebuilds take too many frames.
    Not planned: half precision (accuracy, and Godot may not enable it), skipping network evaluations
    on some iterations (changes the trained algorithm), a lower solver rate (slow motion, not cheaper).
 
