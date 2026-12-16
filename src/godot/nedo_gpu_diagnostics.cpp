@@ -5,6 +5,7 @@
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/array.hpp>
 
+#include "godot_parallel.h"
 #include "gpu_device.h"
 #include "kernel_benchmark.h"
 #include "kernel_checks.h"
@@ -65,6 +66,41 @@ void NedoGpuDiagnostics::_bind_methods() {
       D_METHOD("benchmark_solver", "grid_size", "iterations", "substeps", "frames", "settle_frames", "weights_path"),
       &NedoGpuDiagnostics::benchmark_solver, DEFVAL(5), DEFVAL(5), DEFVAL(20), DEFVAL(6),
       DEFVAL(String(kDefaultWeights)));
+  ClassDB::bind_static_method("NedoGpuDiagnostics",
+                              D_METHOD("benchmark_deforming_collider", "triangles", "cloth_vertices", "ticks"),
+                              &NedoGpuDiagnostics::benchmark_deforming_collider, DEFVAL(8000), DEFVAL(30));
+}
+
+Dictionary NedoGpuDiagnostics::benchmark_deforming_collider(int triangles, int cloth_vertices, int ticks) {
+  Dictionary out;
+  out["ok"] = false;
+  if (triangles < 16 || triangles > 1000000 || cloth_vertices < 1 || cloth_vertices > 1000000 || ticks < 1 ||
+      ticks > 1000) {
+    out["error"] = "triangles must be in [16, 1e6], cloth_vertices in [1, 1e6] and ticks in [1, 1000]";
+    return out;
+  }
+  String error;
+  const auto device = nedo::gpu::Device::create_local(error);
+  if (!device) {
+    out["error"] = error;
+    return out;
+  }
+  const nedo::gpu::DeformingColliderBenchmarkResult r = nedo::gpu::benchmark_deforming_collider(
+      *device, triangles, cloth_vertices, ticks, make_worker_pool_parallel(256));
+  out["ok"] = r.error.empty();
+  out["error"] = String::utf8(r.error.c_str());
+  out["triangles"] = static_cast<int64_t>(r.triangles);
+  out["vertices"] = static_cast<int64_t>(r.vertices);
+  out["cloth_vertices"] = static_cast<int64_t>(r.cloth_vertices);
+  out["skin_ms"] = r.skin_ms;
+  out["skin_parallel_ms"] = r.skin_parallel_ms;
+  out["refit_ms"] = r.refit_ms;
+  out["pack_ms"] = r.pack_ms;
+  out["upload_ms"] = r.upload_ms;
+  out["upload_bytes"] = static_cast<int64_t>(r.upload_bytes);
+  out["planes_ms"] = r.planes_ms;
+  out["rigid_planes_ms"] = r.rigid_planes_ms;
+  return out;
 }
 
 Dictionary NedoGpuDiagnostics::get_device_info() {

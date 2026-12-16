@@ -98,15 +98,17 @@ vec3 friction_gradient(vec3 relative, vec3 normal, float load, float epsilon) {
 	return gradient;
 }
 
-// ---- Analytic colliders (matches nedo::Collider; 11 vec4 per collider) -------------------------
+// ---- Analytic colliders (matches nedo::Collider; 12 vec4 per collider) -------------------------
 //
-//   [0] shape, radius, half_height, margin      shape: 0 plane, 1 sphere, 2 capsule, 3 box
+//   [0] shape, radius, half_height, margin      shape: 0 plane, 1 sphere, 2 capsule, 3 box, 4 mesh
 //   [1] half_extents.xyz, plane_d
 //   [2] plane_normal.xyz, unused
 //   [3..6] current pose:  basis columns 0..2 (xyz), origin (xyz)
 //   [7..10] previous pose: basis columns 0..2, origin
+//   [11] mesh only: deforming (1.0) or not, header of its MeshPool entry (bits), the substep's
+//        start and end fractions of the tick
 
-#define NEDO_COLLIDER_VEC4S 11u
+#define NEDO_COLLIDER_VEC4S 12u
 
 const float NEDO_COLLIDER_TINY = 1e-12;
 

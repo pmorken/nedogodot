@@ -6,12 +6,15 @@
 #include <random>
 
 #include "cloth_buffers.h"
+#include "collider_mesh.h"
+#include "colliders.h"
 #include "contact_buffers.h"
 #include "dat_buffers.h"
 #include "gpu_solver.h"
 #include "kernels.h"
 #include "mesh_builders.h"
 #include "network_buffers.h"
+#include "skinning.h"
 #include "tet_meshes.h"
 #include "tet_model.h"
 
@@ -384,6 +387,194 @@ SoftBenchmarkResult benchmark_soft_bodies(const std::shared_ptr<Device> &device,
       }
     }
     solver->set_profiling(false);
+  }
+  return result;
+}
+
+namespace {
+
+Affine compose(const Affine &a, const Affine &b) {
+  Affine out;
+  for (size_t k = 0; k < 3; ++k) {
+    out.basis[k] = a.basis[0] * b.basis[k].x + a.basis[1] * b.basis[k].y + a.basis[2] * b.basis[k].z;
+  }
+  out.origin = a.apply(b.origin);
+  return out;
+}
+
+Affine rotation_z(float angle) {
+  Affine r;
+  r.basis = {Vec3{std::cos(angle), std::sin(angle), 0}, Vec3{-std::sin(angle), std::cos(angle), 0}, Vec3{0, 0, 1}};
+  return r;
+}
+
+Affine translation(const Vec3 &t) {
+  Affine a;
+  a.origin = t;
+  return a;
+}
+
+// Skin matrices of a chain of `bones` along +Y, each joint bent by `angle` about Z.
+std::vector<Affine> bent_chain(size_t bones, float length, float angle) {
+  const float step = length / static_cast<float>(bones);
+  std::vector<Affine> out(bones);
+  Affine global = rotation_z(angle);
+  for (size_t i = 0; i < bones; ++i) {
+    if (i > 0) {
+      global = compose(global, compose(translation({0, step, 0}), rotation_z(angle)));
+    }
+    // Skin matrix: the bone's pose times its inverse bind (the bind is a translation to the joint).
+    out[i] = compose(global, translation({0, -step * static_cast<float>(i), 0}));
+  }
+  return out;
+}
+
+double elapsed_ms(std::chrono::steady_clock::time_point since) {
+  return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - since).count();
+}
+
+} // namespace
+
+DeformingColliderBenchmarkResult benchmark_deforming_collider(Device &device, int triangles, int cloth_vertices,
+                                                              int ticks, const Parallel &parallel) {
+  DeformingColliderBenchmarkResult result;
+  constexpr float kLength = 0.6F;
+  constexpr float kRadius = 0.06F;
+  constexpr size_t kBones = 8;
+  // An open tube: `segments` around, `rings` along, two triangles per cell.
+  const auto segments = static_cast<size_t>(std::max(8.0, std::sqrt(static_cast<double>(triangles) / 4.0)));
+  const size_t rings = std::max<size_t>(1, static_cast<size_t>(triangles) / (2 * segments));
+  std::vector<Vec3> rest;
+  SkinWeights weights;
+  weights.influences = 4;
+  for (size_t r = 0; r <= rings; ++r) {
+    const float y = kLength * static_cast<float>(r) / static_cast<float>(rings);
+    // Blend the two bones around this height.
+    const float along = y / kLength * static_cast<float>(kBones) - 0.5F;
+    const auto lower = static_cast<int32_t>(std::clamp(std::floor(along), 0.0F, static_cast<float>(kBones - 1)));
+    const int32_t upper = std::min<int32_t>(lower + 1, static_cast<int32_t>(kBones) - 1);
+    const float w = std::clamp(along - static_cast<float>(lower), 0.0F, 1.0F);
+    for (size_t s = 0; s < segments; ++s) {
+      const float a = 6.2831853F * static_cast<float>(s) / static_cast<float>(segments);
+      rest.push_back({kRadius * std::cos(a), y, kRadius * std::sin(a)});
+      weights.bones.insert(weights.bones.end(), {lower, upper, 0, 0});
+      weights.weights.insert(weights.weights.end(), {1.0F - w, w, 0.0F, 0.0F});
+    }
+  }
+  std::vector<std::array<int32_t, 3>> faces;
+  for (size_t r = 0; r < rings; ++r) {
+    for (size_t s = 0; s < segments; ++s) {
+      const auto at = [&](size_t rr, size_t ss) { return static_cast<int32_t>(rr * segments + ss % segments); };
+      faces.push_back({at(r, s), at(r + 1, s), at(r + 1, s + 1)});
+      faces.push_back({at(r, s), at(r + 1, s + 1), at(r, s + 1)});
+    }
+  }
+  ColliderMesh built;
+  const Status status = ColliderMesh::build(rest, faces, built);
+  if (!status.ok()) {
+    result.error = status.message();
+    return result;
+  }
+  const auto mesh = std::make_shared<const ColliderMesh>(std::move(built));
+  result.triangles = static_cast<uint32_t>(faces.size());
+  result.vertices = static_cast<uint32_t>(rest.size());
+  result.cloth_vertices = static_cast<uint32_t>(std::max(cloth_vertices, 1));
+
+  // Ticks: skin, refit, repack and upload, as a skinned collider and GpuClothSolver would.
+  std::vector<Vec3> from = rest;
+  std::vector<Vec3> to;
+  std::vector<Vec3> scratch;
+  Collider collider;
+  collider.shape = ColliderShape::Mesh;
+  collider.mesh = mesh;
+  collider.motion_start = 0.8F;
+  collider.motion_end = 1.0F;
+  MeshPool pool;
+  Buffer mesh_data;
+  const int count = std::max(ticks, 1);
+  for (int tick = 0; tick <= count; ++tick) {
+    const std::vector<Affine> bones = bent_chain(kBones, kLength, 0.05F + 0.002F * static_cast<float>(tick));
+    auto start = std::chrono::steady_clock::now();
+    skin_vertices(rest, weights, bones, to);
+    const double skin = elapsed_ms(start);
+    start = std::chrono::steady_clock::now();
+    skin_vertices(rest, weights, bones, scratch, parallel);
+    const double skin_parallel = elapsed_ms(start);
+    auto motion = std::make_shared<MeshMotion>();
+    motion->key = 1;
+    start = std::chrono::steady_clock::now();
+    const Status made = MeshMotion::make(*mesh, from, to, *motion);
+    const double refit = elapsed_ms(start);
+    if (!made.ok()) {
+      result.error = made.message();
+      return result;
+    }
+    from = to;
+    collider.motion = motion;
+    if (tick == 0) {
+      pool = MeshPool::build({collider});
+      mesh_data = Buffer::from_floats(device, pool.data);
+      continue; // the first tick builds the pool; the timed ticks refresh it
+    }
+    start = std::chrono::steady_clock::now();
+    std::vector<std::pair<uint32_t, uint32_t>> ranges;
+    pool.update_motions({collider}, ranges);
+    const double pack = elapsed_ms(start);
+    start = std::chrono::steady_clock::now();
+    size_t bytes = 0;
+    for (const auto &[begin, end] : ranges) {
+      constexpr uint32_t kVec4 = 4 * sizeof(float);
+      mesh_data.upload(&pool.data[4 * static_cast<size_t>(begin)], (end - begin) * kVec4, begin * kVec4);
+      bytes += static_cast<size_t>(end - begin) * kVec4;
+    }
+    const double upload = elapsed_ms(start);
+    result.skin_ms += skin / count;
+    result.skin_parallel_ms += skin_parallel / count;
+    result.refit_ms += refit / count;
+    result.pack_ms += pack / count;
+    result.upload_ms += upload / count;
+    result.upload_bytes = bytes;
+  }
+
+  // Points within 3 cm of the bent surface (the last tick's end).
+  std::mt19937 rng(7);
+  std::uniform_real_distribution<float> unit(-1.0F, 1.0F);
+  std::uniform_int_distribution<size_t> pick(0, from.size() - 1);
+  std::vector<Vec3> points;
+  for (uint32_t i = 0; i < result.cloth_vertices; ++i) {
+    points.push_back(from[pick(rng)] + Vec3{unit(rng), unit(rng), unit(rng)} * 0.03F);
+  }
+
+  // GPU: body_planes for the deforming mesh, then for a rigid mesh built where it ends (a fresh BVH).
+  const Buffer positions = Buffer::from_vec3(device, points);
+  const auto plane_bytes = static_cast<uint32_t>(points.size() * sizeof(Vec3));
+  const Buffer b_points(device, plane_bytes);
+  const Buffer b_displacement(device, plane_bytes);
+  const Buffer b_normals(device, plane_bytes);
+  const BodyPlaneBuffers planes{1, &b_points, &b_displacement, &b_normals};
+  godot::String error;
+  const auto n = static_cast<uint32_t>(points.size());
+  const Buffer deforming = Buffer::from_floats(device, pack_colliders({collider}, &pool));
+  result.planes_ms = time_per_iteration(device, 50, [&](Commands &commands) {
+    body_planes(device, commands, n, positions, deforming, planes, error, &mesh_data);
+  });
+  ColliderMesh bent;
+  const Status bent_status = ColliderMesh::build(from, faces, bent);
+  if (!bent_status.ok()) {
+    result.error = bent_status.message();
+    return result;
+  }
+  Collider rigid = collider;
+  rigid.motion = nullptr;
+  rigid.mesh = std::make_shared<const ColliderMesh>(std::move(bent));
+  const MeshPool rigid_pool = MeshPool::build({rigid});
+  const Buffer rigid_data = Buffer::from_floats(device, rigid_pool.data);
+  const Buffer rigid_collider = Buffer::from_floats(device, pack_colliders({rigid}, &rigid_pool));
+  result.rigid_planes_ms = time_per_iteration(device, 50, [&](Commands &commands) {
+    body_planes(device, commands, n, positions, rigid_collider, planes, error, &rigid_data);
+  });
+  if (!error.is_empty()) {
+    result.error = error.utf8().get_data();
   }
   return result;
 }

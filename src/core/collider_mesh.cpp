@@ -84,10 +84,10 @@ struct Builder {
   }
 };
 
-float corner_angle(const Vec3 &at, const Vec3 &b, const Vec3 &c) {
-  const Vec3 u = normalized(b - at);
-  const Vec3 w = normalized(c - at);
-  return std::acos(std::clamp(dot(u, w), -1.0F, 1.0F));
+template <typename T> T corner_angle(const Vec3T<T> &at, const Vec3T<T> &b, const Vec3T<T> &c) {
+  const Vec3T<T> u = normalized(b - at);
+  const Vec3T<T> w = normalized(c - at);
+  return std::acos(std::clamp(dot(u, w), T(-1), T(1)));
 }
 
 // Closest point of triangle (a, b, c) to p and its barycentric weights (upstream
@@ -132,11 +132,11 @@ void triangle_closest(const Vec3T<T> &a, const Vec3T<T> &b, const Vec3T<T> &c, c
   }
 }
 
-template <typename T> T box_distance_sq(const ColliderMesh::Node &node, const Vec3T<T> &q) {
+template <typename T> T box_distance_sq(const Vec3 &box_lo, const Vec3 &box_hi, const Vec3T<T> &q) {
   T d = T(0);
   for (int k = 0; k < 3; ++k) {
-    const T lo = T(node.lo[k]);
-    const T hi = T(node.hi[k]);
+    const T lo = T(box_lo[k]);
+    const T hi = T(box_hi[k]);
     T e = T(0);
     if (q[k] < lo) {
       e = lo - q[k];
@@ -148,16 +148,34 @@ template <typename T> T box_distance_sq(const ColliderMesh::Node &node, const Ve
   return d;
 }
 
+// Where the vertices are: the mesh's own (rigid), or a deforming mesh's at time t of its tick.
+struct StaticVertices {
+  const ColliderMesh &mesh;
+  template <typename T> [[nodiscard]] Vec3T<T> at(int32_t v) const {
+    return Vec3T<T>(mesh.vertices[static_cast<size_t>(v)]);
+  }
+  [[nodiscard]] const Vec3 &lo(size_t node) const { return mesh.nodes[node].lo; }
+  [[nodiscard]] const Vec3 &hi(size_t node) const { return mesh.nodes[node].hi; }
+};
+
+struct MovingVertices {
+  const ColliderMesh &mesh;
+  const MeshMotion &motion;
+  float t;
+  template <typename T> [[nodiscard]] Vec3T<T> at(int32_t v) const { return motion.at<T>(static_cast<size_t>(v), t); }
+  [[nodiscard]] const Vec3 &lo(size_t node) const { return motion.node_lo[node]; }
+  [[nodiscard]] const Vec3 &hi(size_t node) const { return motion.node_hi[node]; }
+};
+
 // Tests face f; keeps it when strictly closer than `best`.
-template <typename T>
-void test_face(const ColliderMesh &mesh, int32_t f, const Vec3T<T> &q, T &best, int32_t &best_face,
+template <typename T, typename Vertices>
+void test_face(const Vertices &vertices, int32_t f, const Vec3T<T> &q, T &best, int32_t &best_face,
                Vec3T<T> &best_point, Vec3T<T> &best_bary) {
-  const auto &face = mesh.faces[static_cast<size_t>(f)];
+  const auto &face = vertices.mesh.faces[static_cast<size_t>(f)];
   Vec3T<T> point;
   Vec3T<T> bary;
-  triangle_closest(Vec3T<T>(mesh.vertices[static_cast<size_t>(face[0])]),
-                   Vec3T<T>(mesh.vertices[static_cast<size_t>(face[1])]),
-                   Vec3T<T>(mesh.vertices[static_cast<size_t>(face[2])]), q, point, bary);
+  triangle_closest(vertices.template at<T>(face[0]), vertices.template at<T>(face[1]), vertices.template at<T>(face[2]),
+                   q, point, bary);
   const T d = length_sq(q - point);
   if (d < best) {
     best = d;
@@ -167,38 +185,88 @@ void test_face(const ColliderMesh &mesh, int32_t f, const Vec3T<T> &q, T &best, 
   }
 }
 
+// The unit normal of face f, as ColliderMesh::build computes it.
+template <typename T, typename Vertices> Vec3T<T> face_normal(const Vertices &vertices, size_t f) {
+  const auto &face = vertices.mesh.faces[f];
+  const Vec3T<T> a = vertices.template at<T>(face[0]);
+  const Vec3T<T> b = vertices.template at<T>(face[1]);
+  const Vec3T<T> c = vertices.template at<T>(face[2]);
+  return normalized(cross(b - a, c - a));
+}
+
+// Pseudo-normals of a face, an edge or a vertex: stored for a rigid mesh, computed from the
+// topology for a deforming one (same sums, same order).
+template <typename T> Vec3T<T> pseudo_face(const StaticVertices &s, size_t f) {
+  return Vec3T<T>(s.mesh.face_normals[f]);
+}
+template <typename T> Vec3T<T> pseudo_edge(const StaticVertices &s, size_t f, size_t k) {
+  return Vec3T<T>(s.mesh.edge_normals[f][k]);
+}
+template <typename T> Vec3T<T> pseudo_vertex(const StaticVertices &s, size_t f, size_t k) {
+  return Vec3T<T>(s.mesh.vertex_normals[static_cast<size_t>(s.mesh.faces[f][k])]);
+}
+
+template <typename T> Vec3T<T> pseudo_face(const MovingVertices &m, size_t f) { return face_normal<T>(m, f); }
+template <typename T> Vec3T<T> pseudo_edge(const MovingVertices &m, size_t f, size_t k) {
+  const ColliderMesh &mesh = m.mesh;
+  const auto e = static_cast<size_t>(mesh.face_edges[f][k]);
+  Vec3T<T> sum;
+  for (int32_t i = mesh.edge_face_offsets[e]; i < mesh.edge_face_offsets[e + 1]; ++i) {
+    sum += face_normal<T>(m, static_cast<size_t>(mesh.edge_faces[static_cast<size_t>(i)]));
+  }
+  return normalized(sum);
+}
+template <typename T> Vec3T<T> pseudo_vertex(const MovingVertices &m, size_t f, size_t k) {
+  const ColliderMesh &mesh = m.mesh;
+  const auto v = static_cast<size_t>(mesh.faces[f][k]);
+  Vec3T<T> sum;
+  for (int32_t i = mesh.vertex_corner_offsets[v]; i < mesh.vertex_corner_offsets[v + 1]; ++i) {
+    const auto corner = static_cast<size_t>(mesh.vertex_corners[static_cast<size_t>(i)]);
+    const size_t g = corner / 3;
+    const size_t c = corner % 3;
+    const auto &face = mesh.faces[g];
+    const Vec3T<T> at = m.template at<T>(face[c]);
+    const Vec3T<T> next = m.template at<T>(face[(c + 1) % 3]);
+    const Vec3T<T> after = m.template at<T>(face[(c + 2) % 3]);
+    sum += face_normal<T>(m, g) * corner_angle(at, next, after);
+  }
+  return normalized(sum);
+}
+
 // The normal at the closest point (see the header).
-template <typename T>
-MeshClosest<T> finish(const ColliderMesh &mesh, const Vec3T<T> &q, int32_t f, const Vec3T<T> &point,
+template <typename T, typename Vertices>
+MeshClosest<T> finish(const Vertices &vertices, const Vec3T<T> &q, int32_t f, const Vec3T<T> &point,
                       const Vec3T<T> &bary) {
   MeshClosest<T> out;
   out.face = f;
   out.point = point;
+  out.bary = bary;
   if (f < 0) {
     out.normal = {T(0), T(1), T(0)};
     return out;
   }
   const auto fi = static_cast<size_t>(f);
-  const auto &face = mesh.faces[fi];
   // Pseudo-normal of the closest feature: the face, an edge (two weights non-zero) or a vertex.
-  Vec3T<T> pseudo(mesh.face_normals[fi]);
+  Vec3T<T> pseudo;
   const int nonzero = (bary.x != T(0) ? 1 : 0) + (bary.y != T(0) ? 1 : 0) + (bary.z != T(0) ? 1 : 0);
   if (nonzero == 1) {
-    int k = 2;
+    size_t k = 2;
     if (bary.x != T(0)) {
       k = 0;
     } else if (bary.y != T(0)) {
       k = 1;
     }
-    pseudo = Vec3T<T>(mesh.vertex_normals[static_cast<size_t>(face[static_cast<size_t>(k)])]);
+    pseudo = pseudo_vertex<T>(vertices, fi, k);
   } else if (nonzero == 2) {
-    int k = 2; // edge k: corner k to corner k + 1
+    size_t k = 2; // edge k: corner k to corner k + 1
     if (bary.z == T(0)) {
       k = 0;
     } else if (bary.x == T(0)) {
       k = 1;
     }
-    pseudo = Vec3T<T>(mesh.edge_normals[fi][static_cast<size_t>(k)]);
+    pseudo = pseudo_edge<T>(vertices, fi, k);
+  } else {
+    pseudo = pseudo_face<T>(vertices, fi);
   }
   const Vec3T<T> relative = q - point;
   const T len = length(relative);
@@ -206,12 +274,61 @@ MeshClosest<T> finish(const ColliderMesh &mesh, const Vec3T<T> &q, int32_t f, co
     const T sign = dot(relative, pseudo) >= T(0) ? T(1) : T(-1);
     out.normal = relative * (sign / len);
   } else {
-    const Vec3T<T> a(mesh.vertices[static_cast<size_t>(face[0])]);
-    const Vec3T<T> b(mesh.vertices[static_cast<size_t>(face[1])]);
-    const Vec3T<T> c(mesh.vertices[static_cast<size_t>(face[2])]);
-    out.normal = normalized(cross(b - a, c - a));
+    out.normal = face_normal<T>(vertices, fi);
   }
   return out;
+}
+
+template <typename T, typename Vertices> MeshClosest<T> closest(const Vertices &vertices, const Vec3T<T> &q) {
+  const ColliderMesh &mesh = vertices.mesh;
+  T best = std::numeric_limits<T>::infinity();
+  int32_t best_face = -1;
+  Vec3T<T> best_point;
+  Vec3T<T> best_bary;
+  int32_t stack[ColliderMesh::kMaxDepth];
+  int top = 0;
+  stack[top++] = 0;
+  while (top > 0) {
+    const auto at = static_cast<size_t>(stack[--top]);
+    if (box_distance_sq(vertices.lo(at), vertices.hi(at), q) >= best) {
+      continue;
+    }
+    const ColliderMesh::Node &node = mesh.nodes[at];
+    if (node.count > 0) {
+      for (int32_t f = node.index; f < node.index + node.count; ++f) {
+        test_face(vertices, f, q, best, best_face, best_point, best_bary);
+      }
+      continue;
+    }
+    // Visit the nearer child first (pushed last).
+    const auto left = static_cast<int32_t>(at) + 1;
+    const int32_t right = node.index;
+    const T dl = box_distance_sq(vertices.lo(static_cast<size_t>(left)), vertices.hi(static_cast<size_t>(left)), q);
+    const T dr = box_distance_sq(vertices.lo(static_cast<size_t>(right)), vertices.hi(static_cast<size_t>(right)), q);
+    if (top + 2 > ColliderMesh::kMaxDepth) {
+      break; // cannot happen for a median-split tree
+    }
+    if (dl <= dr) {
+      stack[top++] = right;
+      stack[top++] = left;
+    } else {
+      stack[top++] = left;
+      stack[top++] = right;
+    }
+  }
+  return finish(vertices, q, best_face, best_point, best_bary);
+}
+
+template <typename T, typename Vertices>
+MeshClosest<T> closest_brute_force(const Vertices &vertices, const Vec3T<T> &q) {
+  T best = std::numeric_limits<T>::infinity();
+  int32_t best_face = -1;
+  Vec3T<T> best_point;
+  Vec3T<T> best_bary;
+  for (size_t f = 0; f < vertices.mesh.faces.size(); ++f) {
+    test_face(vertices, static_cast<int32_t>(f), q, best, best_face, best_point, best_bary);
+  }
+  return finish(vertices, q, best_face, best_point, best_bary);
 }
 
 } // namespace
@@ -286,6 +403,44 @@ Status ColliderMesh::build(const std::vector<Vec3> &vertices, const std::vector<
   }
   for (Vec3 &n : mesh.vertex_normals) {
     n = normalized(n);
+  }
+
+  // Topology for deforming meshes: edge ids in order of first use, then the faces of each edge and
+  // the corners of each vertex in face order (one entry per occurrence, as the sums above).
+  std::map<std::pair<int32_t, int32_t>, int32_t> edge_ids;
+  mesh.face_edges.resize(mesh.faces.size());
+  for (size_t f = 0; f < mesh.faces.size(); ++f) {
+    const auto &face = mesh.faces[f];
+    for (size_t k = 0; k < 3; ++k) {
+      const int32_t u = face[k];
+      const int32_t w = face[(k + 1) % 3];
+      const auto inserted =
+          edge_ids.emplace(std::make_pair(std::min(u, w), std::max(u, w)), static_cast<int32_t>(edge_ids.size()));
+      mesh.face_edges[f][k] = inserted.first->second;
+    }
+  }
+  mesh.edge_face_offsets.assign(edge_ids.size() + 1, 0);
+  mesh.vertex_corner_offsets.assign(vertices.size() + 1, 0);
+  for (size_t f = 0; f < mesh.faces.size(); ++f) {
+    for (size_t k = 0; k < 3; ++k) {
+      ++mesh.edge_face_offsets[static_cast<size_t>(mesh.face_edges[f][k]) + 1];
+      ++mesh.vertex_corner_offsets[static_cast<size_t>(mesh.faces[f][k]) + 1];
+    }
+  }
+  std::partial_sum(mesh.edge_face_offsets.begin(), mesh.edge_face_offsets.end(), mesh.edge_face_offsets.begin());
+  std::partial_sum(mesh.vertex_corner_offsets.begin(), mesh.vertex_corner_offsets.end(),
+                   mesh.vertex_corner_offsets.begin());
+  mesh.edge_faces.resize(static_cast<size_t>(mesh.edge_face_offsets.back()));
+  mesh.vertex_corners.resize(static_cast<size_t>(mesh.vertex_corner_offsets.back()));
+  std::vector<int32_t> edge_fill(mesh.edge_face_offsets.begin(), mesh.edge_face_offsets.end() - 1);
+  std::vector<int32_t> vertex_fill(mesh.vertex_corner_offsets.begin(), mesh.vertex_corner_offsets.end() - 1);
+  for (size_t f = 0; f < mesh.faces.size(); ++f) {
+    for (size_t k = 0; k < 3; ++k) {
+      const auto e = static_cast<size_t>(mesh.face_edges[f][k]);
+      mesh.edge_faces[static_cast<size_t>(edge_fill[e]++)] = static_cast<int32_t>(f);
+      const auto v = static_cast<size_t>(mesh.faces[f][k]);
+      mesh.vertex_corners[static_cast<size_t>(vertex_fill[v]++)] = static_cast<int32_t>(3 * f + k);
+    }
   }
   out = std::move(mesh);
   return {};
@@ -493,57 +648,88 @@ Status convex_hull(const std::vector<Vec3> &points, std::vector<Vec3> &vertices,
 }
 
 template <typename T> MeshClosest<T> closest_on_mesh(const ColliderMesh &mesh, const Vec3T<T> &q) {
-  T best = std::numeric_limits<T>::infinity();
-  int32_t best_face = -1;
-  Vec3T<T> best_point;
-  Vec3T<T> best_bary;
-  int32_t stack[ColliderMesh::kMaxDepth];
-  int top = 0;
-  stack[top++] = 0;
-  while (top > 0) {
-    const ColliderMesh::Node &node = mesh.nodes[static_cast<size_t>(stack[--top])];
-    if (box_distance_sq(node, q) >= best) {
-      continue;
-    }
-    if (node.count > 0) {
-      for (int32_t f = node.index; f < node.index + node.count; ++f) {
-        test_face(mesh, f, q, best, best_face, best_point, best_bary);
-      }
-      continue;
-    }
-    // Visit the nearer child first (pushed last).
-    const int32_t left = static_cast<int32_t>(&node - mesh.nodes.data()) + 1;
-    const int32_t right = node.index;
-    const T dl = box_distance_sq(mesh.nodes[static_cast<size_t>(left)], q);
-    const T dr = box_distance_sq(mesh.nodes[static_cast<size_t>(right)], q);
-    if (top + 2 > ColliderMesh::kMaxDepth) {
-      break; // cannot happen for a median-split tree
-    }
-    if (dl <= dr) {
-      stack[top++] = right;
-      stack[top++] = left;
-    } else {
-      stack[top++] = left;
-      stack[top++] = right;
-    }
-  }
-  return finish(mesh, q, best_face, best_point, best_bary);
+  return closest(StaticVertices{mesh}, q);
 }
 
 template <typename T> MeshClosest<T> closest_on_mesh_brute_force(const ColliderMesh &mesh, const Vec3T<T> &q) {
-  T best = std::numeric_limits<T>::infinity();
-  int32_t best_face = -1;
-  Vec3T<T> best_point;
-  Vec3T<T> best_bary;
-  for (size_t f = 0; f < mesh.faces.size(); ++f) {
-    test_face(mesh, static_cast<int32_t>(f), q, best, best_face, best_point, best_bary);
+  return closest_brute_force(StaticVertices{mesh}, q);
+}
+
+Status MeshMotion::make(const ColliderMesh &mesh, std::vector<Vec3> from, std::vector<Vec3> to, MeshMotion &out) {
+  if (from.size() != mesh.vertices.size() || to.size() != mesh.vertices.size()) {
+    return Status::error("mesh motion: expected one start and one end position per mesh vertex");
   }
-  return finish(mesh, q, best_face, best_point, best_bary);
+  MeshMotion motion;
+  motion.from = std::move(from);
+  motion.to = std::move(to);
+  motion.key = out.key;
+  const size_t count = mesh.nodes.size();
+  motion.node_lo.resize(count);
+  motion.node_hi.resize(count);
+  // Children follow their parent (depth-first order), so a reverse sweep sees them first.
+  for (size_t i = count; i-- > 0;) {
+    const ColliderMesh::Node &node = mesh.nodes[i];
+    Vec3 lo{std::numeric_limits<float>::infinity()};
+    Vec3 hi{-std::numeric_limits<float>::infinity()};
+    if (node.count > 0) {
+      for (int32_t f = node.index; f < node.index + node.count; ++f) {
+        for (const int32_t v : mesh.faces[static_cast<size_t>(f)]) {
+          const auto vi = static_cast<size_t>(v);
+          lo = vmin(lo, vmin(motion.from[vi], motion.to[vi]));
+          hi = vmax(hi, vmax(motion.from[vi], motion.to[vi]));
+        }
+      }
+    } else {
+      const size_t left = i + 1;
+      const auto right = static_cast<size_t>(node.index);
+      lo = vmin(motion.node_lo[left], motion.node_lo[right]);
+      hi = vmax(motion.node_hi[left], motion.node_hi[right]);
+    }
+    motion.node_lo[i] = lo;
+    motion.node_hi[i] = hi;
+  }
+  if (count > 0) {
+    motion.lo = motion.node_lo[0];
+    motion.hi = motion.node_hi[0];
+  }
+  out = std::move(motion);
+  return {};
+}
+
+template <typename T>
+MeshClosest<T> closest_on_moving_mesh(const ColliderMesh &mesh, const MeshMotion &motion, float t, const Vec3T<T> &q) {
+  return closest(MovingVertices{mesh, motion, t}, q);
+}
+
+template <typename T>
+MeshClosest<T> closest_on_moving_mesh_brute_force(const ColliderMesh &mesh, const MeshMotion &motion, float t,
+                                                  const Vec3T<T> &q) {
+  return closest_brute_force(MovingVertices{mesh, motion, t}, q);
+}
+
+template <typename T>
+Vec3T<T> moving_mesh_point(const ColliderMesh &mesh, const MeshMotion &motion, int32_t face, const Vec3T<T> &bary,
+                           float t) {
+  if (face < 0) {
+    return {};
+  }
+  const auto &corners = mesh.faces[static_cast<size_t>(face)];
+  return motion.at<T>(static_cast<size_t>(corners[0]), t) * bary.x +
+         motion.at<T>(static_cast<size_t>(corners[1]), t) * bary.y +
+         motion.at<T>(static_cast<size_t>(corners[2]), t) * bary.z;
 }
 
 template MeshClosest<float> closest_on_mesh(const ColliderMesh &, const Vec3 &);
 template MeshClosest<double> closest_on_mesh(const ColliderMesh &, const Vec3d &);
 template MeshClosest<float> closest_on_mesh_brute_force(const ColliderMesh &, const Vec3 &);
 template MeshClosest<double> closest_on_mesh_brute_force(const ColliderMesh &, const Vec3d &);
+template MeshClosest<float> closest_on_moving_mesh(const ColliderMesh &, const MeshMotion &, float, const Vec3 &);
+template MeshClosest<double> closest_on_moving_mesh(const ColliderMesh &, const MeshMotion &, float, const Vec3d &);
+template MeshClosest<float> closest_on_moving_mesh_brute_force(const ColliderMesh &, const MeshMotion &, float,
+                                                               const Vec3 &);
+template MeshClosest<double> closest_on_moving_mesh_brute_force(const ColliderMesh &, const MeshMotion &, float,
+                                                                const Vec3d &);
+template Vec3 moving_mesh_point(const ColliderMesh &, const MeshMotion &, int32_t, const Vec3 &, float);
+template Vec3d moving_mesh_point(const ColliderMesh &, const MeshMotion &, int32_t, const Vec3d &, float);
 
 } // namespace nedo

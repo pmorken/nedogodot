@@ -36,6 +36,13 @@ struct Collider {
   Vec3 plane_normal{0, 1, 0};          // plane: {x : dot(n, x) = d} in local space, solid below
   float plane_d = 0.0F;
   std::shared_ptr<const ColliderMesh> mesh; // Mesh (local space; one connected part)
+  // Mesh: set when the mesh deforms (a skinned mesh). Its vertices move from motion->from to
+  // motion->to over the tick, and this step covers fractions [motion_start, motion_end] of it (a
+  // substep); `mesh` then gives only the faces, topology and BVH layout. The poses still apply on
+  // top (the motion is in local space). Not supported in DAT yet (dat_body stays -1).
+  std::shared_ptr<const MeshMotion> motion;
+  float motion_start = 0.0F;
+  float motion_end = 1.0F;
   // Mesh: a vertex farther than this (world units) outside the mesh's bounds skips the closest-point
   // search and gets a plane 1e8 below it, which exerts no force (upstream cull_radius). 0 searches
   // for every vertex.

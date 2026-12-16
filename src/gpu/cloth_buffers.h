@@ -3,6 +3,8 @@
 // models (soft bodies) add their tets; their faces are the boundary, with no stretching.
 #pragma once
 
+#include <cstdint>
+#include <utility>
 #include <vector>
 
 #include "cloth_energy.h"
@@ -49,20 +51,46 @@ struct ClothBuffers {
 // The triangle meshes of mesh colliders, packed for body_planes.glsl (collider_mesh.glsl): per mesh
 // its BVH nodes (2 vec4: lo.xyz + index bits, hi.xyz + count bits), then its faces in leaf order
 // (10 vec4: corners a, b, c, face normal, three edge normals, three vertex normals).
+//
+// Deforming meshes (Collider::motion) come after the rigid ones, one entry per collider (two
+// colliders may deform the same mesh differently), each:
+//   header   2 vec4 of int bits: node base, face base, vertex base, vertex count;
+//            edge-offset, edge-face, vertex-offset and vertex-corner bases (int indices, below)
+//   nodes    2 vec4 per node as above, bounds from MeshMotion (refreshed every tick)
+//   vertices `from` then `to`, 1 vec4 each (refreshed every tick)
+//   faces    2 vec4 of int bits per face: its corners, its edges (ColliderMesh::face_edges)
+//   topology ColliderMesh's edge and vertex lists as ints, 4 per vec4 (int index i is component
+//            i % 4 of vec4 i / 4)
+// Only the nodes and vertices change from tick to tick (update_motions).
 struct MeshPool {
   std::vector<float> data;                  // vec4s
-  std::vector<const ColliderMesh *> meshes; // distinct, in order of first use
-  std::vector<uint32_t> node_offsets;       // vec4 index of each mesh's first node
-  std::vector<uint32_t> face_offsets;       // vec4 index of each mesh's first face
+  std::vector<const ColliderMesh *> meshes; // distinct rigid meshes, in order of first use
+  std::vector<uint32_t> node_offsets;       // vec4 index of each rigid mesh's first node
+  std::vector<uint32_t> face_offsets;       // vec4 index of each rigid mesh's first face
+  struct Moving {
+    const ColliderMesh *mesh = nullptr;
+    const MeshMotion *motion = nullptr; // the one packed
+    uint64_t key = 0;                   // MeshMotion::key
+    uint32_t header = 0;                // vec4 index of the entry's header
+    uint32_t dynamic_begin = 0;         // vec4 range refreshed every tick: nodes and vertices
+    uint32_t dynamic_end = 0;
+  };
+  std::vector<Moving> moving; // deforming mesh colliders, in order of first use
 
   static MeshPool build(const std::vector<Collider> &colliders);
-  // Whether `colliders` use exactly the meshes packed here (the data can be reused).
+  // Whether `colliders` use exactly the meshes packed here (the data can be reused), deforming
+  // ones matched by key and mesh: their motion may differ (update_motions refreshes it).
   [[nodiscard]] bool matches(const std::vector<Collider> &colliders) const;
+  // Repacks the nodes and vertices of every deforming entry whose motion changed, appending each
+  // changed vec4 range [begin, end) to `ranges`. Requires matches(colliders).
+  void update_motions(const std::vector<Collider> &colliders, std::vector<std::pair<uint32_t, uint32_t>> &ranges);
+  // The header of `collider`'s deforming entry (vec4 index), or -1.
+  [[nodiscard]] int64_t moving_header(const Collider &collider) const;
 };
 
 // Collider layout read by body_planes.glsl (NEDO_COLLIDER_VEC4S vec4 per collider). Mesh colliders
 // need the pool their mesh is packed in.
-constexpr size_t kColliderFloats = 44;
+constexpr size_t kColliderFloats = 48;
 std::vector<float> pack_colliders(const std::vector<Collider> &colliders, const MeshPool *pool = nullptr);
 
 // Attachment springs as cloth_gradient.glsl reads them: one entry per attached vertex (springs on

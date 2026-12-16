@@ -53,6 +53,12 @@ public:
   static Dictionary benchmark_soft_bodies(int bodies, int resolution, bool shared, int iterations, int substeps,
                                           int frames, int settle_frames, const String &weights_path);
 
+  // A skinned mesh collider's cost per tick (nedo::gpu::benchmark_deforming_collider): a tube of
+  // about `triangles` triangles and `cloth_vertices` points near it. {ok, error, triangles,
+  // vertices, cloth_vertices, skin_ms, skin_parallel_ms, refit_ms, pack_ms, upload_ms, upload_bytes,
+  // planes_ms, rigid_planes_ms}
+  static Dictionary benchmark_deforming_collider(int triangles, int cloth_vertices, int ticks);
+
   // Compiles GLSL compute source on a local device. {ok: bool, error: String}
   static Dictionary compile_glsl(const String &source);
 };

@@ -333,6 +333,14 @@ void GpuClothSolver::ensure_colliders(const StepControl &control) {
   if (!mesh_pool_.matches(*colliders)) {
     mesh_pool_ = MeshPool::build(*colliders);
     replace(mesh_data_, mesh_pool_.data.empty() ? Buffer() : Buffer::from_floats(*device_, mesh_pool_.data));
+  } else {
+    // Deforming meshes: a new tick's motion refreshes only their nodes and vertices.
+    std::vector<std::pair<uint32_t, uint32_t>> ranges;
+    mesh_pool_.update_motions(*colliders, ranges);
+    for (const auto &[begin, end] : ranges) {
+      constexpr uint32_t kVec4 = 4 * sizeof(float);
+      mesh_data_.upload(&mesh_pool_.data[4 * static_cast<size_t>(begin)], (end - begin) * kVec4, begin * kVec4);
+    }
   }
   // Colliders waiting to join DAT (they cross the cloth) exert no contact until they do.
   const std::vector<Collider> *posed = colliders;

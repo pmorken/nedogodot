@@ -11,6 +11,7 @@
 
 #include "gpu_device.h"
 #include "network.h"
+#include "parallel.h"
 
 namespace nedo::gpu {
 
@@ -74,5 +75,30 @@ struct SoftBenchmarkResult {
 SoftBenchmarkResult benchmark_soft_bodies(const std::shared_ptr<Device> &device, const NetworkWeights &weights,
                                           int bodies, int resolution, bool shared, int iterations, int substeps,
                                           int frames, int settle_frames);
+
+// A deforming (skinned) mesh collider's cost per tick: a tube of about `triangles` triangles
+// (0.6 m long, 6 cm radius) skinned to a chain of 8 bones that bends a little more each tick, with
+// `cloth_vertices` points within 3 cm of its bent surface. CPU: linear blend skinning (serial, and with
+// `parallel`), the BVH refit (MeshMotion::make), repacking and uploading the refreshed nodes and
+// vertices. GPU: one body_planes dispatch for the deforming mesh (its rest BVH refitted), and for a
+// rigid mesh built at the same pose (a fresh BVH). A
+// solver runs body_planes once per substep (more when collider triangles are in DAT).
+struct DeformingColliderBenchmarkResult {
+  uint32_t triangles = 0;
+  uint32_t vertices = 0;
+  uint32_t cloth_vertices = 0;
+  double skin_ms = 0.0;          // serial
+  double skin_parallel_ms = 0.0; // with the given executor
+  double refit_ms = 0.0;
+  double pack_ms = 0.0;
+  double upload_ms = 0.0;  // CPU time of the partial upload
+  size_t upload_bytes = 0; // per tick
+  double planes_ms = 0.0;  // GPU, per dispatch
+  double rigid_planes_ms = 0.0;
+  std::string error;
+};
+
+DeformingColliderBenchmarkResult benchmark_deforming_collider(Device &device, int triangles, int cloth_vertices,
+                                                              int ticks, const Parallel &parallel);
 
 } // namespace nedo::gpu

@@ -263,3 +263,149 @@ TEST_CASE("convex hulls of point clouds") {
   }
   CHECK_FALSE(convex_hull({Vec3{0, 0, 0}, Vec3{1, 0, 0}, Vec3{0, 1, 0}, Vec3{1, 1, 0}}, vertices, faces).ok());
 }
+
+namespace {
+
+bool same(const Vec3 &a, const Vec3 &b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
+
+// A tet-ball surface as one ColliderMesh.
+ColliderMesh deforming_ball() {
+  std::vector<ColliderMesh> parts;
+  REQUIRE(collider_meshes_from_triangles(ball_soup(0.3F, 6), parts).ok());
+  REQUIRE(parts.size() == 1);
+  return std::move(parts[0]);
+}
+
+// The ball's vertices twisted about Y by `twist` radians per metre of height (and stretched along
+// Y with it), then moved by `offset`.
+std::vector<Vec3> deformed(const std::vector<Vec3> &rest, float twist, const Vec3 &offset) {
+  std::vector<Vec3> out;
+  for (const Vec3 &p : rest) {
+    const float a = twist * p.y;
+    const Vec3 twisted{std::cos(a) * p.x - std::sin(a) * p.z, p.y * (1.0F + 0.5F * twist),
+                       std::sin(a) * p.x + std::cos(a) * p.z};
+    out.push_back(twisted + offset);
+  }
+  return out;
+}
+
+} // namespace
+
+TEST_CASE("a deforming mesh that does not move answers as the rigid mesh, bit for bit") {
+  const ColliderMesh mesh = deforming_ball();
+  MeshMotion motion;
+  REQUIRE(MeshMotion::make(mesh, mesh.vertices, mesh.vertices, motion).ok());
+  CHECK(same(motion.lo, mesh.lo));
+  CHECK(same(motion.hi, mesh.hi));
+  std::mt19937 rng(11);
+  std::uniform_real_distribution<float> coord(-0.5F, 0.5F);
+  std::uniform_real_distribution<float> time(0.0F, 1.0F);
+  for (int i = 0; i < 2000; ++i) {
+    // Points far from the surface and near it, so faces, edges and vertices are all closest.
+    const Vec3 q = Vec3{coord(rng), coord(rng), coord(rng)} * (i % 3 == 0 ? 1.0F : 0.62F);
+    const MeshClosest<float> rigid = closest_on_mesh(mesh, q);
+    const MeshClosest<float> moving = closest_on_moving_mesh(mesh, motion, time(rng), q);
+    REQUIRE(rigid.face == moving.face);
+    CHECK(same(rigid.point, moving.point));
+    CHECK(same(rigid.normal, moving.normal));
+  }
+}
+
+TEST_CASE("a deforming mesh answers as a mesh built where its vertices are") {
+  const ColliderMesh mesh = deforming_ball();
+  MeshMotion motion;
+  REQUIRE(
+      MeshMotion::make(mesh, deformed(mesh.vertices, 0.0F, {}), deformed(mesh.vertices, 2.5F, {0.05F, 0, 0}), motion)
+          .ok());
+  std::mt19937 rng(12);
+  std::uniform_real_distribution<float> coord(-0.6F, 0.6F);
+  for (const float t : {0.0F, 0.3F, 0.75F, 1.0F}) {
+    std::vector<Vec3> now(mesh.vertices.size());
+    for (size_t v = 0; v < now.size(); ++v) {
+      now[v] = motion.at<float>(v, t);
+      // The refitted bounds hold the vertices at every time of the tick.
+      for (int k = 0; k < 3; ++k) {
+        CHECK(now[v][k] >= motion.lo[k]);
+        CHECK(now[v][k] <= motion.hi[k]);
+      }
+    }
+    ColliderMesh rebuilt;
+    REQUIRE(ColliderMesh::build(now, mesh.faces, rebuilt).ok());
+    for (int i = 0; i < 500; ++i) {
+      const Vec3 q{coord(rng), coord(rng), coord(rng)};
+      const MeshClosest<float> fast = closest_on_moving_mesh(mesh, motion, t, q);
+      const MeshClosest<float> slow = closest_on_moving_mesh_brute_force(mesh, motion, t, q);
+      const MeshClosest<float> built = closest_on_mesh(rebuilt, q);
+      REQUIRE(fast.face >= 0);
+      CHECK(length(q - fast.point) == doctest::Approx(length(q - slow.point)).epsilon(1e-6));
+      CHECK(length(q - fast.point) == doctest::Approx(length(q - built.point)).epsilon(1e-5));
+      CHECK(length(fast.normal - built.normal) <= 1e-4F);
+      CHECK(length(moving_mesh_point(mesh, motion, fast.face, fast.bary, t) - fast.point) <= 1e-6F);
+    }
+  }
+}
+
+TEST_CASE("a deforming mesh collider's planes carry the surface's own motion") {
+  // A ball translating by d over the tick, as a deforming mesh, matches the same ball moved by its
+  // pose, substep by substep.
+  const auto mesh = std::make_shared<const ColliderMesh>(deforming_ball());
+  const Vec3 d{0.06F, -0.02F, 0.03F};
+  std::vector<Vec3> to = mesh->vertices;
+  for (Vec3 &p : to) {
+    p += d;
+  }
+  auto motion = std::make_shared<MeshMotion>();
+  REQUIRE(MeshMotion::make(*mesh, mesh->vertices, to, *motion).ok());
+  std::mt19937 rng(13);
+  std::uniform_real_distribution<float> coord(-0.5F, 0.5F);
+  std::vector<Vec3> positions;
+  for (int i = 0; i < 300; ++i) {
+    positions.push_back({coord(rng), coord(rng), coord(rng)});
+  }
+  for (const auto &[t0, t1] : {std::pair{0.0F, 0.2F}, std::pair{0.4F, 0.6F}, std::pair{0.8F, 1.0F}}) {
+    Collider deforming;
+    deforming.shape = ColliderShape::Mesh;
+    deforming.mesh = mesh;
+    deforming.motion = motion;
+    deforming.motion_start = t0;
+    deforming.motion_end = t1;
+    deforming.margin = 0.01F;
+    Collider rigid = deforming;
+    rigid.motion = nullptr;
+    rigid.previous.origin = d * t0;
+    rigid.current.origin = d * t1;
+    BodyPlanes a;
+    BodyPlanes b;
+    build_body_planes({deforming}, positions, a);
+    build_body_planes({rigid}, positions, b);
+    for (size_t i = 0; i < positions.size(); ++i) {
+      // Projecting a far point onto a small face rounds in proportion to its distance.
+      const float slack = 1e-5F * (1.0F + 10.0F * length(positions[i] - b.points[i]));
+      CHECK(length(a.points[i] - b.points[i]) <= slack);
+      CHECK(length(a.normals[i] - b.normals[i]) <= 1e-4F);
+      CHECK(length(a.displacement[i] - b.displacement[i]) <= slack);
+    }
+  }
+}
+
+TEST_CASE("deforming mesh colliders: swept bounds for culling, and size checks") {
+  const auto mesh = std::make_shared<const ColliderMesh>(deforming_ball());
+  std::vector<Vec3> to = mesh->vertices;
+  for (Vec3 &p : to) {
+    p += Vec3{2.0F, 0, 0};
+  }
+  auto motion = std::make_shared<MeshMotion>();
+  REQUIRE(MeshMotion::make(*mesh, mesh->vertices, to, *motion).ok());
+  CHECK(motion->lo.x == doctest::Approx(mesh->lo.x));
+  CHECK(motion->hi.x == doctest::Approx(mesh->hi.x + 2.0F));
+  Collider c;
+  c.shape = ColliderShape::Mesh;
+  c.mesh = mesh;
+  c.motion = motion;
+  // Between the two ends: near, though neither the rest mesh nor the end is there.
+  CHECK(collider_near(c, Vec3{1.0F, -0.1F, -0.1F}, Vec3{1.1F, 0.1F, 0.1F}, 0.0F));
+  CHECK_FALSE(collider_near(c, Vec3{3.0F, -0.1F, -0.1F}, Vec3{3.1F, 0.1F, 0.1F}, 0.0F));
+
+  MeshMotion bad;
+  CHECK_FALSE(MeshMotion::make(*mesh, mesh->vertices, {Vec3{}}, bad).ok());
+}

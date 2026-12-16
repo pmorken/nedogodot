@@ -33,13 +33,36 @@ constexpr double kFloatErrorFactor = 4.0;
 constexpr double kRoundingTolerance = 1e-6;
 
 // Every coordinate moved by one ulp, in a random direction.
-SolverState perturbed(const SolverState &state, std::mt19937 &rng) {
-  SolverState out = state;
+void perturb(std::vector<Vec3> &points, std::mt19937 &rng) {
   std::bernoulli_distribution up(0.5);
-  for (Vec3 &p : out.positions) {
+  for (Vec3 &p : points) {
     for (float *c : {&p.x, &p.y, &p.z}) {
       *c = std::nextafter(*c,
                           up(rng) ? std::numeric_limits<float>::infinity() : -std::numeric_limits<float>::infinity());
+    }
+  }
+}
+
+SolverState perturbed(const SolverState &state, std::mt19937 &rng) {
+  SolverState out = state;
+  perturb(out.positions, rng);
+  return out;
+}
+
+// The colliders with every deforming mesh's vertices moved by one ulp too: the GPU rounds the
+// collider's positions and normals differently as well, and the CPU's sensitivity must cover it.
+std::vector<Collider> perturbed(const std::vector<Collider> &colliders, std::mt19937 &rng) {
+  std::vector<Collider> out = colliders;
+  for (Collider &c : out) {
+    if (c.motion && c.mesh) {
+      std::vector<Vec3> from = c.motion->from;
+      std::vector<Vec3> to = c.motion->to;
+      perturb(from, rng);
+      perturb(to, rng);
+      auto motion = std::make_shared<MeshMotion>();
+      if (MeshMotion::make(*c.mesh, std::move(from), std::move(to), *motion).ok()) {
+        c.motion = std::move(motion);
+      }
     }
   }
   return out;
@@ -51,6 +74,10 @@ struct Scene {
   std::vector<Vec3> pin_targets;
   PhysicsParams physics;
   std::vector<DatBody> bodies; // colliders in DAT (moved by advance_bodies)
+  // A deforming mesh collider (colliders[0], its motion renewed by advance_bodies): rest positions
+  // and where its vertices ended the last step.
+  std::vector<Vec3> deforming_rest;
+  std::vector<Vec3> deforming_last;
 };
 
 // The DAT plate: under the sheet's middle, rising 1 mm per step.
@@ -79,8 +106,65 @@ void add_dat_plate(Scene &scene) {
   scene.bodies = {body};
 }
 
-// Moves the plate to its pose after step `step` (counting from 0).
+// The deforming ball: the sphere's surface as a mesh, swelling, rising and twisting every step.
+std::vector<Vec3> deformed_ball(const std::vector<Vec3> &rest, const Vec3 &centre, int step) {
+  const float k = static_cast<float>(step + 1);
+  const float scale = 1.0F + 0.004F * k;
+  const float twist = 0.02F * k;
+  std::vector<Vec3> out;
+  out.reserve(rest.size());
+  for (const Vec3 &p : rest) {
+    const Vec3 d = p - centre;
+    out.push_back(
+        centre + Vec3{0.0F, 0.0003F * k, 0.0F} +
+        Vec3{std::cos(twist) * d.x - std::sin(twist) * d.z, d.y, std::sin(twist) * d.x + std::cos(twist) * d.z} *
+            scale);
+  }
+  return out;
+}
+
+bool add_deforming_ball(Scene &scene, std::string &error) {
+  const Collider sphere = scene.colliders.at(0);
+  TetMesh ball;
+  ClothModel surface;
+  ColliderMesh mesh;
+  Status status = make_tet_ball(sphere.radius, 5, ball);
+  if (status.ok()) {
+    status = build_tet_model(ball.vertices, ball.tets, {}, TetMaterial{}, surface);
+  }
+  std::vector<Vec3> rest;
+  if (status.ok()) {
+    for (const Vec3 &p : surface.rest) {
+      rest.push_back(p + sphere.current.origin);
+    }
+    status = ColliderMesh::build(rest, surface.faces, mesh);
+  }
+  if (!status.ok()) {
+    error = status.message();
+    return false;
+  }
+  Collider collider;
+  collider.shape = ColliderShape::Mesh;
+  collider.mesh = std::make_shared<const ColliderMesh>(std::move(mesh));
+  scene.colliders = {collider};
+  scene.deforming_rest = rest;
+  scene.deforming_last = rest;
+  return true;
+}
+
+// Moves the plate, or deforms the ball, to its pose after step `step` (counting from 0).
 void advance_bodies(Scene &scene, int step) {
+  if (!scene.deforming_rest.empty()) {
+    Collider &collider = scene.colliders[0];
+    const Vec3 centre = collider.mesh->lo * 0.5F + collider.mesh->hi * 0.5F;
+    auto motion = std::make_shared<MeshMotion>();
+    motion->key = 1;
+    std::vector<Vec3> to = deformed_ball(scene.deforming_rest, centre, step);
+    if (MeshMotion::make(*collider.mesh, scene.deforming_last, to, *motion).ok()) {
+      scene.deforming_last = std::move(to);
+      collider.motion = std::move(motion);
+    }
+  }
   if (scene.bodies.empty()) {
     return;
   }
@@ -202,6 +286,7 @@ struct Variant {
   bool soft = false;        // a soft ball on the floor instead of the falling sheet
   bool dat_plate = false;   // a rising plate in DAT instead of the sphere
   float convergence = 0.0F; // SolverConfig::convergence_tolerance
+  bool deforming = false;   // the sphere as a deforming mesh (swelling, rising, twisting)
 };
 
 SolverConfig config_for(const Variant &variant) {
@@ -226,6 +311,9 @@ bool make_variant_scene(const Variant &variant, uint32_t vertex_count, uint32_t 
                                : make_scene(vertex_count, seed, variant.pins, scene, error);
   if (ok && variant.dat_plate) {
     add_dat_plate(scene);
+  }
+  if (ok && variant.deforming) {
+    return add_deforming_ball(scene, error);
   }
   return ok;
 }
@@ -293,7 +381,10 @@ CheckResult compare_steps(const std::shared_ptr<Device> &device, const Variant &
     const SolverState start = cpu.state();
     gpu->set_state(start);
     cpu_perturbed.set_state(perturbed(start, rng));
-    cpu_perturbed.step(control);
+    const std::vector<Collider> nudged = perturbed(scene.colliders, rng);
+    StepControl perturbed_control = control;
+    perturbed_control.colliders = &nudged;
+    cpu_perturbed.step(perturbed_control);
     const StepStats cpu_stats = cpu.step(control);
     cpu_error = std::max(cpu_error, max_difference(cpu_perturbed.positions(), cpu.positions()));
     const auto begin = std::chrono::steady_clock::now();
@@ -478,6 +569,7 @@ CheckResult run_step_check(const std::shared_ptr<Device> &device, uint32_t index
       {"converge 180 gravity steps, adaptive, self-contact", Initialization::Adaptive, true, false, false, false,
        180.0F},
       {"soft balls, converge 27 gravity steps", Initialization::Adaptive, true, false, true, false, 27.0F},
+      {"deforming mesh ball, adaptive, self-contact", Initialization::Adaptive, true, false, false, false, 0.0F, true},
   };
   switch (index) {
   case 0:
@@ -497,6 +589,7 @@ CheckResult run_step_check(const std::shared_ptr<Device> &device, uint32_t index
     return compare_steps(device, variants[5], vertex_count, seed, weights);
   case 9:
   case 10:
+  case 11:
     return compare_steps(device, variants[index - 3], vertex_count, seed, weights);
   default: {
     CheckResult result;

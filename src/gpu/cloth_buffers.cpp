@@ -49,12 +49,107 @@ float bits(int32_t value) {
 std::vector<const ColliderMesh *> distinct_meshes(const std::vector<Collider> &colliders) {
   std::vector<const ColliderMesh *> meshes;
   for (const Collider &c : colliders) {
-    if (c.shape == ColliderShape::Mesh && c.mesh &&
+    if (c.shape == ColliderShape::Mesh && c.mesh && !c.motion &&
         std::find(meshes.begin(), meshes.end(), c.mesh.get()) == meshes.end()) {
       meshes.push_back(c.mesh.get());
     }
   }
   return meshes;
+}
+
+bool is_moving(const Collider &c) { return c.shape == ColliderShape::Mesh && c.mesh && c.motion; }
+
+// Deforming entries: one per distinct (key, mesh); a key of 0 is matched by its motion instead.
+bool same_entry(const MeshPool::Moving &m, const Collider &c) {
+  return m.mesh == c.mesh.get() && (c.motion->key != 0 ? m.key == c.motion->key : m.motion == c.motion.get());
+}
+
+std::vector<const Collider *> distinct_moving(const std::vector<Collider> &colliders) {
+  std::vector<const Collider *> out;
+  for (const Collider &c : colliders) {
+    if (!is_moving(c)) {
+      continue;
+    }
+    const bool seen = std::any_of(out.begin(), out.end(), [&](const Collider *o) {
+      return o->mesh == c.mesh && (c.motion->key != 0 ? o->motion->key == c.motion->key : o->motion == c.motion);
+    });
+    if (!seen) {
+      out.push_back(&c);
+    }
+  }
+  return out;
+}
+
+void put_ints(std::vector<float> &out, size_t at, int32_t a, int32_t b, int32_t c, int32_t d) {
+  out[at] = bits(a);
+  out[at + 1] = bits(b);
+  out[at + 2] = bits(c);
+  out[at + 3] = bits(d);
+}
+
+// Writes the nodes and vertices of an entry (its dynamic range) from `motion`.
+void pack_motion(std::vector<float> &data, const MeshPool::Moving &m, const MeshMotion &motion) {
+  const ColliderMesh &mesh = *m.mesh;
+  size_t at = 4 * static_cast<size_t>(m.dynamic_begin);
+  for (size_t i = 0; i < mesh.nodes.size(); ++i) {
+    put(data, at, motion.node_lo[i], bits(mesh.nodes[i].index));
+    put(data, at + 4, motion.node_hi[i], bits(mesh.nodes[i].count));
+    at += 8;
+  }
+  for (const Vec3 &p : motion.from) {
+    put(data, at, p);
+    at += 4;
+  }
+  for (const Vec3 &p : motion.to) {
+    put(data, at, p);
+    at += 4;
+  }
+}
+
+// Appends a deforming entry for `c` to the pool.
+void append_moving(MeshPool &pool, const Collider &c) {
+  const ColliderMesh &mesh = *c.mesh;
+  MeshPool::Moving m;
+  m.mesh = &mesh;
+  m.motion = c.motion.get();
+  m.key = c.motion->key;
+  std::vector<float> &data = pool.data;
+  const auto vec4s = [&] { return static_cast<uint32_t>(data.size() / 4); };
+  m.header = vec4s();
+  data.resize(data.size() + 8);
+  m.dynamic_begin = vec4s();
+  const uint32_t node_base = vec4s();
+  const auto vertex_count = static_cast<uint32_t>(mesh.vertices.size());
+  const uint32_t vertex_base = node_base + 2 * static_cast<uint32_t>(mesh.nodes.size());
+  const uint32_t face_base = vertex_base + 2 * vertex_count;
+  m.dynamic_end = face_base;
+  data.resize(4 * static_cast<size_t>(face_base));
+  for (size_t f = 0; f < mesh.faces.size(); ++f) {
+    const size_t at = data.size();
+    data.resize(at + 8);
+    const auto &face = mesh.faces[f];
+    const auto &edges = mesh.face_edges[f];
+    put_ints(data, at, face[0], face[1], face[2], 0);
+    put_ints(data, at + 4, edges[0], edges[1], edges[2], 0);
+  }
+  // Topology: four int lists, back to back (an int index is a float index into the data).
+  std::array<int32_t, 4> bases{};
+  const std::array<const std::vector<int32_t> *, 4> lists = {&mesh.edge_face_offsets, &mesh.edge_faces,
+                                                             &mesh.vertex_corner_offsets, &mesh.vertex_corners};
+  size_t ints = data.size();
+  for (size_t l = 0; l < lists.size(); ++l) {
+    bases[l] = static_cast<int32_t>(ints);
+    data.resize(ints + lists[l]->size());
+    for (const int32_t v : *lists[l]) {
+      data[ints++] = bits(v);
+    }
+  }
+  data.resize((data.size() + 3) / 4 * 4);
+  put_ints(data, 4 * static_cast<size_t>(m.header), static_cast<int32_t>(node_base), static_cast<int32_t>(face_base),
+           static_cast<int32_t>(vertex_base), static_cast<int32_t>(vertex_count));
+  put_ints(data, 4 * static_cast<size_t>(m.header) + 4, bases[0], bases[1], bases[2], bases[3]);
+  pack_motion(data, m, *c.motion);
+  pool.moving.push_back(m);
 }
 
 } // namespace
@@ -83,10 +178,52 @@ MeshPool MeshPool::build(const std::vector<Collider> &colliders) {
       put(pool.data, at + 12, mesh->face_normals[f]);
     }
   }
+  for (const Collider *c : distinct_moving(colliders)) {
+    append_moving(pool, *c);
+  }
   return pool;
 }
 
-bool MeshPool::matches(const std::vector<Collider> &colliders) const { return distinct_meshes(colliders) == meshes; }
+bool MeshPool::matches(const std::vector<Collider> &colliders) const {
+  if (distinct_meshes(colliders) != meshes) {
+    return false;
+  }
+  const std::vector<const Collider *> now = distinct_moving(colliders);
+  if (now.size() != moving.size()) {
+    return false;
+  }
+  for (size_t i = 0; i < now.size(); ++i) {
+    if (!same_entry(moving[i], *now[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void MeshPool::update_motions(const std::vector<Collider> &colliders,
+                              std::vector<std::pair<uint32_t, uint32_t>> &ranges) {
+  const std::vector<const Collider *> now = distinct_moving(colliders);
+  for (size_t i = 0; i < now.size() && i < moving.size(); ++i) {
+    Moving &m = moving[i];
+    if (m.motion != now[i]->motion.get()) {
+      m.motion = now[i]->motion.get();
+      pack_motion(data, m, *m.motion);
+      ranges.emplace_back(m.dynamic_begin, m.dynamic_end);
+    }
+  }
+}
+
+int64_t MeshPool::moving_header(const Collider &collider) const {
+  if (!is_moving(collider)) {
+    return -1;
+  }
+  for (const Moving &m : moving) {
+    if (same_entry(m, collider)) {
+      return m.header;
+    }
+  }
+  return -1;
+}
 
 ClothBuffers ClothBuffers::upload(Device &device, const ClothModel &model) {
   ClothBuffers out;
@@ -185,8 +322,26 @@ std::vector<float> pack_colliders(const std::vector<Collider> &colliders, const 
       out[at + 1] = bits(nodes);
       out[at + 2] = bits(faces);
       const ColliderMesh *mesh = collider.mesh.get();
-      put(out, at + 4, mesh != nullptr ? mesh->lo : Vec3{}, collider.cull_distance);
-      put(out, at + 8, mesh != nullptr ? mesh->hi : Vec3{});
+      const MeshMotion *motion = collider.motion.get();
+      Vec3 lo;
+      Vec3 hi;
+      if (motion != nullptr) {
+        lo = motion->lo;
+        hi = motion->hi;
+      } else if (mesh != nullptr) {
+        lo = mesh->lo;
+        hi = mesh->hi;
+      }
+      put(out, at + 4, lo, collider.cull_distance);
+      put(out, at + 8, hi);
+      // [11]: deforming (1) or not, the header of its entry, the substep's start and end in the tick.
+      const int64_t header = pool != nullptr ? pool->moving_header(collider) : -1;
+      if (header >= 0) {
+        out[at + 44] = 1.0F;
+        out[at + 45] = bits(static_cast<uint32_t>(header));
+        out[at + 46] = collider.motion_start;
+        out[at + 47] = collider.motion_end;
+      }
     }
   }
   return out;

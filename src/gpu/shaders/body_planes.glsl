@@ -3,7 +3,7 @@
 // one invocation per (vertex, collider) pair, entry index = vertex * collider_count + collider.
 // Mesh colliders (shape 4) keep their node and face offsets into `mesh_data` in the radius and
 // half-height slots (as bits), their local bounds in the half-extents and plane-normal slots and
-// their cull distance in the plane-d slot.
+// their cull distance in the plane-d slot; a deforming mesh (vec4 11) uses its MeshPool entry.
 
 #include "common.glsl"
 #include "cloth_math.glsl"
@@ -51,6 +51,7 @@ void main() {
 	vec3 q = pose_inverse_apply(c0, c1, c2, co, x);
 	vec3 local_point;
 	vec3 local_normal;
+	vec3 local_before; // where that material point was at the step start (local)
 	if (int(header.x) == 4) {
 		// Mesh: far vertices get a plane 1e8 below them (no force), as nedo::build_body_planes.
 		float cull = extents.w;
@@ -63,15 +64,27 @@ void main() {
 				return;
 			}
 		}
-		mesh_closest(floatBitsToUint(header.y), floatBitsToUint(header.z), q, local_point, local_normal);
+		vec4 motion = colliders[base + 11u];
+		if (motion.x != 0.0) {
+			// Deforming: the surface at the substep's end, and the same material point at its start.
+			MovingMesh m = moving_mesh(floatBitsToUint(motion.y), motion.w);
+			int face;
+			vec3 bary;
+			moving_mesh_closest(m, q, local_point, local_normal, face, bary);
+			local_before = moving_mesh_point(m, face, bary, motion.z);
+		} else {
+			mesh_closest(floatBitsToUint(header.y), floatBitsToUint(header.z), q, local_point, local_normal);
+			local_before = local_point;
+		}
 	} else {
 		local_closest(int(header.x), header.y, header.z, extents.xyz, plane_normal, extents.w, q, local_point,
 				local_normal);
+		local_before = local_point;
 	}
 	vec3 normal = normalized_or(pose_apply_vector(c0, c1, c2, local_normal), vec3(0.0, 1.0, 0.0));
 	vec3 point = pose_apply(c0, c1, c2, co, local_point) + normal * margin;
 	// Motion of the same material surface point from the previous pose to the current one.
-	vec3 before = pose_apply(p0, p1, p2, po, local_point) +
+	vec3 before = pose_apply(p0, p1, p2, po, local_before) +
 			normalized_or(pose_apply_vector(p0, p1, p2, local_normal), vec3(0.0, 1.0, 0.0)) * margin;
 	STORE3(points, idx, point);
 	STORE3(normals, idx, normal);

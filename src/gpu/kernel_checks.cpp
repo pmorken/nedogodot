@@ -301,6 +301,123 @@ CheckResult check_mesh_body_planes(Device &device, uint32_t n, std::mt19937 &rng
   return result;
 }
 
+// Deforming mesh colliders: one tet-ball surface deformed two ways by two colliders (two pool
+// entries) next to a rigid copy, then a second tick's motions refreshed in place (update_motions),
+// as GpuClothSolver does; each against the double-precision CPU reference.
+std::vector<Vec3> twisted(const std::vector<Vec3> &rest, float twist, const Vec3 &offset) {
+  std::vector<Vec3> out;
+  out.reserve(rest.size());
+  for (const Vec3 &p : rest) {
+    const float a = twist * p.y;
+    out.push_back(Vec3{std::cos(a) * p.x - std::sin(a) * p.z, p.y * (1.0F + 0.3F * twist),
+                       std::sin(a) * p.x + std::cos(a) * p.z} +
+                  offset);
+  }
+  return out;
+}
+
+CheckResult check_deforming_body_planes(Device &device, uint32_t n, std::mt19937 &rng) {
+  CheckResult result;
+  result.kernel = "body_planes";
+  result.variant = "deforming meshes";
+  TetMesh ball;
+  ClothModel surface;
+  ColliderMesh built;
+  Status status = make_tet_ball(0.4F, 6, ball);
+  if (status.ok()) {
+    status = build_tet_model(ball.vertices, ball.tets, {}, TetMaterial{}, surface);
+  }
+  if (status.ok()) {
+    status = ColliderMesh::build(surface.rest, surface.faces, built);
+  }
+  const auto mesh = std::make_shared<const ColliderMesh>(std::move(built));
+  // Two ticks of two motions: twisting one way and the other, and moving.
+  std::array<std::shared_ptr<MeshMotion>, 4> motions;
+  const std::array<float, 4> twist_from = {0.0F, 0.0F, 1.5F, -1.0F};
+  const std::array<float, 4> twist_to = {1.5F, -1.0F, 2.5F, -0.5F};
+  for (size_t i = 0; i < motions.size() && status.ok(); ++i) {
+    motions[i] = std::make_shared<MeshMotion>();
+    motions[i]->key = 1 + i % 2;
+    const Vec3 drift{0.02F * static_cast<float>(i), 0.0F, -0.01F};
+    status = MeshMotion::make(*mesh, twisted(mesh->vertices, twist_from[i], drift),
+                              twisted(mesh->vertices, twist_to[i], drift + Vec3{0.03F, 0.01F, 0.0F}), *motions[i]);
+  }
+  if (!status.ok()) {
+    result.error = status.message();
+    return result;
+  }
+  std::vector<Collider> colliders(3);
+  const std::vector<Collider> poses = test_colliders(); // rotated, scaled, moving poses
+  for (size_t c = 0; c < colliders.size(); ++c) {
+    colliders[c].shape = ColliderShape::Mesh;
+    colliders[c].mesh = mesh;
+    colliders[c].previous = poses[c].previous;
+    colliders[c].current = poses[c].current;
+  }
+  colliders[0].motion = motions[0];
+  colliders[0].motion_start = 0.2F;
+  colliders[0].motion_end = 0.4F;
+  colliders[0].margin = 0.01F;
+  colliders[1].motion = motions[1];
+  colliders[1].motion_start = 0.8F;
+  colliders[1].motion_end = 1.0F;
+  colliders[1].cull_distance = 0.3F;
+  const auto shapes = static_cast<uint32_t>(colliders.size());
+  const std::vector<Vec3> positions = random_vec3(rng, n, 1.0F);
+
+  MeshPool pool = MeshPool::build(colliders);
+  Buffer b_mesh = Buffer::from_floats(device, pool.data);
+  const Buffer b_positions = Buffer::from_vec3(device, positions);
+  const auto bytes = static_cast<uint32_t>(n * shapes * sizeof(Vec3));
+  const Buffer b_points(device, bytes);
+  const Buffer b_displacement(device, bytes);
+  const Buffer b_normals(device, bytes);
+  double worst = 0.0;
+  double worst_cpu = 0.0;
+  double reference_size = 0.0;
+  for (int tick = 0; tick < 2 && result.error.empty(); ++tick) {
+    if (tick == 1) {
+      colliders[0].motion = motions[2];
+      colliders[1].motion = motions[3];
+      if (!pool.matches(colliders)) {
+        result.error = "the second tick's motions should reuse the pool";
+        break;
+      }
+      std::vector<std::pair<uint32_t, uint32_t>> ranges;
+      pool.update_motions(colliders, ranges);
+      for (const auto &[begin, end] : ranges) {
+        constexpr uint32_t kVec4 = 4 * sizeof(float);
+        b_mesh.upload(&pool.data[4 * static_cast<size_t>(begin)], (end - begin) * kVec4, begin * kVec4);
+      }
+    }
+    const Buffer b_colliders = Buffer::from_floats(device, pack_colliders(colliders, &pool));
+    const double ms = timed(device, result, [&](Commands &commands, godot::String &error) {
+      return body_planes(device, commands, n, b_positions, b_colliders,
+                         {shapes, &b_points, &b_displacement, &b_normals}, error, &b_mesh);
+    });
+    result.gpu_ms = std::max(result.gpu_ms, ms);
+    BodyPlanes cpu;
+    build_body_planes(colliders, positions, cpu);
+    BodyPlanesReference reference;
+    build_body_planes_reference(colliders, positions, reference);
+    if (result.error.empty()) {
+      const size_t count = static_cast<size_t>(n) * shapes;
+      worst = std::max({worst, max_abs_difference(b_points.download_vec3(count), reference.points),
+                        max_abs_difference(b_normals.download_vec3(count), reference.normals),
+                        max_abs_difference(b_displacement.download_vec3(count), reference.displacement)});
+      reference_size = std::max(reference_size, max_abs_component(cpu.points));
+    }
+    worst_cpu = std::max({worst_cpu, max_abs_difference(cpu.points, reference.points),
+                          max_abs_difference(cpu.normals, reference.normals),
+                          max_abs_difference(cpu.displacement, reference.displacement)});
+  }
+  result.max_error = worst;
+  result.max_reference = reference_size;
+  result.tolerance = std::max(kFloatErrorFactor * worst_cpu, kRoundingTolerance * std::max(1.0, result.max_reference));
+  result.passed = result.error.empty() && result.max_error <= result.tolerance;
+  return result;
+}
+
 // Random per-vertex contact planes with gaps across the barrier radius, so most vertices are in
 // contact, and slips on both sides of the friction smoothing threshold.
 BodyPlanes random_contacts(const std::vector<Vec3> &x, size_t shapes, const PhysicsParams &params, std::mt19937 &rng) {
@@ -1324,6 +1441,8 @@ std::vector<CheckResult> run_kernel_checks(Device &device, uint32_t vertex_count
   // Its own random stream, so the checks above keep the inputs they were tuned on.
   std::mt19937 mesh_rng(seed ^ 0x6d657368U);
   results.push_back(check_mesh_body_planes(device, vertex_count, mesh_rng));
+  std::mt19937 deform_rng(seed ^ 0x64656672U);
+  results.push_back(check_deforming_body_planes(device, vertex_count, deform_rng));
   std::mt19937 attach_rng(seed ^ 0x61747463U);
   results.push_back(check_attachment_gradient(device, vertex_count, attach_rng));
   results.push_back(check_ray_pick(device, vertex_count, attach_rng));
