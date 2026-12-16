@@ -1140,13 +1140,15 @@ possible with upstream's self-supervised training (see "Upstream sync").
   material. A contact damping term (a dissipation potential on the normal velocity of each contact,
   lagged like friction) would give a restitution setting per body or collider. Check first how
   close the convergence gate and sleep already get to "no bounce".
-- *Compression (plasticity)*: dents that stay. A plastic rest state per element: when a tet's (or
-  triangle's) deformation passes a yield limit, its rest shape (`dm_inverse`) moves towards the
-  deformed one, between steps, so the energy stays smooth within a step. Includes crushable
-  volumes (a can, foam) and cloth that keeps creases. Volume loss must stay bounded (tets near
-  inversion are already guarded by Stable Neo-Hookean). If "compression" means compression
-  resistance instead (cloth that buckles rather than shrinks), that is a material setting
-  (`tri_ka` against `tri_ke`), not new physics.
+- *Compression (plasticity)*: dents that stay, such as a car body crumpled in a crash. A plastic
+  rest state per element: when a triangle's or tet's deformation passes a yield limit, its rest
+  shape (`dm_inverse`) moves towards the deformed one, between steps, so the energy stays smooth
+  within a step. A car panel is a thin metal shell, so the main case is cloth-like shells with
+  plastic bending too (the rest dihedral angle, flat today, follows the bent one past a yield
+  angle) and much stiffer materials than cloth; check whether the network converges on them, as it
+  did on unseen tets. Volumes (a can, foam) use the tet version; volume loss must stay bounded
+  (Stable Neo-Hookean already guards tets near inversion). A damaged shell would drive the
+  rendered car body (a render mesh embedded in it, as soft bodies' are in tets).
 - *Fracture and tearing*: elements whose strain passes a threshold are removed, or their vertices
   split along the crack. That changes the model, the contact filter and the graph, so it costs a
   rebuild (1-44 ms now, Phase 4 chunk 7; the background rebuild would hide it). New crack faces
