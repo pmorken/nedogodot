@@ -1,6 +1,7 @@
 #include "gpu_cloth_backend.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 
 #include <godot_cpp/classes/base_material3d.hpp>
@@ -110,6 +111,24 @@ std::shared_ptr<nedo::gpu::Device> shared_main_device(String &error) {
   return device;
 }
 
+// One compiled shader per cull mode, shared by every body's materials: a new Shader per material
+// is parsed and compiled again (about 12 ms each), which every rebuild of a shared group paid once
+// per member.
+std::array<Ref<Shader>, 3> &render_shaders() {
+  static std::array<Ref<Shader>, 3> shaders;
+  return shaders;
+}
+
+Ref<Shader> render_shader(const char *cull) {
+  const size_t index = std::strcmp(cull, "cull_disabled") == 0 ? 1 : std::strcmp(cull, "cull_front") == 0 ? 2 : 0;
+  Ref<Shader> &shader = render_shaders()[index];
+  if (shader.is_null()) {
+    shader.instantiate();
+    shader->set_code(String(kShaderCode).replace("%CULL%", cull));
+  }
+  return shader;
+}
+
 void request(nedo::gpu::Device &device, const nedo::gpu::Buffer &buffer,
              const std::shared_ptr<GpuReadbackMailbox> &box) {
   if (box->pending) {
@@ -124,6 +143,12 @@ void request(nedo::gpu::Device &device, const nedo::gpu::Buffer &buffer,
 }
 
 } // namespace
+
+void release_render_shaders() {
+  for (Ref<Shader> &shader : render_shaders()) {
+    shader.unref();
+  }
+}
 
 static bool check_renderer(String &error) {
   RenderingServer *rs = RenderingServer::get_singleton();
@@ -426,12 +451,9 @@ Ref<Material> GpuBodyRender::material_for(const Ref<Material> &source, int64_t v
   } else if (base != nullptr && base->get_cull_mode() == BaseMaterial3D::CULL_FRONT) {
     cull = "cull_front";
   }
-  Ref<Shader> shader;
-  shader.instantiate();
-  shader->set_code(String(kShaderCode).replace("%CULL%", cull));
   Ref<ShaderMaterial> material;
   material.instantiate();
-  material->set_shader(shader);
+  material->set_shader(render_shader(cull));
   bind_textures(*material.ptr(), vertex_offset);
   if (base != nullptr) {
     material->set_shader_parameter("albedo", base->get_albedo());

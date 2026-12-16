@@ -84,6 +84,9 @@ private:
   bool timestamps_open_ = false;
 };
 
+// Frees the shared render shaders (at module unload: they must not outlive the engine).
+void release_render_shaders();
+
 // Draws one body of a GpuSimulation without reading it back: the textures render_output writes,
 // the materials that read them, and the asynchronous readback of the body's world bounds (which
 // arrive a frame or two late).

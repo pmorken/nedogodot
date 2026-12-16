@@ -835,6 +835,16 @@ a second way to say the same thing; it can come later if per-scene solver settin
         model the group will build with. Start-up is one build: 16 balls 0.38 s, 32 0.72 s, 64
         1.4 s. Stats report `group_builds`; test
         `test_bodies_added_in_one_frame_build_their_solver_once`.
+        *Found while profiling it:* more than half of a rebuild was the members' render setup:
+        every rebuild gave each member a new render `Shader`, which Godot parses and compiles
+        again (about 12 ms per body, 186 ms of a 16-ball rebuild). The shader depends only on the
+        cull mode, so one per cull mode is now shared (`render_shader`; freed at module unload).
+        Rebuilds: 2 balls 38 -> 25 ms, 16 balls 264 -> 94 ms, 64 balls 1.09 -> 0.34 s; start-up
+        of 64 balls 1.4 -> 0.64 s. What remains of a 5,145-vertex rebuild (about 90 ms): creating
+        the GPU solver about 60% (self-contact filter 42 ms, zero-filled initial data for 91 MB of
+        buffers 16 ms, the dry run 18 ms, filter rows and masks 17 ms, the state upload 16 ms; the
+        buffer creation calls themselves 7 ms), reading back and reassembling the old state, and
+        freeing the old solver.
      2. *Rebuild in the background and swap:* the old solver keeps running while the new one is
         built over a few frames (the filter, model merge and graph on a worker thread; buffers
         spread over frames on the main thread), then takes over with one state readback. A

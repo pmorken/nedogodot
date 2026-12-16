@@ -6,6 +6,7 @@
 #include <godot_cpp/core/defs.hpp>
 #include <godot_cpp/godot.hpp>
 
+#include "gpu_cloth_backend.h"
 #include "nedo_cloth_3d.h"
 #include "nedo_deformable_3d.h"
 #include "nedo_diagnostics.h"
@@ -36,6 +37,7 @@ void uninitialize_nedogodot_module(ModuleInitializationLevel p_level) {
   if (p_level != MODULE_INITIALIZATION_LEVEL_SCENE) {
     return;
   }
+  release_render_shaders();
 }
 
 extern "C" {
