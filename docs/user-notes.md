@@ -159,6 +159,29 @@ it as with a mesh collider whose vertices move.
 - **Counting crossings:** `count_collider_crossings(get_skinned_vertices(), get_triangles())` on a
   cloth or soft body counts the edges of either that pass through the faces of the other.
 
+## Surface attachments: attach_to
+
+`attach_to(collider, vertices, stiffness)` on a cloth or soft body binds simulated vertices to the
+nearest point of a `NedoSkinnedCollider3D`'s surface, where they are when you call it, and from
+then on pulls each towards that point as the body moves (a spring of `stiffness` N/m per vertex,
+1000 by default, as upstream). A waistband, a collar or a sleeve's shoulder seam stays where it
+was put; a soft pad attached by its underside rides on a bone and jiggles.
+
+- **Which vertices:** a list of simulated vertex indices, or none for the vertices whose vertex
+  colour has green above 0.5 (as pins use red; white counts as both).
+- **Bind where they should stay:** the binding keeps each vertex's offset from its triangle, in the
+  triangle's frame, so place the cloth on the body (or simulate it into place) first. Calls add up;
+  `detach_from(collider)` (or `detach_from()` for all) lets go.
+- **Independent of collision:** the collider need not be in the body's collision mask, and a
+  disabled collider still carries its attachments. Rebuilding the collider's mesh (another mesh,
+  skin, skeleton or excluded bones) makes its attachments stale: they stop pulling, with a warning,
+  until `attach_to` is called again.
+- **A small attached soft body is cheaper on the CPU** (`backend = CPU`), and an attached pad does
+  not need `colliders_in_dat`: with a skinned arm's 2,000 triangles in its DAT, a 60-vertex pad's
+  step costs more than twice as much.
+- Targets are the collider's surface at the end of each substep (upstream takes them from the DAT
+  copy, which differs only while the copy is held back).
+
 ## Thin and fast colliders: colliders_in_dat
 
 With `colliders_in_dat` (on by default), the triangles of box, concave and convex polygon shapes

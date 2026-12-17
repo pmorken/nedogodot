@@ -38,3 +38,12 @@ through the GPU diagnostics and a measurement.
 | 15 | Press B (CPU backend) and watch two bends, then B again. | The same behaviour on the CPU, slower; no errors in the output. | |
 | 16 | Open **Gpu Diagnostics** and press Run solver checks (about a minute). | Every row passes, including "deforming mesh ball in DAT, adaptive, self-contact, pins" and the "deforming mesh ball in DAT, pins: 90 GPU steps" free run (crossings 0). | |
 | 17 | Run `python tools/check.py` (editor closed). | Every step ok. | |
+
+## Chunk 4: surface attachments
+
+| # | Step | Expected | Pass? |
+|---|------|----------|-------|
+| 18 | Open **Skinned Arm** and watch a few bends. | The sleeve's shoulder end stays on the arm as the shoulder raises and lowers (it is attached, no longer pinned in the air); the red pad on the back of the hand rides with the hand and wobbles as it swings, without falling off or sinking into the hand. | |
+| 19 | Press X (collider off), wait, then X again. | Off: the sleeve falls through the arm but stays attached at the shoulder; the pad stays on the hand. On again: as in chunk 3 (the arm waits until clear of the sleeve, then pushes it out). | |
+| 20 | Press Space (restart), then C a few times. | The sleeve and pad start over on the arm; after each cut they stay attached at the new pose (pulled there over a few ticks if the jump was large). No warnings in the output. | |
+| 21 | Run `python tools/check.py` (editor closed). | Every step ok. | |

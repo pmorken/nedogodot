@@ -1162,6 +1162,23 @@ the skinned-arm rig shows no penetration at the elbow.
 4. Surface attachments: binding vertices to the nearest collider triangle at bind time; the API
    (`attach_to` a collider; vertices from a vertex colour channel, as pins use red, or from a list);
    targets per substep on CPU and GPU. Soft bodies can attach too (a pad that jiggles on a bone).
+   *Done:* `src/core/surface_attachments` (`SurfaceBinding`: vertex, triangle, barycentric point,
+   offset in the triangle's frame (first edge, normal x first edge, normal) as upstream;
+   `bind_to_surface` through `closest_on_mesh`; `surface_target`). `attach_to(collider, vertices =
+   [], stiffness = 1000)` on deformables (empty: vertex colour green above 0.5), `detach_from`,
+   `get_surface_attachment_count`, `get_surface_attached_vertices`. The body groups sample attached
+   colliders every tick whatever their collision layer (so a moving one wakes a sleeping or parked
+   body) and add a spring per vertex at the surface's position at each substep's end (the
+   collider's motion the group sees: `NedoSkinnedCollider3D::surface_at`), through Phase 4's
+   attachment springs, so the GPU needed nothing new. Targets follow the collider, not its DAT copy
+   as in JointBody (they differ only while the copy is held back). A disabled collider still
+   samples (attachments follow it; only its collision stops); a rebuilt one makes its bindings
+   stale (`surface_generation`), with a warning. Tests: `test_surface_attachments.cpp` (golden
+   against upstream's `attachment_targets`, binding round trip, rigid motion, errors),
+   `tests/test_surface_attachments.gd` and its GPU twin (an attached sleeve ring follows the arm
+   and a free one lags, green vertices, a soft pad riding on the arm, detach, waking, errors,
+   attaching before any step). Rig: the sleeve's shoulder ring is attached to the arm instead of
+   pinned, and a soft pad rides on the back of the hand (CPU backend, no DAT: see the findings).
 5. Garments: UV rest with welded seams; stitch energy (CPU, GPU, golden); the stitch contact filter
    (golden), cached per body as the contact filter is; `set_stitches`; the garment generator. Rig
    `panel_sewing.tscn`.
@@ -1203,6 +1220,10 @@ the skinned-arm rig shows no penetration at the elbow.
   The rig's exit (no penetration at the elbow) is not met with linear blend skinning at 130
   degrees: see the open question on penetrating poses (a smoother crease in the proxy, a smaller
   bend, or exclusion pairs). Chunk 6 tunes the cost (a coarser proxy, fewer plane rebuilds).
+- *Small soft bodies cost more on the GPU than on the CPU, and attached ones gain nothing from
+  DAT:* the 60-vertex pad on the skinned arm's hand (15 iterations) took 3.5 ms per tick on the
+  CPU and 6.6 ms of GPU time (the GPU's cost per dispatch dominates at this size); in DAT with the
+  arm (1,034 vertices, 2,064 triangles in its contact mesh) it took 7.9 ms on the CPU.
 - *Every mesh collider's contact planes cost GPU time per substep:* 0.3-0.8 ms per dispatch for 8K
   cloth vertices near a 5K-50K triangle mesh, deforming or not, so a proxy of 5-10K triangles is
   the sensible default for characters (an open question below).
