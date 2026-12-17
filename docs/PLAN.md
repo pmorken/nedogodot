@@ -1135,6 +1135,30 @@ the skinned-arm rig shows no penetration at the elbow.
 3. Deforming colliders in DAT: each vertex of the copy truncated separately, as upstream (the
    rigid copy of Phase 4 is held back as a whole); contact planes against the copy; Phase 4's
    "inert until clear of the cloth" rule carries over. Golden against `JointBody`; elbow sweep test.
+   *Done:* a `DatBody` may deform: the tick's `MeshMotion` (local), the substep's fractions of it
+   and the collider mesh (`surface`, its BVH layout). Deforming bodies come first after the
+   simulated vertices, so DAT moves their vertices by their own fractions and decides snapshot
+   refreshes for them as for the simulated ones (upstream BodyDAT); a copy counts as caught up
+   when no vertex is held back, and is then placed at its target exactly. Contact planes are built
+   against the copy: its vertices from where they started the step to where they are, with node
+   bounds refitted once per step around every vertex's path from its start to its target (each
+   moves on that straight line), so the whole step uses one refit. Unlike JointBody the copies
+   also move in the start projection: with the convergence gate an at-rest cloth can skip every
+   iteration, and a copy that moved only in them would stay put (the reference follows). GPU:
+   `dat_bodies.glsl` gets the tick's start and end positions per body vertex, refits the BVH nodes
+   (one thread per node over its contiguous face range; a first version that grew ancestors'
+   bounds with atomics through parent links hung the GPU after some earlier tests, not understood)
+   and writes the copy into the collider's MeshPool entry, which `body_planes` reads unchanged
+   (identity poses). Skinned colliders' parts join DAT in the body groups; a jump (reset, missed
+   samples) gives the part a new DAT key, so its copy starts afresh. `DatBody::start_copy` lets a
+   restored solver resume another's copy (step checks). `count_collider_crossings` on deformables.
+   Tests: golden steps against upstream's pieces with a box rising and bulging into a falling
+   sheet, the copy held up to 13 mm (`step_body_dat_deforming.nta`, free-running: the copy is not
+   part of a SolverState); GPU checks `solver step / deforming mesh ball in DAT, ..., pins` (each
+   step from the CPU's state and copy) and a 90-step GPU free run (no cloth crossing the copy, nor
+   the ball once caught up); `test_skinned_collider.gd`: an elbow folding to 120 degrees in 0.1 s
+   inside a sleeve leaves no crossing (CPU after every tick whose copy caught up, both backends at
+   the end), with planes alone hundreds. Rig: D turns DAT off in `skinned_arm.tscn`.
 4. Surface attachments: binding vertices to the nearest collider triangle at bind time; the API
    (`attach_to` a collider; vertices from a vertex colour channel, as pins use red, or from a list);
    targets per substep on CPU and GPU. Soft bodies can attach too (a pad that jiggles on a bone).
@@ -1166,6 +1190,19 @@ the skinned-arm rig shows no penetration at the elbow.
   elbow the deepest was 8 mm, only at full bend just outside that zone (three bends on the GPU,
   depth against the bones' ideal cylinders). The collider's own cost is not visible in the
   rig: 7.1 ms GPU per tick with it, 10.9 ms without (the sleeve then falls into itself).
+- *DAT keeps the sleeve off the arm except in the elbow's crease, and costs about twice the GPU
+  time there:* in `skinned_arm.tscn` (1,300 cloth vertices, an arm of 1,034 vertices and 2,064
+  triangles, 3 bends) no sleeve edge crossed an arm face, nor the reverse, more than 10 cm from the
+  elbow (planes alone: up to 18), but the copy was held back on 55% of the ticks, by the cloth
+  trapped where the bent tube folds into itself, and the arm then passed through the sleeve within
+  10 cm of the elbow (up to 590 crossings with the skinned surface; the cloth stays outside the
+  copy). GPU per tick: 15.4 ms in DAT, 7.6 ms with planes alone; paused at a bend, 31 ms against
+  8.3 (the held copy keeps pushing, so the planes are rebuilt every iteration and DAT refreshes
+  more). The planes' rebuilds are about a fifth of the difference while moving and two fifths
+  paused; the rest is the larger contact mesh (the arm's vertices and faces in detection and DAT).
+  The rig's exit (no penetration at the elbow) is not met with linear blend skinning at 130
+  degrees: see the open question on penetrating poses (a smoother crease in the proxy, a smaller
+  bend, or exclusion pairs). Chunk 6 tunes the cost (a coarser proxy, fewer plane rebuilds).
 - *Every mesh collider's contact planes cost GPU time per substep:* 0.3-0.8 ms per dispatch for 8K
   cloth vertices near a 5K-50K triangle mesh, deforming or not, so a proxy of 5-10K triangles is
   the sensible default for characters (an open question below).

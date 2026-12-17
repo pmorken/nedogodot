@@ -148,12 +148,21 @@ it as with a mesh collider whose vertices move.
 - **Creases pinch.** Where a limb bends sharply (an elbow past 90 degrees), linear blend skinning
   folds the mesh into itself and cloth caught in the crease can end up inside one of the two
   surfaces.
-- Not in DAT yet: a fast limb can still push through cloth (Phase 5).
+- **In DAT** (with `colliders_in_dat`, the default): not even a fast limb cuts through the cloth.
+  Its DAT copy is held back vertex by vertex where cloth is in the way, so only the part of the
+  body that pushes into the cloth lags. In a crease that folds into itself (see above) the cloth
+  trapped there holds the copy back for as long as the limb stays bent: the skinned surface then
+  passes through the cloth in the crease (the cloth stays outside the copy) and the step costs more
+  (see the Phase 5 findings: about twice the GPU time in `skinned_arm.tscn`). A `reset()` starts
+  the copies afresh at the new pose; a copy that would start across the cloth waits outside DAT
+  until the two are apart, as any DAT collider does.
+- **Counting crossings:** `count_collider_crossings(get_skinned_vertices(), get_triangles())` on a
+  cloth or soft body counts the edges of either that pass through the faces of the other.
 
 ## Thin and fast colliders: colliders_in_dat
 
 With `colliders_in_dat` (on by default), the triangles of box, concave and convex polygon shapes
-take part in DAT, so no simulated vertex or edge passes through them, however thin or fast they
+and of skinned colliders (`NedoSkinnedCollider3D`) take part in DAT, so no simulated vertex or edge passes through them, however thin or fast they
 are: a 4 mm blade pushes a curtain along instead of cutting it. Spheres, capsules and world
 boundaries keep the contact planes only (they are round or unbounded, and cannot cut).
 

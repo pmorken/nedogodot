@@ -27,3 +27,14 @@ through the GPU diagnostics and a measurement.
 | 9 | Press S for speed x2, then B (CPU backend), then B again. | Same behaviour at double speed (at x2 a fast elbow may poke through: no DAT yet) and on both backends; no errors in the output. | ✅ |
 | 10 | In the editor, add a NedoSkinnedCollider3D to a new scene without setting mesh_instance. | A warning icon on the node: "Set mesh_instance to a skinned MeshInstance3D...". | ✅ |
 | 11 | Run `python tools/check.py` (editor closed). | Every step ok. | ✅ |
+
+## Chunk 3: deforming colliders in DAT
+
+| # | Step | Expected | Pass? |
+|---|------|----------|-------|
+| 12 | Open **Skinned Arm** and watch a few bends from several sides. | The HUD shows 1 collider in DAT. Along the upper arm and forearm the sleeve never shows the arm through it. Near full bend the HUD shows the collider held, and the arm may show through the sleeve in the crook of the elbow (the cloth trapped in the folded crease holds the DAT copy back; see the Phase 5 findings); it clears as the elbow opens. | |
+| 13 | Press S for speed x2 and watch a few bends; then D (DAT off) and watch again; D again. | In DAT the fast elbow does not poke through the sleeve away from the crease. With DAT off (HUD: 0 in DAT) the elbow pokes through the sleeve at x2, and some cloth may stay inside the arm. | |
+| 14 | Press C a few times (animation cut). | The arm jumps; the sleeve is not dragged along. If the new pose crosses the sleeve the HUD shows the collider waiting until they are apart. | |
+| 15 | Press B (CPU backend) and watch two bends, then B again. | The same behaviour on the CPU, slower; no errors in the output. | |
+| 16 | Open **Gpu Diagnostics** and press Run solver checks (about a minute). | Every row passes, including "deforming mesh ball in DAT, adaptive, self-contact, pins" and the "deforming mesh ball in DAT, pins: 90 GPU steps" free run (crossings 0). | |
+| 17 | Run `python tools/check.py` (editor closed). | Every step ok. | |
