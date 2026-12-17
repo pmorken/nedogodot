@@ -80,8 +80,12 @@ void main() {
 	if (params.has_attachments != 0u) {
 		int a = attach_slot[i];
 		if (a >= 0) {
-			vec4 spring = attach_data[a];
-			g += spring.w * (xi - spring.xyz);
+			// nedo::cloth_gradient: linear up to the reach, a constant pull beyond it.
+			vec4 spring = attach_data[2 * a];
+			float reach = attach_data[2 * a + 1].x;
+			vec3 d = xi - spring.xyz;
+			float stretch = length(d);
+			g += spring.w * (reach > 0.0 && stretch > reach ? d * (reach / stretch) : d);
 		}
 	}
 

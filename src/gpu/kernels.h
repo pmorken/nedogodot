@@ -52,7 +52,7 @@ struct GradientInputs {
   const ClothBuffers *contact_mesh = nullptr;
   // Attachment springs (pack_attachments): null for none.
   const Buffer *attach_slot = nullptr; // int[N]: index into attach_data, or -1
-  const Buffer *attach_data = nullptr; // vec4[attached]: target, stiffness
+  const Buffer *attach_data = nullptr; // 2 vec4 per attached vertex: target, stiffness; reach, 0, 0, 0
 };
 
 // GPU nedo::cloth_gradient: dispatches stretching and bending into the element slots and (with

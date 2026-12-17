@@ -534,8 +534,11 @@ CheckResult check_attachment_gradient(Device &device, uint32_t vertex_count, std
   for (size_t a = 0; a < std::max<size_t>(1, n / 8); ++a) {
     const auto v = static_cast<int32_t>(pick(rng));
     const int count = a % 5 == 0 ? 2 : 1;
+    // Every third single spring capped at 1 cm (the offsets reach 5 cm).
+    const float reach = count == 1 && a % 3 == 0 ? 0.01F : 0.0F;
     for (int c = 0; c < count; ++c) {
-      springs.add(v, x[static_cast<size_t>(v)] + Vec3{offset(rng), offset(rng), offset(rng)}, std::exp(log_k(rng)));
+      springs.add(v, x[static_cast<size_t>(v)] + Vec3{offset(rng), offset(rng), offset(rng)}, std::exp(log_k(rng)),
+                  reach);
     }
   }
   const PhysicsParams params;
@@ -546,7 +549,7 @@ CheckResult check_attachment_gradient(Device &device, uint32_t vertex_count, std
   // The float baseline evaluates the merged springs the GPU gets (merging rounds the target).
   Attachments merged;
   for (size_t i = 0; i < vertices.size(); ++i) {
-    merged.add(vertices[i], {data[4 * i], data[4 * i + 1], data[4 * i + 2]}, data[4 * i + 3]);
+    merged.add(vertices[i], {data[8 * i], data[8 * i + 1], data[8 * i + 2]}, data[8 * i + 3], data[8 * i + 4]);
   }
   std::vector<Vec3> cpu;
   cloth_gradient(model, params, x, x, x, nullptr, cpu, nullptr, &merged);

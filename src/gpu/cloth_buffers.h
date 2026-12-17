@@ -100,6 +100,7 @@ std::vector<float> pack_colliders(const std::vector<Collider> &colliders, const 
 // the same vertex merged: k = sum k_a, target = sum k_a t_a / k, which gives the same gradient),
 // `vertices` in first-seen order and `data` a vec4 (target, k) per vertex. `slot_scratch` has one
 // entry per model vertex, all -1; it is left that way.
+// (2 vec4 per attached vertex: target and stiffness, then the merged spring's reach and 3 zeros.)
 void pack_attachments(const Attachments &springs, std::vector<int32_t> &slot_scratch, std::vector<int32_t> &vertices,
                       std::vector<float> &data);
 

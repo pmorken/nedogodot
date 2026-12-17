@@ -716,7 +716,7 @@ bool GpuClothSolver::upload_attachments(const StepControl &control) {
   const auto count = static_cast<uint32_t>(attach_vertices_.size());
   if (count > attach_capacity_) {
     attach_capacity_ = std::max(count, 2 * attach_capacity_);
-    replace(attach_data_, Buffer(*device_, attach_capacity_ * 4 * static_cast<uint32_t>(sizeof(float))));
+    replace(attach_data_, Buffer(*device_, attach_capacity_ * 8 * static_cast<uint32_t>(sizeof(float))));
   }
   attach_data_.upload(attach_packed_.data(), static_cast<uint32_t>(attach_packed_.size() * sizeof(float)));
   return true;

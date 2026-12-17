@@ -158,6 +158,58 @@ func test_a_soft_pad_attached_to_the_arm_moves_with_it() -> void:
 	check(top > ARM_HEIGHT + 0.1, "the whole pad should come along (top at %f)" % top)
 
 
+## The largest distance of the body's vertices from their centre (m).
+func _extent(body: NedoDeformable3D) -> float:
+	var positions := body.get_simulated_positions()
+	var centre := Vector3()
+	for p in positions:
+		centre += p
+	centre /= positions.size()
+	var worst := 0.0
+	for p in positions:
+		worst = maxf(worst, p.distance_to(centre))
+	return worst
+
+
+func test_a_pad_survives_the_arm_jumping() -> void:
+	# Animation cuts: the arm jumps 30 cm with a reset, again and again. The attachment springs'
+	# pull is capped, so the pad is drawn after the arm over a few ticks instead of torn apart.
+	var arm := _arm()
+	var pad := NedoSoftBody3D.new()
+	pad.shape = NedoSoftBody3D.SHAPE_BOX
+	pad.size = Vector3(0.06, 0.025, 0.05)
+	pad.resolution = 4
+	pad.material_preset = NedoSoftBody3D.PRESET_GEL
+	pad.colliders_in_dat = false
+	pad.position = Vector3(0.14, ARM_HEIGHT + NedoSkinnedArm.RADIUS + 0.0135, 0)
+	add_to_tree(pad)
+	check(pad.simulate_steps(1), pad.get_last_error())
+	var positions := pad.get_simulated_positions()
+	var bottom := PackedInt32Array()
+	for v in positions.size():
+		if positions[v].y < ARM_HEIGHT + NedoSkinnedArm.RADIUS + 0.002:
+			bottom.append(v)
+	pad.attach_to(arm.collider, bottom)
+	var rest := _extent(pad)
+	var widest := 0.0
+	for jump in 6:
+		arm.position += Vector3(0.0, 0.3 if jump % 2 == 0 else -0.3, 0.1)
+		arm.collider.reset()
+		for i in 30:
+			check(pad.simulate_steps(5), pad.get_last_error())
+			widest = maxf(widest, _extent(pad))
+	check(
+		widest < rest * 1.5, "the pad should stay whole (widest %f m, at rest %f)" % [widest, rest]
+	)
+	check_eq(pad.count_inverted_tets(), 0, "inverted tets")
+	var off := 0.0
+	var now := pad.get_simulated_positions()
+	var total := Vector3(0.0, 0.0, 0.6)
+	for v in bottom:
+		off = maxf(off, now[v].distance_to(positions[v] + total))
+	check(off < 0.004, "the pad should be back on the arm (off by %f m)" % off)
+
+
 func test_detach_lets_go() -> void:
 	var arm := _arm()
 	var cloth := _sleeve()

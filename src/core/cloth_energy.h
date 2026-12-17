@@ -38,11 +38,15 @@ struct PhysicsParams {
 };
 
 // Attachment springs: spring a pulls vertex vertices[a] towards targets[a] with stiffness[a] (N/m).
-// A vertex may appear more than once (the springs add up).
+// A vertex may appear more than once (the springs add up). With reach[a] > 0 the spring is linear
+// only up to that stretch and pulls with a constant force k * reach beyond it (energy
+// k r (|d| - r / 2)), so a target that jumps far is approached over several steps instead of with
+// a force the optimizer cannot follow.
 struct Attachments {
   std::vector<int32_t> vertices;
   std::vector<Vec3> targets;
   std::vector<float> stiffness;
+  std::vector<float> reach; // 0: unlimited
 
   [[nodiscard]] size_t size() const { return vertices.size(); }
   [[nodiscard]] bool empty() const { return vertices.empty(); }
@@ -50,11 +54,13 @@ struct Attachments {
     vertices.clear();
     targets.clear();
     stiffness.clear();
+    reach.clear();
   }
-  void add(int32_t vertex, const Vec3 &target, float k) {
+  void add(int32_t vertex, const Vec3 &target, float k, float max_stretch = 0.0F) {
     vertices.push_back(vertex);
     targets.push_back(target);
     stiffness.push_back(k);
+    reach.push_back(max_stretch);
   }
 };
 

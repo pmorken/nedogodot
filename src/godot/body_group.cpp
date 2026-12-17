@@ -1483,7 +1483,12 @@ void BodyGroup::update_pin_targets(double fraction) {
         attachments_.add(offset + script.vertices[a], script.targets[a], script.stiffness[a]);
       }
     }
-    // Surface attachments: their points on the collider at this substep's end.
+    // Surface attachments: their points on the collider at this substep's end, each spring capped
+    // where its pull would move its vertex about one DAT motion budget per substep (a target that
+    // jumps, an animation cut or a teleport, is then reached over a few ticks instead of tearing
+    // the body apart).
+    const float dt = lead_physics().dt;
+    const float budget = member->config_.dat.budget_radius();
     for (const NedoDeformable3D::SurfaceAttachment &a : member->surface_attachments_) {
       auto *node = Object::cast_to<NedoSkinnedCollider3D>(ObjectDB::get_instance(ObjectID(a.collider)));
       const auto seen = collider_previous_.find(a.collider);
@@ -1498,8 +1503,10 @@ void BodyGroup::update_pin_targets(double fraction) {
         continue;
       }
       for (const nedo::SurfaceBinding &b : a.bindings) {
-        if (static_cast<size_t>(b.vertex) < where.count) {
-          attachments_.add(offset + b.vertex, nedo::surface_target(surface_scratch_, b), a.stiffness);
+        if (static_cast<size_t>(b.vertex) < where.count && a.stiffness > 0.0F) {
+          const float mass = member->model_.vertex_mass[static_cast<size_t>(b.vertex)];
+          const float reach = budget * mass / (a.stiffness * dt * dt);
+          attachments_.add(offset + b.vertex, nedo::surface_target(surface_scratch_, b), a.stiffness, reach);
         }
       }
     }

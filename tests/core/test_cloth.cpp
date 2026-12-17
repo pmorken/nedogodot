@@ -369,8 +369,18 @@ TEST_CASE("attachment springs: energy and gradient match finite differences") {
   Attachments springs;
   springs.add(0, {0.01F, 0.02F, -0.01F}, 50.0F);
   springs.add(7, {0.05F, 0.1F, 0.03F}, 300.0F);
-  springs.add(7, {0.06F, 0.0F, 0.02F}, 100.0F); // a vertex held by two springs
+  springs.add(7, {0.06F, 0.0F, 0.02F}, 100.0F);                              // a vertex held by two springs
+  springs.add(12, {0.3F, 0.2F, 0.1F}, 200.0F, 0.02F);                        // capped, stretched beyond its reach
+  springs.add(18, model.rest[18] + Vec3{0.002F, 0.0F, 0.0F}, 200.0F, 0.05F); // capped, within it
   const PhysicsParams params;
+
+  // A capped spring beyond its reach: energy k r (|d| - r / 2).
+  Attachments capped;
+  capped.add(12, {0.3F, 0.2F, 0.1F}, 200.0F, 0.02F);
+  const double far = length(x[12] - Vec3d(Vec3{0.3F, 0.2F, 0.1F}));
+  CHECK(far > 0.02);
+  CHECK(cloth_energy(model, params, x, x, x, nullptr, nullptr, &capped)[kAttachment] ==
+        doctest::Approx(200.0 * double(0.02F) * (far - 0.5 * double(0.02F))));
 
   // Energy of a single spring: 0.5 k |x - t|^2.
   Attachments one;

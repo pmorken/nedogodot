@@ -74,7 +74,10 @@ void cloth_gradient(const ClothModel &model, const PhysicsParams &params, const 
   if (attachments != nullptr) {
     for (size_t a = 0; a < attachments->size(); ++a) {
       const auto v = static_cast<size_t>(attachments->vertices[a]);
-      gradient[v] += T(attachments->stiffness[a]) * (x[v] - Vec3T<T>(attachments->targets[a]));
+      const Vec3T<T> d = x[v] - Vec3T<T>(attachments->targets[a]);
+      const T r = T(attachments->reach[a]);
+      const T stretch = length(d);
+      gradient[v] += T(attachments->stiffness[a]) * (r > T(0) && stretch > r ? d * (r / stretch) : d);
     }
   }
 
@@ -204,7 +207,11 @@ EnergyTerms cloth_energy(const ClothModel &model, const PhysicsParams &params, c
   if (attachments != nullptr) {
     for (size_t a = 0; a < attachments->size(); ++a) {
       const Vec3T<T> d = x[static_cast<size_t>(attachments->vertices[a])] - Vec3T<T>(attachments->targets[a]);
-      terms[kAttachment] += static_cast<double>(T(0.5) * T(attachments->stiffness[a]) * dot(d, d));
+      const T k = T(attachments->stiffness[a]);
+      const T r = T(attachments->reach[a]);
+      const T stretch = length(d);
+      terms[kAttachment] +=
+          static_cast<double>(r > T(0) && stretch > r ? k * r * (stretch - T(0.5) * r) : T(0.5) * k * dot(d, d));
     }
   }
   return terms;
