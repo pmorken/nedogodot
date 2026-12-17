@@ -20,10 +20,10 @@ through the GPU diagnostics and a measurement.
 
 | # | Step | Expected | Pass? |
 |---|------|----------|-------|
-| 5 | Open **Skinned Arm**. | A skin-coloured arm sticks out from the shoulder at the origin, inside a blue sleeve pinned at the shoulder. The arm bends at the elbow (to 130 degrees every 4 s), twists its forearm and raises a little; the sleeve slides over it and hangs from it. The HUD shows 1 collider and 0 self-intersections. | |
-| 6 | Watch a few bends from several sides (orbit with the right mouse button). | The sleeve bunches in the crook of the elbow and stays on the outside of the arm along the upper arm and forearm. In the crease itself, at full bend, a little cloth may be pinched inside (the skinned tube folds into itself there; see the Phase 5 findings). | |
-| 7 | Press X (collider off), wait, then X again. | Off: the sleeve falls through the arm and hangs from its pins. On again: the arm pushes out the cloth that is not trapped across it (some may stay inside; it is not in DAT yet). Press Space to start over. | |
-| 8 | Press C a few times (animation cut: the pose jumps half a cycle and the collider resets). | The arm jumps; the sleeve is not flung along with it (it may end up partly inside the arm and is pushed out over the next ticks). | |
-| 9 | Press S for speed x2, then B (CPU backend), then B again. | Same behaviour at double speed (at x2 a fast elbow may poke through: no DAT yet) and on both backends; no errors in the output. | |
-| 10 | In the editor, add a NedoSkinnedCollider3D to a new scene without setting mesh_instance. | A warning icon on the node: "Set mesh_instance to a skinned MeshInstance3D...". | |
-| 11 | Run `python tools/check.py` (editor closed). | Every step ok. | |
+| 5 | Open **Skinned Arm**. | A skin-coloured arm sticks out from the shoulder at the origin, inside a blue sleeve pinned at the shoulder. The arm bends at the elbow (to 130 degrees every 4 s), twists its forearm and raises a little; the sleeve slides over it and hangs from it. The HUD shows 1 collider and 0 self-intersections. | ✅ |
+| 6 | Watch a few bends from several sides (orbit with the right mouse button). | The sleeve bunches in the crook of the elbow and stays on the outside of the arm along the upper arm and forearm. In the crease itself, at full bend, a little cloth may be pinched inside (the skinned tube folds into itself there; see the Phase 5 findings). | ✅ |
+| 7 | Press X (collider off), wait, then X again. | Off: the sleeve falls through the arm and hangs from its pins. On again: the arm pushes out the cloth that is not trapped across it (some may stay inside; it is not in DAT yet). Press Space to start over. | ✅ |
+| 8 | Press C a few times (animation cut: the pose jumps half a cycle and the collider resets). | The arm jumps; the sleeve is not flung along with it (it may end up partly inside the arm and is pushed out over the next ticks). | ✅ |
+| 9 | Press S for speed x2, then B (CPU backend), then B again. | Same behaviour at double speed (at x2 a fast elbow may poke through: no DAT yet) and on both backends; no errors in the output. | ✅ |
+| 10 | In the editor, add a NedoSkinnedCollider3D to a new scene without setting mesh_instance. | A warning icon on the node: "Set mesh_instance to a skinned MeshInstance3D...". | ✅ |
+| 11 | Run `python tools/check.py` (editor closed). | Every step ok. | ✅ |
