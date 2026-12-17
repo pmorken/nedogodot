@@ -1173,18 +1173,36 @@ the skinned-arm rig shows no penetration at the elbow.
    attachment springs, so the GPU needed nothing new. Targets follow the collider, not its DAT copy
    as in JointBody (they differ only while the copy is held back). A disabled collider still
    samples (attachments follow it; only its collision stops); a rebuilt one makes its bindings
-   stale (`surface_generation`), with a warning. A surface attachment's spring is capped
-   (`Attachments::reach`: linear up to it, a constant pull beyond, on CPU and GPU) at budget x m /
-   (k dt^2), the stretch whose pull moves its vertex one DAT motion budget per substep: found in
-   manual testing, where animation cuts made the hand's targets jump 30 cm and the uncapped springs
-   (k dt^2 / m about 9 for the pad's vertices) tore the pad apart for good (67 inverted tets, 3.5 m
-   across). Tests: `test_surface_attachments.cpp` (golden
-   against upstream's `attachment_targets`, binding round trip, rigid motion, errors),
-   `tests/test_surface_attachments.gd` and its GPU twin (an attached sleeve ring follows the arm
-   and a free one lags, green vertices, a soft pad riding on the arm, the pad through six 30 cm
-   jumps, detach, waking, errors, attaching before any step), finite differences of a capped
-   spring, the GPU kernel check with capped springs. Rig: the sleeve's shoulder ring is attached to the arm instead of
-   pinned, and a soft pad rides on the back of the hand (CPU backend, no DAT: see the findings).
+   stale (`surface_generation`), with a warning. Found in manual testing, in order:
+   - Animation cuts made the hand's targets jump 30 cm, and the springs (k dt^2 / m about 9 for the
+     pad's vertices) tore the pad apart for good (67 inverted tets, 3.5 m across). Springs got a
+     cap (`Attachments::reach`: linear up to it, a constant pull beyond, on CPU and GPU), first
+     sized by each vertex's own mass; that bound in normal motion (a ring holding a sleeve trailed
+     by 8 mm, and after a cut the sleeve slid off the shoulder), so it is now two DAT motion budgets
+     of stretch, which only a jump reaches.
+   - With the cap, the pad could settle on the far side of the hand after a cut: the contact
+     planes outpull the capped springs. Hard attachments (`stiffness` 0): the vertices join the
+     solver's pins (merge_models), their targets the surface points (`pin_indices_` keeps vertex
+     order, so pins and hard attachments mix), and the group is rebuilt keeping the state when
+     they change (`repin`; while out of its group a body reports its kept positions). Hard pins
+     alone did not survive a cut either: DAT truncates pinned vertices too, so a 36 cm jump dragged
+     the underside through the rest of the pad.
+   - So a reset now carries attached bodies along (`carry_attached`): when an attached collider's
+     sample jumps (or, without a previous sample, its targets moved), the body is moved at rest by
+     the rigid motion that best takes its attached vertices' last targets to their new ones
+     (`fit_rigid_motion`, Horn's quaternion method) before the tick. `reset_simulation` forgets the
+     last targets (the body is back at rest: nothing to carry). Fixed on the way: the GPU solver's
+     `set_state` cleared its DAT copies but kept the contact layout with their vertices, and when
+     no collider was admitted next the stale sizes overran a buffer.
+   Tests: `test_surface_attachments.cpp` (golden against upstream's `attachment_targets`, binding
+   round trip, rigid motion, the rigid fit, errors), `tests/test_surface_attachments.gd` and its GPU
+   twin (an attached sleeve ring follows the arm and a free one lags, a ring holding a hanging
+   sleeve through shaking, green vertices, a soft pad riding on the arm, a hard pad staying on its
+   spot through eight cuts, a reset carrying a sleeve and a pad along, a pad surviving teleports
+   without reset, detach (springs and hard), waking, errors, attaching before any step), finite
+   differences of a capped spring, the GPU kernel check with capped springs. Rig: the sleeve's
+   shoulder ring is attached to the arm (springs) instead of pinned, and a soft pad is attached
+   hard to the back of the hand (CPU backend, no DAT: see the findings).
 5. Garments: UV rest with welded seams; stitch energy (CPU, GPU, golden); the stitch contact filter
    (golden), cached per body as the contact filter is; `set_stitches`; the garment generator. Rig
    `panel_sewing.tscn`.

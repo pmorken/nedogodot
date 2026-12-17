@@ -43,7 +43,7 @@ through the GPU diagnostics and a measurement.
 
 | # | Step | Expected | Pass? |
 |---|------|----------|-------|
-| 18 | Open **Skinned Arm** and watch a few bends. | The sleeve's shoulder end stays on the arm as the shoulder raises and lowers (it is attached, no longer pinned in the air); the red pad on the back of the hand rides with the hand and wobbles as it swings, without falling off or sinking into the hand. | |
+| 18 | Open **Skinned Arm** and watch a few bends. | The sleeve's shoulder end stays on the arm as the shoulder raises and lowers (it is attached, no longer pinned in the air); the red pad on the back of the hand (attached hard) rides with the hand and wobbles as it swings, its underside always on the same spot of the hand. | |
 | 19 | Press X (collider off), wait, then X again. | Off: the sleeve falls through the arm but stays attached at the shoulder; the pad stays on the hand. On again: as in chunk 3 (the arm waits until clear of the sleeve, then pushes it out). | |
-| 20 | Press Space (restart), then C a few times. | The sleeve and pad start over on the arm; after each cut they stay attached at the new pose (pulled there over a few ticks if the jump was large). No warnings in the output. | |
+| 20 | Press Space (restart), then C a few times. | The sleeve and pad start over on the arm. At each cut the pad jumps with the hand, whole and on its spot (never on another side of the hand), and the sleeve's shoulder end jumps with the shoulder; if the new pose crosses the sleeve, the sleeve may drop off the forearm and hang from the shoulder (the arm waits outside DAT while it crosses, as in test 14). No warnings or errors in the output. | |
 | 21 | Run `python tools/check.py` (editor closed). | Every step ok. | |

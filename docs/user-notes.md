@@ -163,9 +163,15 @@ it as with a mesh collider whose vertices move.
 
 `attach_to(collider, vertices, stiffness)` on a cloth or soft body binds simulated vertices to the
 nearest point of a `NedoSkinnedCollider3D`'s surface, where they are when you call it, and from
-then on pulls each towards that point as the body moves (a spring of `stiffness` N/m per vertex,
-1000 by default, as upstream). A waistband, a collar or a sleeve's shoulder seam stays where it
-was put; a soft pad attached by its underside rides on a bone and jiggles.
+then on holds each to that point as the body moves.
+
+- **Springs or hard (`stiffness`):** above 0 (1000 N/m per vertex by default, as upstream) each
+  vertex is pulled towards its point by a spring, so the attachment gives a little: a waistband, a
+  collar, a sleeve's shoulder seam. 0 attaches hard, as pins with `pin_stiffness` 0: the vertices
+  are placed on their points every substep and never drift (attaching or detaching hard rebuilds
+  the body's solver, keeping its state). Use hard for an object fixed to the body (a pad strapped
+  to the hand, a watch, armour): springs only approximate the position, and after a jump the
+  contact with the collider can outpull them and leave such an object resting on the wrong side.
 
 - **Which vertices:** a list of simulated vertex indices, or none for the vertices whose vertex
   colour has green above 0.5 (as pins use red; white counts as both).
@@ -179,11 +185,14 @@ was put; a soft pad attached by its underside rides on a bone and jiggles.
 - **A small attached soft body is cheaper on the CPU** (`backend = CPU`), and an attached pad does
   not need `colliders_in_dat`: with a skinned arm's 2,000 triangles in its DAT, a 60-vertex pad's
   step costs more than twice as much.
-- **Jumps are followed, not snapped to:** each spring's pull is capped at what moves its vertex about
-  one DAT motion budget (8.5 mm at the default query radius) per substep, which normal animation
-  stays under (up to about 2.5 m/s). After an animation cut, a `reset()` or a teleport the body is
-  drawn to the new pose over a few ticks (it may pass through the collider on the way) instead of
-  being torn apart by springs a long way out.
+- **Call `reset()` on the collider after a jump** (an animation cut, a teleport): the attached
+  bodies then jump with it, at rest, by the rigid motion that best takes their attached vertices to
+  their new points (on the GPU this reads the state back once). The attachments start where they
+  belong instead of dragging the body across, through the collider. A jump of the collider that is
+  not reset is a very fast motion to the cloth: springs pull no harder than at two DAT motion
+  budgets of stretch (1.7 cm at the default query radius; normal tracking stays far below), so the
+  body is drawn there over a few ticks rather than torn apart, but it may come to rest off its
+  spot, and hard-attached vertices are dragged across by DAT a budget at a time.
 - Targets are the collider's surface at the end of each substep (upstream takes them from the DAT
   copy, which differs only while the copy is held back).
 
