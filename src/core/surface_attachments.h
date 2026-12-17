@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "colliders.h"
 #include "status.h"
 #include "vec3.h"
 
@@ -34,5 +35,10 @@ Vec3 surface_target(const std::vector<Vec3> &surface, const SurfaceBinding &bind
 Status bind_to_surface(const std::vector<int32_t> &vertices, const std::vector<Vec3> &positions,
                        const std::vector<Vec3> &surface, const std::vector<std::array<int32_t, 3>> &faces,
                        std::vector<SurfaceBinding> &out);
+
+// The rotation and translation that best move points `from` onto `to` (least squares; Horn's
+// quaternion method). With fewer than three points, or points on a line, only the translation of
+// their centres is reliable and the rotation is the identity.
+RigidTransform fit_rigid_motion(const std::vector<Vec3> &from, const std::vector<Vec3> &to);
 
 } // namespace nedo

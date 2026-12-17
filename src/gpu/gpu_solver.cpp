@@ -262,6 +262,7 @@ void GpuClothSolver::reset(const std::vector<Vec3> &positions, const std::vector
   bodies_.clear(); // the copies start over (the next step rebuilds the contact buffers)
   deforming_vertices_ = 0;
   body_nodes_for_.clear();
+  bodies_changed_ = body_vertices_ > 0; // the contact layout has their vertices: rebuild it
   pending_reference_.clear();
   positions_.upload(positions.data(), bytes);
   velocity_.upload(velocity.data(), bytes);
@@ -311,6 +312,7 @@ void GpuClothSolver::set_state(const SolverState &state) {
   bodies_.clear(); // as ClothSolver::set_state: the copies start over
   deforming_vertices_ = 0;
   body_nodes_for_.clear();
+  bodies_changed_ = body_vertices_ > 0; // the contact layout has their vertices: rebuild it
   pending_reference_.clear();
   positions_.upload(state.positions.data(), bytes);
   velocity_.upload(state.velocity.data(), bytes);
@@ -491,7 +493,8 @@ bool GpuClothSolver::sync_bodies(const std::vector<DatBody> *bodies, godot::Stri
     admission_countdown_ = admission_countdown_ == 0 ? kAdmissionInterval - 1 : admission_countdown_ - 1;
   }
   const size_t count = admitted_.size();
-  bool same = count == bodies_.size();
+  bool same = !bodies_changed_ && count == bodies_.size();
+  bodies_changed_ = false;
   for (size_t b = 0; same && b < count; ++b) {
     same = admitted_[b]->key == bodies_[b].key && admitted_[b]->mesh == bodies_[b].mesh;
   }

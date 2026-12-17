@@ -90,6 +90,40 @@ func test_an_attached_ring_follows_the_arm() -> void:
 		cloth.free()
 
 
+func test_an_attached_ring_holds_a_hanging_sleeve_through_shaking() -> void:
+	# The arm points down and shakes up and down (8 cm at 3 Hz, up to 1.5 m/s): the ring carries the
+	# whole sleeve's weight and inertia and must stay on its spot (the springs' cap must not bind in
+	# normal motion: one sized by each vertex's own mass let it trail by 8 mm).
+	var arm := _arm()
+	arm.rotation = Vector3(0, 0, -PI / 2.0)  # the arm along -Y
+	var cloth := _sleeve()
+	cloth.rotation = Vector3()  # the tube along Y, around the arm
+	cloth.position = Vector3(0, ARM_HEIGHT - 0.22, 0)
+	check(cloth.simulate_steps(1), cloth.get_last_error())
+	var ring := PackedInt32Array()
+	var positions := cloth.get_simulated_positions()
+	for v in positions.size():
+		if positions[v].y > ARM_HEIGHT - 0.025:
+			ring.append(v)
+	check(ring.size() >= 16, "the shoulder ring (%d vertices)" % ring.size())
+	check_eq(cloth.attach_to(arm.collider, ring), ring.size(), "vertices attached")
+	var before := cloth.get_simulated_positions()
+	var start := arm.position
+	var worst := 0.0
+	for i in 60:  # 1 s
+		var offset := Vector3(0, 0.04 * sin(TAU * 3.0 * (i + 1) / 60.0), 0)
+		arm.position = start + offset
+		check(cloth.simulate_steps(5), cloth.get_last_error())
+		worst = maxf(worst, _off(cloth, ring, before, offset))
+	check(worst < 0.006, "the ring should stay on the shaking arm (off by up to %f m)" % worst)
+	var lowest := INF
+	for p in cloth.get_simulated_positions():
+		lowest = minf(lowest, p.y)
+	check(
+		lowest > ARM_HEIGHT - 0.5, "the sleeve should still hang from the arm (lowest %f)" % lowest
+	)
+
+
 func test_vertices_with_a_green_vertex_colour_attach() -> void:
 	# A sheet lying on the arm, its middle row (along the arm) painted green.
 	var plane := PlaneMesh.new()
@@ -171,9 +205,10 @@ func _extent(body: NedoDeformable3D) -> float:
 	return worst
 
 
-func test_a_pad_survives_the_arm_jumping() -> void:
-	# Animation cuts: the arm jumps 30 cm with a reset, again and again. The attachment springs'
-	# pull is capped, so the pad is drawn after the arm over a few ticks instead of torn apart.
+func test_a_pad_survives_the_arm_teleporting() -> void:
+	# The arm is moved 30 cm at once, again and again, without reset() (so the pad is not carried
+	# along: to the group it is a very fast motion). The attachment springs' pull is capped, so the
+	# pad is drawn after the arm over a few ticks instead of torn apart.
 	var arm := _arm()
 	var pad := NedoSoftBody3D.new()
 	pad.shape = NedoSoftBody3D.SHAPE_BOX
@@ -194,20 +229,120 @@ func test_a_pad_survives_the_arm_jumping() -> void:
 	var widest := 0.0
 	for jump in 6:
 		arm.position += Vector3(0.0, 0.3 if jump % 2 == 0 else -0.3, 0.1)
-		arm.collider.reset()
 		for i in 30:
 			check(pad.simulate_steps(5), pad.get_last_error())
 			widest = maxf(widest, _extent(pad))
+	# Whole (uncapped, it ended 3.5 m wide with 67 inverted tets). Where it comes to rest is not
+	# checked: the capped springs may not pull it back around the hand (reset() after a teleport
+	# carries the pad along instead; see test_a_reset_carries_attached_bodies_along).
+	check(widest < 0.3, "the pad should stay whole (widest %f m, at rest %f)" % [widest, rest])
+	check_eq(pad.count_inverted_tets(), 0, "inverted tets")
+
+
+## A soft pad on the back of the hand, its underside attached with `stiffness`; returns the
+## underside's vertices.
+func _hand_pad(arm: NedoSkinnedArm, stiffness: float) -> Array:
+	var pad := NedoSoftBody3D.new()
+	pad.shape = NedoSoftBody3D.SHAPE_BOX
+	pad.size = Vector3(0.06, 0.025, 0.05)
+	pad.resolution = 4
+	pad.material_preset = NedoSoftBody3D.PRESET_GEL
+	pad.colliders_in_dat = false
+	var x := NedoSkinnedArm.UPPER + NedoSkinnedArm.FORE + NedoSkinnedArm.HAND * 0.5
+	pad.position = Vector3(x, ARM_HEIGHT + NedoSkinnedArm.RADIUS + 0.0135, 0)
+	add_to_tree(pad)
+	check(pad.simulate_steps(1), pad.get_last_error())
+	var positions := pad.get_simulated_positions()
+	var bottom := PackedInt32Array()
+	for v in positions.size():
+		if positions[v].y < ARM_HEIGHT + NedoSkinnedArm.RADIUS + 0.002:
+			bottom.append(v)
+	check_eq(pad.attach_to(arm.collider, bottom, stiffness), bottom.size(), "vertices attached")
+	return [pad, bottom, positions]
+
+
+func _hand(arm: NedoSkinnedArm) -> Transform3D:
+	return arm.skeleton.global_transform * arm.skeleton.get_bone_global_pose(2)
+
+
+func test_a_hard_attached_pad_stays_on_its_spot_through_cuts() -> void:
+	# Animation cuts swing the hand between straight and bent (up to 130 degrees, twisted). Hard
+	# attached, the pad's underside is on its spot after every cut; capped springs could leave it
+	# resting on the far side of the hand (the contact planes outpull them).
+	var arm := _arm()
+	var made := _hand_pad(arm, 0.0)
+	var pad: NedoSoftBody3D = made[0]
+	var bottom: PackedInt32Array = made[1]
+	var bound: PackedVector3Array = made[2]
+	var bind := _hand(arm)
+	var worst := 0.0
+	for elbow in [2.3, 0.4, 2.0, 0.0, 2.27, 0.1, 1.9, 0.6]:
+		arm.set_pose(0.0, elbow, 0.5 * elbow)
+		arm.collider.reset()
+		for i in 20:
+			check(pad.simulate_steps(5), pad.get_last_error())
+		var now := pad.get_simulated_positions()
+		var move := _hand(arm) * bind.affine_inverse()
+		for v in bottom:
+			worst = maxf(worst, now[v].distance_to(move * bound[v]))
 	check(
-		widest < rest * 1.5, "the pad should stay whole (widest %f m, at rest %f)" % [widest, rest]
+		worst < 0.001, "the hard-attached underside should stay on its spot (off by %f m)" % worst
 	)
 	check_eq(pad.count_inverted_tets(), 0, "inverted tets")
-	var off := 0.0
-	var now := pad.get_simulated_positions()
-	var total := Vector3(0.0, 0.0, 0.6)
-	for v in bottom:
-		off = maxf(off, now[v].distance_to(positions[v] + total))
-	check(off < 0.004, "the pad should be back on the arm (off by %f m)" % off)
+	var top := -INF
+	for p in pad.get_simulated_positions():
+		top = maxf(top, p.y)
+	check(top < ARM_HEIGHT + 1.0, "the pad should stay whole (top at %f)" % top)
+
+
+func test_a_reset_carries_attached_bodies_along() -> void:
+	# An animation cut (the arm jumps 40 cm with a reset): the spring-attached sleeve and the hard-
+	# attached pad jump with it, at once and whole.
+	var arm := _arm()
+	var sleeve := _sleeve()
+	check(sleeve.simulate_steps(1), sleeve.get_last_error())
+	var ring := _shoulder_ring(sleeve)
+	sleeve.attach_to(arm.collider, ring)
+	var made := _hand_pad(arm, 0.0)
+	var pad: NedoSoftBody3D = made[0]
+	var bottom: PackedInt32Array = made[1]
+	check(sleeve.simulate_steps(5), sleeve.get_last_error())
+	check(pad.simulate_steps(5), pad.get_last_error())
+	var sleeve_before := sleeve.get_simulated_positions()
+	var pad_before := pad.get_simulated_positions()
+	var jump := Vector3(0.0, 0.3, 0.25)
+	arm.position += jump
+	arm.collider.reset()
+	check(sleeve.simulate_steps(5), sleeve.get_last_error())
+	check(pad.simulate_steps(5), pad.get_last_error())
+	var sleeve_off := _off(sleeve, ring, sleeve_before, jump)
+	var pad_off := _off(pad, bottom, pad_before, jump)
+	check(
+		sleeve_off < 0.004, "the sleeve's ring should jump with the arm (off by %f m)" % sleeve_off
+	)
+	check(pad_off < 0.001, "the pad should jump with the arm (off by %f m)" % pad_off)
+	var all := PackedInt32Array()
+	for v in pad_before.size():
+		all.append(v)
+	var whole := _off(pad, all, pad_before, jump)
+	check(whole < 0.005, "the whole pad should come along (off by %f m)" % whole)
+
+
+func test_detaching_hard_lets_go() -> void:
+	var arm := _arm()
+	var made := _hand_pad(arm, 0.0)
+	var pad: NedoSoftBody3D = made[0]
+	var bottom: PackedInt32Array = made[1]
+	check(pad.simulate_steps(5), pad.get_last_error())
+	pad.detach_from(arm.collider)
+	check_eq(pad.get_surface_attachment_count(), 0, "attachments after detach")
+	var before := pad.get_simulated_positions()
+	var offset := Vector3(0.0, 0.0, 0.2)  # the arm moves sideways from under the pad
+	_move(arm, pad, offset, 10)
+	for i in 20:
+		check(pad.simulate_steps(5), pad.get_last_error())
+	var off := _off(pad, bottom, before, offset)
+	check(off > 0.05, "a detached pad should be left behind (off by %f m)" % off)
 
 
 func test_detach_lets_go() -> void:

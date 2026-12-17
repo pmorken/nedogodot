@@ -269,6 +269,7 @@ private:
   Buffer body_local_;                           // vec3 per body vertex (local; deforming: the tick's start)
   Buffer body_local_to_;                        // vec3 per body vertex (deforming: the tick's end; else as body_local_)
   uint32_t deforming_vertices_ = 0;             // the deforming bodies' vertices (they come first)
+  bool bodies_changed_ = false;                 // reset / set_state: rebuild the contact layout
   std::vector<int64_t> body_headers_;           // per body: its deforming MeshPool entry's header, or -1
   std::vector<std::pair<int64_t, const ColliderMesh *>> body_nodes_for_; // what body_nodes_ was laid out for
   Buffer body_nodes_;                                                    // ivec4 per refit node (dat_bodies.glsl)

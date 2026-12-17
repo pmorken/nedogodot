@@ -282,6 +282,11 @@ void NedoDeformable3D::settings_changed() {
 
 void NedoDeformable3D::reset_simulation() {
   release();
+  // Back at rest: where the attached vertices' targets were no longer says where the body is (no
+  // carrying it along on the next tick).
+  for (SurfaceAttachment &a : surface_attachments_) {
+    a.last_targets.clear();
+  }
   keep_state_ = false;
   handover_.reset();
   dirty_ = true;
@@ -526,6 +531,9 @@ void NedoDeformable3D::update_gpu_render() {
 // ------------------------------------------------------------------------------------------------
 
 std::vector<nedo::Vec3> NedoDeformable3D::simulated_positions() const {
+  if (!group_ && !dirty_ && handover_ && handover_->positions.size() == model_.vertex_count()) {
+    return handover_->positions; // out of its group until the next step rejoins it (repin)
+  }
   if (!group_ || dirty_) {
     return {};
   }
@@ -851,21 +859,51 @@ int NedoDeformable3D::attach_to(Node *collider_node, const PackedInt32Array &ver
   if (!status.ok()) {
     return fail(String::utf8(status.message().c_str()));
   }
+  const bool hard = attachment.hard();
+  attachment.last_targets = positions;
   surface_attachments_.push_back(std::move(attachment));
+  if (hard) {
+    repin(); // the solver's pinned vertices change
+  }
   wake_up();
   return static_cast<int>(ids.size());
 }
 
 void NedoDeformable3D::detach_from(Node *collider) {
-  if (collider == nullptr) {
-    surface_attachments_.clear();
-  } else {
-    const auto id = static_cast<uint64_t>(collider->get_instance_id());
-    surface_attachments_.erase(std::remove_if(surface_attachments_.begin(), surface_attachments_.end(),
-                                              [&](const SurfaceAttachment &a) { return a.collider == id; }),
-                               surface_attachments_.end());
+  const uint64_t id = collider != nullptr ? static_cast<uint64_t>(collider->get_instance_id()) : 0;
+  const auto dropped = [&](const SurfaceAttachment &a) { return collider == nullptr || a.collider == id; };
+  const bool hard = std::any_of(surface_attachments_.begin(), surface_attachments_.end(),
+                                [&](const SurfaceAttachment &a) { return a.hard() && dropped(a); });
+  surface_attachments_.erase(std::remove_if(surface_attachments_.begin(), surface_attachments_.end(), dropped),
+                             surface_attachments_.end());
+  if (hard) {
+    repin(); // the solver's pinned vertices change
   }
   wake_up();
+}
+
+void NedoDeformable3D::repin() {
+  if (!is_running()) {
+    return; // the group builds with them
+  }
+  // Rebuilt with the new pins, keeping the state (as for a material the group cannot take).
+  keep_state_for_rebuild();
+  leave_group(true);
+  regroup_ = true;
+}
+
+std::vector<uint8_t> NedoDeformable3D::hard_attached() const {
+  std::vector<uint8_t> out(model_.vertex_count(), 0);
+  for (const SurfaceAttachment &a : surface_attachments_) {
+    if (a.hard()) {
+      for (const nedo::SurfaceBinding &b : a.bindings) {
+        if (static_cast<size_t>(b.vertex) < out.size()) {
+          out[static_cast<size_t>(b.vertex)] = 1;
+        }
+      }
+    }
+  }
+  return out;
 }
 
 int NedoDeformable3D::get_surface_attachment_count() const {

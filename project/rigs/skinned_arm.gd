@@ -6,7 +6,8 @@ extends NedoRig
 ## tick; the sleeve must slide over the moving arm and bunch in the crook of the elbow without going
 ## inside. The arm's triangles are in DAT, so not even a fast elbow cuts through the cloth (D turns
 ## that off: then contact planes alone hold the sleeve, and at speed x2 the elbow pokes through). A
-## soft pad is attached to the back of the hand by its underside and jiggles as the hand swings.
+## soft pad is attached hard to the back of the hand by its underside (stiffness 0: placed on the
+## hand every substep, an object fixed to it) and jiggles as the hand swings.
 ## C cuts the animation (jumps half a cycle) and resets the collider, so the cloth is not swept
 ## across the jump; X turns the collider off (the sleeve falls through the arm, still attached at
 ## the shoulder).
@@ -92,7 +93,7 @@ func _ready() -> void:
 	for v in positions.size():
 		if positions[v].y < HEIGHT + NedoSkinnedArm.RADIUS + 0.002:
 			underside.append(v)
-	_pad.attach_to(_arm.collider, underside)
+	_pad.attach_to(_arm.collider, underside, 0.0)  # hard: fixed to the hand
 
 
 ## Elbow 0-130 degrees, forearm twist +-50, shoulder +-15, at time `t` (seconds at speed 1).

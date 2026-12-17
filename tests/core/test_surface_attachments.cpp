@@ -91,3 +91,37 @@ TEST_CASE("binding fails on a surface without triangles or a vertex that is not 
   CHECK_FALSE(bind_to_surface({0}, {Vec3{NAN, 0, 0}}, surface, faces, bindings).ok());
   CHECK_FALSE(bind_to_surface({0, 1}, {Vec3{}}, surface, faces, bindings).ok());
 }
+
+TEST_CASE("the best rigid motion between two point sets is recovered exactly") {
+  std::mt19937 rng(9);
+  std::uniform_real_distribution<float> u(-0.2F, 0.2F);
+  std::vector<Vec3> from;
+  for (int i = 0; i < 20; ++i) {
+    from.emplace_back(u(rng), u(rng), u(rng));
+  }
+  // Rotations up to and past a half turn (the quaternion's sign must not matter).
+  for (const float angle : {0.0F, 0.3F, 1.7F, 3.1F}) {
+    const Vec3 axis = normalized(Vec3{-0.4F, 0.8F, 0.45F});
+    const Vec3 shift{0.35F, -0.2F, 0.6F};
+    std::vector<Vec3> to;
+    for (const Vec3 &p : from) {
+      to.push_back(p * std::cos(angle) + cross(axis, p) * std::sin(angle) +
+                   axis * (dot(axis, p) * (1.0F - std::cos(angle))) + shift);
+    }
+    const RigidTransform fit = fit_rigid_motion(from, to);
+    float worst = 0.0F;
+    for (size_t i = 0; i < from.size(); ++i) {
+      worst = std::max(worst, length(fit.apply(from[i]) - to[i]));
+    }
+    CAPTURE(angle);
+    CHECK(worst < 1e-5F);
+    CHECK(std::fabs(fit.scale() - 1.0F) < 1e-5F);
+  }
+  // One point, or points on a line: the shift of their centres, no rotation.
+  const RigidTransform one = fit_rigid_motion({Vec3{0.1F, 0, 0}}, {Vec3{0.1F, 0.5F, 0}});
+  CHECK(length(one.apply(Vec3{0.1F, 0, 0}) - Vec3{0.1F, 0.5F, 0}) < 1e-6F);
+  CHECK(length(one.basis[0] - Vec3{1, 0, 0}) < 1e-6F);
+  const RigidTransform line = fit_rigid_motion({Vec3{0, 0, 0}, Vec3{0.1F, 0, 0}, Vec3{0.2F, 0, 0}},
+                                               {Vec3{0, 0.3F, 0}, Vec3{0.1F, 0.3F, 0}, Vec3{0.2F, 0.3F, 0}});
+  CHECK(length(line.apply(Vec3{0.1F, 0, 0}) - Vec3{0.1F, 0.3F, 0}) < 1e-6F);
+}

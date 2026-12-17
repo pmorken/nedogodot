@@ -451,16 +451,23 @@ void BodyGroup::set_full_state(const nedo::SolverState &state) {
 }
 
 bool BodyGroup::merge_models(nedo::ClothModel &out, std::vector<size_t> &offsets) const {
-  // Compliant pins (pin_stiffness > 0) are springs, not the solver's hard pins.
-  std::vector<nedo::ClothModel> unpinned;
-  unpinned.reserve(members_.size());
+  // Compliant pins (pin_stiffness > 0) are springs, not the solver's hard pins; hard surface
+  // attachments are.
+  std::vector<nedo::ClothModel> repinned;
+  repinned.reserve(members_.size());
   std::vector<const nedo::ClothModel *> parts;
   parts.reserve(members_.size());
   for (const NedoDeformable3D *member : members_) {
-    if (member->pin_stiffness_ > 0.0F) {
-      unpinned.push_back(member->model_);
-      std::fill(unpinned.back().pinned.begin(), unpinned.back().pinned.end(), 0);
-      parts.push_back(&unpinned.back());
+    const std::vector<uint8_t> hard = member->hard_attached();
+    const bool any_hard = std::any_of(hard.begin(), hard.end(), [](uint8_t h) { return h != 0; });
+    if (member->pin_stiffness_ > 0.0F || any_hard) {
+      repinned.push_back(member->model_);
+      std::vector<uint8_t> &pinned = repinned.back().pinned;
+      pinned.resize(hard.size(), 0);
+      for (size_t v = 0; v < pinned.size(); ++v) {
+        pinned[v] = static_cast<uint8_t>((member->pin_stiffness_ > 0.0F ? 0 : pinned[v]) | hard[v]);
+      }
+      parts.push_back(&repinned.back());
     } else {
       parts.push_back(&member->model_);
     }
@@ -611,9 +618,12 @@ bool BodyGroup::ensure_built(String &error) {
               member_of_vertex_.begin() + static_cast<std::ptrdiff_t>(offsets[m] + member->model_.vertex_count()),
               static_cast<int32_t>(m));
     member->handover_.reset();
+    // Pins (hard or springs) and hard surface attachments, in vertex order (the solver's pin
+    // targets follow it).
+    member->solver_hard_ = member->hard_attached();
     member->pin_indices_.clear();
     for (size_t v = 0; v < member->model_.pinned.size(); ++v) {
-      if (member->model_.pinned[v] != 0) {
+      if (member->model_.pinned[v] != 0 || (v < member->solver_hard_.size() && member->solver_hard_[v] != 0)) {
         member->pin_indices_.push_back(static_cast<int32_t>(v));
       }
     }
@@ -806,6 +816,7 @@ void BodyGroup::advance(int substeps) {
     }
     wake();
   }
+  carry_attached();
   run(substeps);
   update_sleep(substeps);
   update_parking(substeps);
@@ -1469,9 +1480,15 @@ void BodyGroup::update_pin_targets(double fraction) {
     const auto offset = static_cast<int32_t>(where.offset);
     const Transform3D xform =
         member->node_previous_.interpolate_with(member->node_current_, static_cast<real_t>(fraction));
+    hard_targets(*member, fraction);
     for (const int32_t p : member->pin_indices_) {
-      const nedo::Vec3 target = to_nedo(xform.xform(to_godot(member->rest_local_[static_cast<size_t>(p)])));
-      if (member->pin_stiffness_ > 0.0F) {
+      const auto v = static_cast<size_t>(p);
+      const nedo::Vec3 target = to_nedo(xform.xform(to_godot(member->rest_local_[v])));
+      if (v < member->solver_hard_.size() && member->solver_hard_[v] != 0) {
+        // A hard surface attachment (on a pin, it wins); if it was just detached, its pin until
+        // the group is rebuilt.
+        pin_targets_.push_back(v < hard_set_.size() && hard_set_[v] != 0 ? hard_target_[v] : target);
+      } else if (member->pin_stiffness_ > 0.0F) {
         attachments_.add(offset + p, target, member->pin_stiffness_);
       } else {
         pin_targets_.push_back(target);
@@ -1483,13 +1500,16 @@ void BodyGroup::update_pin_targets(double fraction) {
         attachments_.add(offset + script.vertices[a], script.targets[a], script.stiffness[a]);
       }
     }
-    // Surface attachments: their points on the collider at this substep's end, each spring capped
-    // where its pull would move its vertex about one DAT motion budget per substep (a target that
-    // jumps, an animation cut or a teleport, is then reached over a few ticks instead of tearing
-    // the body apart).
-    const float dt = lead_physics().dt;
-    const float budget = member->config_.dat.budget_radius();
+    // Surface attachments: their points on the collider at this substep's end. Each spring is
+    // linear up to two DAT motion budgets of stretch (1.7 cm at the default query radius; normal
+    // tracking stays far below) and pulls no harder beyond, so a target that jumps without a reset
+    // (a teleport; a reset carries the body along instead) is reached over a few ticks rather than
+    // tearing the body apart.
+    const float reach = 2.0F * member->config_.dat.budget_radius();
     for (const NedoDeformable3D::SurfaceAttachment &a : member->surface_attachments_) {
+      if (a.hard()) {
+        continue; // hard_targets
+      }
       auto *node = Object::cast_to<NedoSkinnedCollider3D>(ObjectDB::get_instance(ObjectID(a.collider)));
       const auto seen = collider_previous_.find(a.collider);
       if (node == nullptr || node->surface_generation() != a.generation ||
@@ -1502,11 +1522,12 @@ void BodyGroup::update_pin_targets(double fraction) {
         }
         continue;
       }
-      for (const nedo::SurfaceBinding &b : a.bindings) {
+      a.last_targets.resize(a.bindings.size());
+      for (size_t i = 0; i < a.bindings.size(); ++i) {
+        const nedo::SurfaceBinding &b = a.bindings[i];
+        a.last_targets[i] = nedo::surface_target(surface_scratch_, b);
         if (static_cast<size_t>(b.vertex) < where.count && a.stiffness > 0.0F) {
-          const float mass = member->model_.vertex_mass[static_cast<size_t>(b.vertex)];
-          const float reach = budget * mass / (a.stiffness * dt * dt);
-          attachments_.add(offset + b.vertex, nedo::surface_target(surface_scratch_, b), a.stiffness, reach);
+          attachments_.add(offset + b.vertex, a.last_targets[i], a.stiffness, reach);
         }
       }
     }
@@ -1523,6 +1544,100 @@ void BodyGroup::update_pin_targets(double fraction) {
       }
     }
   }
+}
+
+void BodyGroup::hard_targets(const NedoDeformable3D &member, double fraction) {
+  const size_t count = member.model_.vertex_count();
+  hard_set_.assign(count, 0);
+  hard_target_.resize(count);
+  for (const NedoDeformable3D::SurfaceAttachment &a : member.surface_attachments_) {
+    if (!a.hard()) {
+      continue;
+    }
+    auto *node = Object::cast_to<NedoSkinnedCollider3D>(ObjectDB::get_instance(ObjectID(a.collider)));
+    const auto seen = collider_previous_.find(a.collider);
+    const bool live = node != nullptr && node->surface_generation() == a.generation &&
+                      node->surface_at(seen != collider_previous_.end() ? seen->second.serial : 0,
+                                       static_cast<float>(fraction), surface_scratch_);
+    if (!live && !a.warned) {
+      a.warned = true;
+      UtilityFunctions::push_warning(vformat("NeDO: %s \"%s\": a surface attachment's collider was freed or "
+                                             "rebuilt; its hard-attached vertices stay where they are. attach_to() "
+                                             "it again.",
+                                             member.get_class(), member.get_name()));
+    }
+    if (live) {
+      a.last_targets.resize(a.bindings.size());
+    }
+    for (size_t i = 0; i < a.bindings.size() && i < a.last_targets.size(); ++i) {
+      const auto v = static_cast<size_t>(a.bindings[i].vertex);
+      if (v >= count) {
+        continue;
+      }
+      if (live) {
+        a.last_targets[i] = nedo::surface_target(surface_scratch_, a.bindings[i]);
+      }
+      hard_set_[v] = 1;
+      hard_target_[v] = a.last_targets[i];
+    }
+  }
+}
+
+namespace {
+constexpr float kCarryThreshold = 1e-4F; // a jump smaller than this (m) leaves the body as it is
+} // namespace
+
+void BodyGroup::carry_attached() {
+  // A body attached to a collider that jumped this tick (a reset or an animation cut: the group
+  // sees no motion between its samples) jumps with it: the rigid motion that best takes its
+  // attached vertices' last targets to their new ones moves the whole body, at rest. Its springs or
+  // hard pins then start from where they belong instead of dragging it across.
+  std::vector<std::pair<const Placed *, nedo::RigidTransform>> moves;
+  for (const Placed &where : placed_) {
+    std::vector<nedo::Vec3> from;
+    std::vector<nedo::Vec3> to;
+    float moved = 0.0F;
+    for (const NedoDeformable3D::SurfaceAttachment &a : where.body->surface_attachments_) {
+      const auto current = collider_current_.find(a.collider);
+      if (current == collider_current_.end()) {
+        continue;
+      }
+      // No sample seen before (a new or rebuilt group): compare the targets themselves.
+      const auto previous = collider_previous_.find(a.collider);
+      const uint64_t seen = previous != collider_previous_.end() ? previous->second.serial : 0;
+      const uint64_t sample = current->second.serial;
+      auto *node = Object::cast_to<NedoSkinnedCollider3D>(ObjectDB::get_instance(ObjectID(a.collider)));
+      if ((seen != 0 && (sample == seen || sample == seen + 1)) || node == nullptr ||
+          node->surface_generation() != a.generation || a.last_targets.size() != a.bindings.size() ||
+          !node->surface_at(seen, 1.0F, surface_scratch_)) {
+        continue;
+      }
+      for (size_t i = 0; i < a.bindings.size(); ++i) {
+        from.push_back(a.last_targets[i]);
+        to.push_back(nedo::surface_target(surface_scratch_, a.bindings[i]));
+        moved = std::max(moved, nedo::length(to.back() - from.back()));
+      }
+    }
+    if (moved > kCarryThreshold) {
+      moves.emplace_back(&where, nedo::fit_rigid_motion(from, to));
+    }
+  }
+  if (moves.empty()) {
+    return;
+  }
+  nedo::SolverState all = full_state(); // on the GPU a read back: only on such a jump
+  nedo::SolverState state;
+  state.positions = std::move(all.positions);
+  state.velocity = std::move(all.velocity);
+  state.previous_velocity = all.previous_velocity.empty() ? state.velocity : std::move(all.previous_velocity);
+  for (const auto &[where, move] : moves) {
+    for (size_t i = where->offset; i < where->offset + where->count && i < state.positions.size(); ++i) {
+      state.positions[i] = move.apply(state.positions[i]);
+      state.velocity[i] = nedo::Vec3{};
+      state.previous_velocity[i] = nedo::Vec3{};
+    }
+  }
+  set_full_state(state); // empty history and snapshot: both start over
 }
 
 bool BodyGroup::attachments_moved(const NedoDeformable3D *member) const {
