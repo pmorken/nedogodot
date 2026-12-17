@@ -179,6 +179,11 @@ was put; a soft pad attached by its underside rides on a bone and jiggles.
 - **A small attached soft body is cheaper on the CPU** (`backend = CPU`), and an attached pad does
   not need `colliders_in_dat`: with a skinned arm's 2,000 triangles in its DAT, a 60-vertex pad's
   step costs more than twice as much.
+- **Jumps are followed, not snapped to:** each spring's pull is capped at what moves its vertex about
+  one DAT motion budget (8.5 mm at the default query radius) per substep, which normal animation
+  stays under (up to about 2.5 m/s). After an animation cut, a `reset()` or a teleport the body is
+  drawn to the new pose over a few ticks (it may pass through the collider on the way) instead of
+  being torn apart by springs a long way out.
 - Targets are the collider's surface at the end of each substep (upstream takes them from the DAT
   copy, which differs only while the copy is held back).
 

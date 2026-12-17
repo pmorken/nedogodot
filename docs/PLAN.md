@@ -1173,11 +1173,17 @@ the skinned-arm rig shows no penetration at the elbow.
    attachment springs, so the GPU needed nothing new. Targets follow the collider, not its DAT copy
    as in JointBody (they differ only while the copy is held back). A disabled collider still
    samples (attachments follow it; only its collision stops); a rebuilt one makes its bindings
-   stale (`surface_generation`), with a warning. Tests: `test_surface_attachments.cpp` (golden
+   stale (`surface_generation`), with a warning. A surface attachment's spring is capped
+   (`Attachments::reach`: linear up to it, a constant pull beyond, on CPU and GPU) at budget x m /
+   (k dt^2), the stretch whose pull moves its vertex one DAT motion budget per substep: found in
+   manual testing, where animation cuts made the hand's targets jump 30 cm and the uncapped springs
+   (k dt^2 / m about 9 for the pad's vertices) tore the pad apart for good (67 inverted tets, 3.5 m
+   across). Tests: `test_surface_attachments.cpp` (golden
    against upstream's `attachment_targets`, binding round trip, rigid motion, errors),
    `tests/test_surface_attachments.gd` and its GPU twin (an attached sleeve ring follows the arm
-   and a free one lags, green vertices, a soft pad riding on the arm, detach, waking, errors,
-   attaching before any step). Rig: the sleeve's shoulder ring is attached to the arm instead of
+   and a free one lags, green vertices, a soft pad riding on the arm, the pad through six 30 cm
+   jumps, detach, waking, errors, attaching before any step), finite differences of a capped
+   spring, the GPU kernel check with capped springs. Rig: the sleeve's shoulder ring is attached to the arm instead of
    pinned, and a soft pad rides on the back of the hand (CPU backend, no DAT: see the findings).
 5. Garments: UV rest with welded seams; stitch energy (CPU, GPU, golden); the stitch contact filter
    (golden), cached per body as the contact filter is; `set_stitches`; the garment generator. Rig
