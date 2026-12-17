@@ -1,7 +1,7 @@
 extends NedoTestCase
 ## NedoSkinnedCollider3D: its skinning against Godot's own, excluded bones, cloth on a moving skinned
-## arm, sleep and reset. Headless on the CPU backend; tests/gpu/test_skinned_collider_gpu.gd reruns
-## them on the GPU.
+## arm, sleep and reset, a fast elbow in DAT. Headless on the CPU backend;
+## tests/gpu/test_skinned_collider_gpu.gd reruns them on the GPU.
 
 const ARM_HEIGHT := 1.0
 
@@ -210,6 +210,77 @@ func test_reset_jumps_without_dragging_the_cloth() -> void:
 	var jumped := _jump_up_through_sheet(true)
 	check(swept > 0.01, "without reset the sweep should lift the sheet (rose %f m)" % swept)
 	check(jumped < 0.001, "with reset the sheet should not be lifted (rose %f m)" % jumped)
+
+
+## A sleeve around the arm (1.2 cm wider), pinned at the shoulder.
+func _sleeve(in_dat: bool) -> NedoCloth3D:
+	var start := -0.01
+	var length := NedoSkinnedArm.UPPER + NedoSkinnedArm.FORE - 0.02 - start
+	var tube := CylinderMesh.new()
+	tube.top_radius = NedoSkinnedArm.RADIUS + 0.012
+	tube.bottom_radius = tube.top_radius
+	tube.height = length
+	tube.radial_segments = 24
+	tube.rings = int(length / 0.015)
+	tube.cap_top = false
+	tube.cap_bottom = false
+	var cloth := NedoCloth3D.new()
+	cloth.cloth_mesh = tube
+	cloth.iterations = 8
+	cloth.colliders_in_dat = in_dat
+	cloth.position = Vector3(start + length * 0.5, ARM_HEIGHT, 0)
+	cloth.rotation = Vector3(0, 0, -PI / 2.0)  # local +Y along world +X
+	cloth.pin_vertices_in_box(AABB(Vector3(-1, -length * 0.5 - 0.005, -1), Vector3(2, 0.01, 2)))
+	add_to_tree(cloth)
+	return cloth
+
+
+func _crossings(cloth: NedoCloth3D, arm: NedoSkinnedArm) -> int:
+	return cloth.count_collider_crossings(
+		arm.collider.get_skinned_vertices(), arm.collider.get_triangles()
+	)
+
+
+func test_a_fast_elbow_does_not_cut_through_its_sleeve() -> void:
+	# The elbow folds to 120 degrees in 0.1 s (the wrist moving at about 3 m/s) and back, then holds
+	# still. With the arm's triangles in DAT no cloth edge passes through the arm, nor an arm edge
+	# through the cloth, after any tick on which the DAT copy caught up with the arm (the CPU's
+	# stats are those of the tick; the GPU's arrive a frame or two later, so it checks the end).
+	const FOLD_TICKS := 6
+	var headless := DisplayServer.get_name() == "headless"
+	for in_dat in [true, false]:
+		var arm := _arm()
+		var cloth := _sleeve(in_dat)
+		check(cloth.simulate_steps(60), cloth.get_last_error())  # settles on the arm
+		var worst := 0
+		var held := 0
+		for i in 2 * FOLD_TICKS + 20:
+			var f := minf(i + 1, FOLD_TICKS) / FOLD_TICKS
+			if i >= FOLD_TICKS:
+				f = maxf(0.0, 1.0 - float(i + 1 - FOLD_TICKS) / FOLD_TICKS)
+			arm.set_pose(0.0, deg_to_rad(120.0) * f, 0.0)
+			check(cloth.simulate_steps(5), cloth.get_last_error())
+			if cloth.get_last_step_stats().get("held_colliders", 0) > 0:
+				held += 1
+			elif headless or not in_dat:
+				worst = maxi(worst, _crossings(cloth, arm))
+		var stats := cloth.get_last_step_stats()
+		var final := _crossings(cloth, arm)
+		if in_dat:
+			check_eq(stats.get("dat_colliders", 0), 1, "DAT colliders")
+			check_eq(worst, 0, "crossings between sleeve and arm after a tick")
+			check_eq(final, 0, "crossings between sleeve and arm at the end")
+			if headless:
+				check_eq(stats.get("held_colliders", -1), 0, "the copy should have caught up")
+				check(held > 0, "the fold should have held the DAT copy back")
+		else:
+			check(
+				maxi(worst, final) > 0,
+				"with contact planes alone the fast elbow was expected to cut through the sleeve"
+			)
+		check_eq(cloth.count_self_intersections(), 0, "self-intersections (in_dat %s)" % in_dat)
+		arm.free()
+		cloth.free()
 
 
 func test_a_broken_mesh_instance_reports_an_error() -> void:

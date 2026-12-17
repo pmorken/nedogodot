@@ -65,6 +65,17 @@ DatMesh DatMesh::concatenate(const std::vector<const ColliderMesh *> &parts) {
   return m;
 }
 
+Vec3 DatBody::start_vertex(size_t v) const {
+  if (start_copy && v < start_copy->size()) {
+    return (*start_copy)[v];
+  }
+  return start.apply(motion ? motion->at<float>(v, motion_start) : mesh->vertices[v]);
+}
+
+Vec3 DatBody::target_vertex(size_t v) const {
+  return target.apply(motion ? motion->at<float>(v, motion_end) : mesh->vertices[v]);
+}
+
 RigidTransform DatBodyState::pose() const { return lerp_pose(start, target, reached); }
 
 RigidTransform lerp_pose(const RigidTransform &a, const RigidTransform &b, float t) {
@@ -99,15 +110,25 @@ std::vector<const DatBody *> admit_dat_bodies(const std::vector<DatBody> *bodies
                                               const ClothModel &model, std::vector<int> &slots, size_t &waiting,
                                               bool check) {
   std::vector<const DatBody *> admitted;
-  const size_t count = bodies != nullptr ? bodies->size() : 0;
-  slots.assign(count, -1);
-  for (size_t b = 0; b < count; ++b) {
+  slots.assign(bodies != nullptr ? bodies->size() : 0, -1);
+  if (bodies == nullptr) {
+    return admitted;
+  }
+  std::vector<size_t> order;
+  for (const bool deforming : {true, false}) {
+    for (size_t b = 0; b < bodies->size(); ++b) {
+      if ((*bodies)[b].deforming() == deforming) {
+        order.push_back(b);
+      }
+    }
+  }
+  for (const size_t b : order) {
     const DatBody &in = (*bodies)[b];
     if (!known(in)) {
       std::vector<Vec3> world;
       world.reserve(in.mesh->vertices.size());
-      for (const Vec3 &p : in.mesh->vertices) {
-        world.push_back(in.start.apply(p));
+      for (size_t v = 0; v < in.mesh->vertices.size(); ++v) {
+        world.push_back(in.start_vertex(v));
       }
       if (!check || count_crossings(positions(), model.faces, model.edges, world, in.mesh->faces, in.mesh->edges) > 0) {
         ++waiting;

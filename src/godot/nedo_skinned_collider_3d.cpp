@@ -368,6 +368,7 @@ bool NedoSkinnedCollider3D::build_source(MeshInstance3D *instance, Skeleton3D *s
       return false;
     }
     part.mesh = std::make_shared<const nedo::ColliderMesh>(std::move(built));
+    part.dat = std::make_shared<const nedo::DatMesh>(nedo::DatMesh::concatenate({part.mesh.get()}));
     source->parts.push_back(std::move(part));
   }
   source_ = std::move(source);
@@ -424,7 +425,7 @@ void NedoSkinnedCollider3D::build_parts(std::vector<Part> &out, const std::vecto
     auto motion = std::make_shared<nedo::MeshMotion>();
     motion->key = (id * 1000003ULL + p) | (1ULL << 63U); // never 0: the GPU keeps a slot per part
     if (nedo::MeshMotion::make(*part.mesh, std::move(start), std::move(end), *motion).ok()) {
-      out.push_back({part.mesh, std::move(motion)});
+      out.push_back({part.mesh, std::move(motion), part.dat});
     }
   }
 }

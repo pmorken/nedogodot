@@ -35,6 +35,7 @@
 #include <godot_cpp/variant/packed_vector3_array.hpp>
 
 #include "collider_mesh.h"
+#include "dat_bodies.h"
 #include "skinning.h"
 
 namespace godot {
@@ -50,6 +51,7 @@ public:
   struct Part {
     std::shared_ptr<const nedo::ColliderMesh> mesh;
     std::shared_ptr<const nedo::MeshMotion> motion;
+    std::shared_ptr<const nedo::DatMesh> dat; // its triangles for DAT (the mesh's vertices and faces)
   };
 
   NedoSkinnedCollider3D() = default;
@@ -102,6 +104,7 @@ private:
     struct PartSource {
       std::vector<int32_t> vertices; // welded ids, in the part's order
       std::shared_ptr<const nedo::ColliderMesh> mesh;
+      std::shared_ptr<const nedo::DatMesh> dat;
     };
     std::vector<PartSource> parts;
   };

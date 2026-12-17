@@ -78,6 +78,7 @@ struct Scene {
   // and where its vertices ended the last step.
   std::vector<Vec3> deforming_rest;
   std::vector<Vec3> deforming_last;
+  float deforming_speed = 1.0F; // multiplies the ball's rise
 };
 
 // The DAT plate: under the sheet's middle, rising 1 mm per step.
@@ -107,7 +108,7 @@ void add_dat_plate(Scene &scene) {
 }
 
 // The deforming ball: the sphere's surface as a mesh, swelling, rising and twisting every step.
-std::vector<Vec3> deformed_ball(const std::vector<Vec3> &rest, const Vec3 &centre, int step) {
+std::vector<Vec3> deformed_ball(const std::vector<Vec3> &rest, const Vec3 &centre, int step, float speed) {
   const float k = static_cast<float>(step + 1);
   const float scale = 1.0F + 0.004F * k;
   const float twist = 0.02F * k;
@@ -116,14 +117,14 @@ std::vector<Vec3> deformed_ball(const std::vector<Vec3> &rest, const Vec3 &centr
   for (const Vec3 &p : rest) {
     const Vec3 d = p - centre;
     out.push_back(
-        centre + Vec3{0.0F, 0.0003F * k, 0.0F} +
+        centre + Vec3{0.0F, 0.0003F * speed * k, 0.0F} +
         Vec3{std::cos(twist) * d.x - std::sin(twist) * d.z, d.y, std::sin(twist) * d.x + std::cos(twist) * d.z} *
             scale);
   }
   return out;
 }
 
-bool add_deforming_ball(Scene &scene, std::string &error) {
+bool add_deforming_ball(Scene &scene, bool in_dat, std::string &error) {
   const Collider sphere = scene.colliders.at(0);
   TetMesh ball;
   ClothModel surface;
@@ -146,9 +147,20 @@ bool add_deforming_ball(Scene &scene, std::string &error) {
   Collider collider;
   collider.shape = ColliderShape::Mesh;
   collider.mesh = std::make_shared<const ColliderMesh>(std::move(mesh));
-  scene.colliders = {collider};
   scene.deforming_rest = rest;
   scene.deforming_last = rest;
+  if (in_dat) {
+    // Its triangles in DAT, rising ten times as fast (3 mm per step, 0.9 m/s) into a pinned sheet,
+    // so that DAT holds parts of its copy back every step.
+    collider.dat_body = 0;
+    DatBody body;
+    body.key = 1;
+    body.mesh = std::make_shared<const DatMesh>(DatMesh::concatenate({collider.mesh.get()}));
+    body.surface = collider.mesh;
+    scene.bodies = {body};
+    scene.deforming_speed = 10.0F;
+  }
+  scene.colliders = {collider};
   return true;
 }
 
@@ -159,11 +171,15 @@ void advance_bodies(Scene &scene, int step) {
     const Vec3 centre = collider.mesh->lo * 0.5F + collider.mesh->hi * 0.5F;
     auto motion = std::make_shared<MeshMotion>();
     motion->key = 1;
-    std::vector<Vec3> to = deformed_ball(scene.deforming_rest, centre, step);
+    std::vector<Vec3> to = deformed_ball(scene.deforming_rest, centre, step, scene.deforming_speed);
     if (MeshMotion::make(*collider.mesh, scene.deforming_last, to, *motion).ok()) {
       scene.deforming_last = std::move(to);
       collider.motion = std::move(motion);
     }
+    if (!scene.bodies.empty()) {
+      scene.bodies[0].motion = collider.motion;
+    }
+    return;
   }
   if (scene.bodies.empty()) {
     return;
@@ -287,6 +303,7 @@ struct Variant {
   bool dat_plate = false;   // a rising plate in DAT instead of the sphere
   float convergence = 0.0F; // SolverConfig::convergence_tolerance
   bool deforming = false;   // the sphere as a deforming mesh (swelling, rising, twisting)
+  bool in_dat = false;      // that mesh's triangles in DAT
 };
 
 SolverConfig config_for(const Variant &variant) {
@@ -313,7 +330,7 @@ bool make_variant_scene(const Variant &variant, uint32_t vertex_count, uint32_t 
     add_dat_plate(scene);
   }
   if (ok && variant.deforming) {
-    return add_deforming_ball(scene, error);
+    return add_deforming_ball(scene, variant.in_dat, error);
   }
   return ok;
 }
@@ -374,9 +391,15 @@ CheckResult compare_steps(const std::shared_ptr<Device> &device, const Variant &
   double gpu_seconds = 0.0;
   for (int s = 0; s < kComparedSteps; ++s) {
     advance_bodies(scene, kWarmupSteps + s);
-    // Restored solvers start their DAT copies afresh: at the copies' poses in the CPU solver.
+    // Restored solvers start their DAT copies afresh: where the copies are in the CPU solver.
     for (size_t b = 0; b < cpu.dat_bodies().size(); ++b) {
-      scene.bodies[b].start = cpu.dat_bodies()[b].pose();
+      const DatBodyState &copy = cpu.dat_bodies()[b];
+      scene.bodies[b].start = copy.pose();
+      if (copy.deforming()) {
+        const auto at = cpu.dat_body_positions().begin() + static_cast<std::ptrdiff_t>(copy.first_vertex);
+        scene.bodies[b].start_copy =
+            std::make_shared<const std::vector<Vec3>>(at, at + static_cast<std::ptrdiff_t>(copy.mesh->vertices.size()));
+      }
     }
     const SolverState start = cpu.state();
     gpu->set_state(start);
@@ -384,6 +407,22 @@ CheckResult compare_steps(const std::shared_ptr<Device> &device, const Variant &
     const std::vector<Collider> nudged = perturbed(scene.colliders, rng);
     StepControl perturbed_control = control;
     perturbed_control.colliders = &nudged;
+    std::vector<DatBody> nudged_bodies = scene.bodies;
+    for (const Collider &c : nudged) {
+      if (c.dat_body >= 0 && nudged_bodies[static_cast<size_t>(c.dat_body)].motion) {
+        nudged_bodies[static_cast<size_t>(c.dat_body)].motion = c.motion;
+      }
+    }
+    for (DatBody &b : nudged_bodies) {
+      if (b.start_copy) {
+        std::vector<Vec3> copy = *b.start_copy;
+        perturb(copy, rng);
+        b.start_copy = std::make_shared<const std::vector<Vec3>>(std::move(copy));
+      }
+    }
+    if (!nudged_bodies.empty()) {
+      perturbed_control.dat_bodies = &nudged_bodies;
+    }
     cpu_perturbed.step(perturbed_control);
     const StepStats cpu_stats = cpu.step(control);
     cpu_error = std::max(cpu_error, max_difference(cpu_perturbed.positions(), cpu.positions()));
@@ -500,6 +539,78 @@ CheckResult free_run(const std::shared_ptr<Device> &device, uint32_t vertex_coun
 // Contact capacity overflow: with room for 1 pair per owner the first detection overflows. The step
 // must then hold every vertex still (incomplete pairs certify nothing) and report overflow; after
 // grow_contacts the next steps run normally. max_error counts the failed expectations.
+// The deforming ball in DAT, rising into the pinned sheet, run freely on the GPU: DAT's copies carry
+// over from step to step and through the ball's new motions. No cloth edge may cross a face of the
+// copy, nor a copy edge a cloth face, after any step; nor the ball itself once its copy has caught
+// up with it (a copy up to 1 mm behind does not count as held, and cloth can lie in between).
+CheckResult dat_free_run(const std::shared_ptr<Device> &device, uint32_t vertex_count, uint32_t seed,
+                         const NetworkWeights &weights) {
+  CheckResult result;
+  result.kernel = "solver step";
+  const Variant variant{"deforming DAT free run", Initialization::Adaptive, true, true, false, false, 0.0F, true, true};
+  Scene scene;
+  if (!make_variant_scene(variant, vertex_count, seed, scene, result.error)) {
+    return result;
+  }
+  godot::String error;
+  const auto gpu = GpuClothSolver::create(device, scene.model, weights, scene.physics, config_for(variant), error);
+  if (!gpu) {
+    result.error = error.utf8().get_data();
+    return result;
+  }
+  StepControl control;
+  control.colliders = &scene.colliders;
+  control.pin_targets = &scene.pin_targets;
+  control.dat_bodies = &scene.bodies;
+  const DatMesh &mesh = *scene.bodies[0].mesh;
+  size_t copy_crossings = 0;
+  size_t ball_crossings = 0;
+  int held = 0;
+  int caught_up = 0;
+  int admitted = 0;
+  const auto begin = std::chrono::steady_clock::now();
+  for (int s = 0; s < kFreeSteps; ++s) {
+    advance_bodies(scene, s);
+    if (!gpu->step(control, error)) {
+      result.error = error.utf8().get_data();
+      return result;
+    }
+    device->wait();
+    const GpuStepStats stats = gpu->read_stats();
+    const std::vector<Vec3> x = gpu->positions();
+    const std::vector<Vec3> copy = gpu->dat_body_positions();
+    if (copy.size() != mesh.vertices.size()) {
+      continue; // waiting to join DAT
+    }
+    ++admitted;
+    copy_crossings += count_crossings(x, scene.model.faces, scene.model.edges, copy, mesh.faces, mesh.edges);
+    held += stats.held_bodies > 0 ? 1 : 0;
+    float behind = 0.0F;
+    for (size_t v = 0; v < copy.size(); ++v) {
+      behind = std::max(behind, length(copy[v] - scene.deforming_last[v]));
+    }
+    if (behind < 1e-5F) {
+      ++caught_up;
+      ball_crossings +=
+          count_crossings(x, scene.model.faces, scene.model.edges, scene.deforming_last, mesh.faces, mesh.edges);
+    }
+  }
+  const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
+  const std::vector<Vec3> x = gpu->positions();
+  const size_t intersections = count_intersections(x, scene.model.faces, scene.model.edges);
+  result.variant = "deforming mesh ball in DAT, pins: " + std::to_string(kFreeSteps) + " GPU steps (" +
+                   std::to_string(admitted) + " in DAT, copy held back on " + std::to_string(held) + ", caught up on " +
+                   std::to_string(caught_up) + "): crossings of the copy " + std::to_string(copy_crossings) +
+                   ", of the ball when caught up " + std::to_string(ball_crossings) + ", self-intersections " +
+                   std::to_string(intersections) + " (max_error, must be 0)";
+  result.max_error = static_cast<double>(copy_crossings + ball_crossings + intersections);
+  result.tolerance = 0.0;
+  result.gpu_ms = 1000.0 * seconds / kFreeSteps;
+  // The copy must have been in DAT and held back, or the check proves nothing.
+  result.passed = result.max_error == 0.0 && admitted > kFreeSteps / 2 && held > 0;
+  return result;
+}
+
 CheckResult capacity_growth(const std::shared_ptr<Device> &device, uint32_t vertex_count, uint32_t seed,
                             const NetworkWeights &weights) {
   CheckResult result;
@@ -570,6 +681,8 @@ CheckResult run_step_check(const std::shared_ptr<Device> &device, uint32_t index
        180.0F},
       {"soft balls, converge 27 gravity steps", Initialization::Adaptive, true, false, true, false, 27.0F},
       {"deforming mesh ball, adaptive, self-contact", Initialization::Adaptive, true, false, false, false, 0.0F, true},
+      {"deforming mesh ball in DAT, adaptive, self-contact, pins", Initialization::Adaptive, true, true, false, false,
+       0.0F, true, true},
   };
   switch (index) {
   case 0:
@@ -590,7 +703,10 @@ CheckResult run_step_check(const std::shared_ptr<Device> &device, uint32_t index
   case 9:
   case 10:
   case 11:
+  case 12:
     return compare_steps(device, variants[index - 3], vertex_count, seed, weights);
+  case 13:
+    return dat_free_run(device, vertex_count, seed, weights);
   default: {
     CheckResult result;
     result.kernel = "solver step";

@@ -1,6 +1,7 @@
 #include "nedo_deformable_3d.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <utility>
 
@@ -20,6 +21,7 @@
 
 #include "body_group.h"
 #include "contact_detection.h"
+#include "dat_bodies.h"
 #include "godot_convert.h"
 #include "gpu_cloth_backend.h"
 #include "weights_cache.h"
@@ -621,6 +623,26 @@ int NedoDeformable3D::count_self_intersections() const {
   return static_cast<int>(nedo::count_intersections(simulated_positions(), model_.faces, model_.edges));
 }
 
+int NedoDeformable3D::count_collider_crossings(const PackedVector3Array &vertices,
+                                               const PackedInt32Array &triangles) const {
+  if (model_.vertex_count() == 0) {
+    return 0;
+  }
+  nedo::DatMesh mesh;
+  for (const Vector3 &v : vertices) {
+    mesh.vertices.push_back(to_nedo(v));
+  }
+  for (int64_t t = 0; t + 2 < triangles.size(); t += 3) {
+    const std::array<int32_t, 3> face = {triangles[t], triangles[t + 1], triangles[t + 2]};
+    if (std::all_of(face.begin(), face.end(), [&](int32_t v) { return v >= 0 && v < vertices.size(); })) {
+      mesh.faces.push_back(face);
+    }
+  }
+  mesh.build_edges();
+  return static_cast<int>(
+      nedo::count_crossings(simulated_positions(), model_.faces, model_.edges, mesh.vertices, mesh.faces, mesh.edges));
+}
+
 PackedVector3Array NedoDeformable3D::get_rendered_positions() const {
   PackedVector3Array out;
   if (gpu_render_) {
@@ -1170,6 +1192,8 @@ void NedoDeformable3D::_bind_methods() {
   ClassDB::bind_method(D_METHOD("set_simulated_positions", "positions"), &NedoDeformable3D::set_simulated_positions);
   ClassDB::bind_method(D_METHOD("get_last_step_stats"), &NedoDeformable3D::get_last_step_stats);
   ClassDB::bind_method(D_METHOD("count_self_intersections"), &NedoDeformable3D::count_self_intersections);
+  ClassDB::bind_method(D_METHOD("count_collider_crossings", "vertices", "triangles"),
+                       &NedoDeformable3D::count_collider_crossings);
   ClassDB::bind_method(D_METHOD("get_rendered_positions"), &NedoDeformable3D::get_rendered_positions);
   ClassDB::bind_method(D_METHOD("get_rendered_normals"), &NedoDeformable3D::get_rendered_normals);
   ClassDB::bind_method(D_METHOD("get_last_error"), &NedoDeformable3D::get_last_error);

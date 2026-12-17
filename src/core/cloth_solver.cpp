@@ -390,9 +390,10 @@ DatResult ClothSolver::project(const std::vector<Vec3> &proposed, const std::vec
   ext_current_.insert(ext_current_.end(), body_current_.begin(), body_current_.end());
   ext_proposed_ = proposed;
   ext_proposed_.insert(ext_proposed_.end(), body_target_.begin(), body_target_.end());
-  DatResult result =
-      dat_.project(contact_mesh_.faces, contact_mesh_.edges, snapshot_, ext_proposed_, ext_current_, ext_out_, n);
-  // Each copy moves as a whole: every vertex takes the smallest fraction of any of its vertices.
+  // The deforming copies' vertices (first after the simulated ones) move by their own fractions and
+  // decide refreshes as the simulated vertices do.
+  DatResult result = dat_.project(contact_mesh_.faces, contact_mesh_.edges, snapshot_, ext_proposed_, ext_current_,
+                                  ext_out_, n + deforming_vertices_);
   const std::vector<float> &steps = dat_.steps();
   const std::vector<Vec3> &displacement = dat_.displacement();
   for (DatBodyState &body : bodies_) {
@@ -400,10 +401,20 @@ DatResult ClothSolver::project(const std::vector<Vec3> &proposed, const std::vec
     const size_t count = body.mesh->vertices.size();
     float t = 1.0F;
     bool moving = false;
+    bool moved = false;
     for (size_t i = first; i < first + count; ++i) {
       t = std::min(t, steps[i]);
-      moving = moving || length_sq(displacement[i]) > 0.0F;
+      const bool proposes = length_sq(displacement[i]) > 0.0F;
+      moving = moving || proposes;
+      moved = moved || (proposes && steps[i] > 0.0F);
     }
+    if (body.deforming()) {
+      // Caught up once no vertex is held back (it is then placed at its target exactly next step).
+      body.reached = !moving || t >= 1.0F ? 1.0F : 0.0F;
+      bodies_moved_ = bodies_moved_ || moved;
+      continue;
+    }
+    // A rigid copy moves as a whole: every vertex takes the smallest fraction of any of its vertices.
     // A vertex at the edge of its motion budget asks for a new snapshot (as Dat::project does for
     // the simulated vertices, but after the group step: a held copy's free vertices stay inside).
     const float refresh_radius = config_.dat.budget_radius() * (1.0F - 1e-6F);
@@ -451,6 +462,7 @@ void ClothSolver::sync_bodies(const std::vector<DatBody> *bodies) {
   std::vector<DatBodyState> next(count);
   std::vector<Vec3> vertices;
   size_t first = 0;
+  deforming_vertices_ = 0;
   for (size_t b = 0; b < count; ++b) {
     const DatBody &in = *admitted[b];
     DatBodyState &state = next[b];
@@ -459,24 +471,24 @@ void ClothSolver::sync_bodies(const std::vector<DatBody> *bodies) {
     state.target = in.target;
     state.reached = 0.0F;
     state.first_vertex = first;
+    if (in.deforming()) {
+      state.surface = in.surface;
+      state.copy = std::make_shared<MeshMotion>();
+      deforming_vertices_ += in.mesh->vertices.size();
+    }
     const auto old = std::find_if(bodies_.begin(), bodies_.end(),
                                   [&](const DatBodyState &o) { return o.key == in.key && o.mesh == in.mesh; });
     if (old != bodies_.end()) {
       // The copy starts where it ended (behind the collider if it was held back). One that reached
-      // its collider is placed at that pose exactly, so a still collider proposes no motion at all.
+      // its collider is placed there exactly, so a still collider proposes no motion at all.
       state.start = old->pose();
-      if (old->reached >= 1.0F) {
-        for (const Vec3 &p : in.mesh->vertices) {
-          vertices.push_back(old->target.apply(p));
-        }
-      } else {
-        const auto from = body_current_.begin() + static_cast<std::ptrdiff_t>(old->first_vertex);
-        vertices.insert(vertices.end(), from, from + static_cast<std::ptrdiff_t>(old->mesh->vertices.size()));
-      }
+      const std::vector<Vec3> &from = old->reached >= 1.0F ? body_target_ : body_current_;
+      const auto at = from.begin() + static_cast<std::ptrdiff_t>(old->first_vertex);
+      vertices.insert(vertices.end(), at, at + static_cast<std::ptrdiff_t>(old->mesh->vertices.size()));
     } else {
       state.start = in.start;
-      for (const Vec3 &p : in.mesh->vertices) {
-        vertices.push_back(in.start.apply(p));
+      for (size_t v = 0; v < in.mesh->vertices.size(); ++v) {
+        vertices.push_back(in.start_vertex(v));
       }
     }
     first += in.mesh->vertices.size();
@@ -484,9 +496,9 @@ void ClothSolver::sync_bodies(const std::vector<DatBody> *bodies) {
   bodies_ = std::move(next);
   body_current_ = std::move(vertices);
   body_target_.clear();
-  for (const DatBodyState &body : bodies_) {
-    for (const Vec3 &p : body.mesh->vertices) {
-      body_target_.push_back(body.target.apply(p));
+  for (size_t b = 0; b < count; ++b) {
+    for (size_t v = 0; v < admitted[b]->mesh->vertices.size(); ++v) {
+      body_target_.push_back(admitted[b]->target_vertex(v));
     }
   }
   if (!same) {
@@ -494,6 +506,20 @@ void ClothSolver::sync_bodies(const std::vector<DatBody> *bodies) {
                         ? ContactMesh{}
                         : ContactMesh::build(model_.rest, model_.faces, model_.edges, contact_vertices(), bodies_);
     has_snapshot_ = false;
+  }
+}
+
+void ClothSolver::refit_copies() {
+  for (const DatBodyState &body : bodies_) {
+    if (body.deforming()) {
+      // Every vertex moves straight from its start towards its target, so bounds around both ends
+      // hold the copy all step.
+      const auto start = body_start_.begin() + static_cast<std::ptrdiff_t>(body.first_vertex);
+      const auto target = body_target_.begin() + static_cast<std::ptrdiff_t>(body.first_vertex);
+      const auto count = static_cast<std::ptrdiff_t>(body.mesh->vertices.size());
+      (void)MeshMotion::make(*body.surface, std::vector<Vec3>(start, start + count),
+                             std::vector<Vec3>(target, target + count), *body.copy);
+    }
   }
 }
 
@@ -507,8 +533,16 @@ void ClothSolver::build_planes(const StepControl &control, const std::vector<Vec
         static_cast<size_t>(c.dat_body) < body_slots_.size() ? body_slots_[static_cast<size_t>(c.dat_body)] : -1;
     if (slot < 0) {
       make_inert(c); // waiting to join DAT (it crosses the cloth)
+    } else if (const DatBodyState &body = bodies_[static_cast<size_t>(slot)]; body.deforming()) {
+      // The copy's vertices (world): from where they started the step to where they are now.
+      const auto copy_at = body_current_.begin() + static_cast<std::ptrdiff_t>(body.first_vertex);
+      std::copy(copy_at, copy_at + static_cast<std::ptrdiff_t>(body.copy->to.size()), body.copy->to.begin());
+      c.motion = body.copy;
+      c.motion_start = 0.0F;
+      c.motion_end = 1.0F;
+      c.previous = RigidTransform{};
+      c.current = RigidTransform{};
     } else {
-      const DatBodyState &body = bodies_[static_cast<size_t>(slot)];
       c.previous = rigid_part(body.start);
       c.current = rigid_part(body.pose());
     }
@@ -605,6 +639,7 @@ StepStats ClothSolver::step(const StepControl &control) {
   const bool with_bodies = config_.self_collision && control.dat_bodies != nullptr && !control.dat_bodies->empty();
   sync_bodies(with_bodies ? control.dat_bodies : nullptr);
   body_start_ = body_current_;
+  refit_copies();
   if (!pending_reference_.empty()) {
     if (pending_reference_.size() == n + body_current_.size()) {
       take_extended_snapshot(pending_reference_);

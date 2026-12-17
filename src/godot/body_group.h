@@ -208,10 +208,16 @@ private:
     uint64_t owner_id = 0;   // the CollisionObject3D the shape belongs to (contact signals)
     nedo::Collider collider; // shape only; poses are set per substep (dat_body: tick_bodies_ index)
   };
-  // Box and polygon shapes whose triangles take part in DAT this tick (colliders_in_dat).
+  // Box and polygon shapes, and skinned colliders' parts, whose triangles take part in DAT this tick
+  // (colliders_in_dat).
   struct TickBody {
     uint64_t shape_id = 0;
     std::shared_ptr<const nedo::DatMesh> mesh;
+    // A skinned collider's part: its DAT key (renewed after a jump, so the copy starts afresh), mesh
+    // and motion over the tick.
+    uint64_t key = 0;
+    std::shared_ptr<const nedo::ColliderMesh> surface;
+    std::shared_ptr<const nedo::MeshMotion> motion;
   };
   bool tick_gathered_ = false;
   std::vector<TickCollider> tick_colliders_;
@@ -219,6 +225,9 @@ private:
   std::vector<nedo::Collider> colliders_;
   std::vector<nedo::DatBody> dat_bodies_;
   std::unordered_map<uint64_t, ColliderPose> collider_previous_;
+  // Per skinned collider: how many jumps (reset, missed samples) this group has seen; part of its
+  // parts' DAT keys.
+  std::unordered_map<uint64_t, uint64_t> skinned_jumps_;
   std::unordered_map<uint64_t, ColliderPose> collider_current_;
   Dictionary stats_;
 

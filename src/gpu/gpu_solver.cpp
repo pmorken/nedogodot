@@ -45,6 +45,8 @@ enum BodiesMode : uint32_t {
   kBodiesPose = 4,
   kBodiesStats = 5,
   kBodiesStatsCount = 6,
+  kBodiesNodesFit = 7,
+  kBodiesCopy = 8,
 };
 
 struct BodiesPush {
@@ -54,11 +56,13 @@ struct BodiesPush {
   uint32_t first_vertex;
   uint32_t collider_count;
   float refresh_radius;
-  uint32_t pad[2];
+  uint32_t node_count;
+  uint32_t pad;
 };
 static_assert(sizeof(BodiesPush) == 32, "must match dat_bodies.glsl");
 
 constexpr uint32_t kBodyStateFloats = 36;  // 9 vec4
+constexpr uint32_t kBodyTargetFloats = 20; // 5 vec4
 constexpr uint32_t kAdmissionInterval = 5; // steps between checks of a collider waiting to join DAT
 
 void put_pose(std::vector<float> &out, size_t at, const RigidTransform &pose) {
@@ -256,6 +260,8 @@ bool GpuClothSolver::build_gates(godot::String &error) {
 void GpuClothSolver::reset(const std::vector<Vec3> &positions, const std::vector<Vec3> &velocity) {
   const auto bytes = static_cast<uint32_t>(n_ * sizeof(Vec3));
   bodies_.clear(); // the copies start over (the next step rebuilds the contact buffers)
+  deforming_vertices_ = 0;
+  body_nodes_for_.clear();
   pending_reference_.clear();
   positions_.upload(positions.data(), bytes);
   velocity_.upload(velocity.data(), bytes);
@@ -285,6 +291,15 @@ SolverState GpuClothSolver::state() const {
 
 std::vector<Vec3> GpuClothSolver::positions() const { return positions_.download_vec3(n_); }
 
+std::vector<Vec3> GpuClothSolver::dat_body_positions() const {
+  std::vector<Vec3> out(body_vertices_);
+  if (!out.empty()) {
+    candidate_.download(out.data(), static_cast<uint32_t>(out.size() * sizeof(Vec3)),
+                        static_cast<uint32_t>(n_ * sizeof(Vec3)));
+  }
+  return out;
+}
+
 GpuStepStats GpuClothSolver::read_stats() const {
   uint32_t words[kStatsWords] = {};
   stats_.download(words, sizeof(words));
@@ -294,6 +309,8 @@ GpuStepStats GpuClothSolver::read_stats() const {
 void GpuClothSolver::set_state(const SolverState &state) {
   const auto bytes = static_cast<uint32_t>(n_ * sizeof(Vec3));
   bodies_.clear(); // as ClothSolver::set_state: the copies start over
+  deforming_vertices_ = 0;
+  body_nodes_for_.clear();
   pending_reference_.clear();
   positions_.upload(state.positions.data(), bytes);
   velocity_.upload(state.velocity.data(), bytes);
@@ -368,6 +385,63 @@ void GpuClothSolver::ensure_colliders(const StepControl &control) {
   } else {
     collider_body_.upload(links.data(), static_cast<uint32_t>(links.size() * sizeof(int32_t)));
   }
+  layout_body_refit(*colliders, links);
+}
+
+void GpuClothSolver::layout_body_refit(const std::vector<Collider> &colliders, const std::vector<int32_t> &links) {
+  // Each deforming body's pool entry (that of its collider, whose mesh is the body's surface).
+  body_headers_.assign(bodies_.size(), -1);
+  std::vector<const MeshPool::Moving *> entries(bodies_.size(), nullptr);
+  for (size_t c = 0; c < colliders.size(); ++c) {
+    const int32_t b = links[c];
+    if (b < 0 || !bodies_[static_cast<size_t>(b)].motion ||
+        colliders[c].mesh != bodies_[static_cast<size_t>(b)].surface) {
+      continue;
+    }
+    const int64_t header = mesh_pool_.moving_header(colliders[c]);
+    for (const MeshPool::Moving &m : mesh_pool_.moving) {
+      if (static_cast<int64_t>(m.header) == header) {
+        body_headers_[static_cast<size_t>(b)] = header;
+        entries[static_cast<size_t>(b)] = &m;
+      }
+    }
+  }
+  std::vector<std::pair<int64_t, const ColliderMesh *>> layout;
+  for (size_t b = 0; b < bodies_.size(); ++b) {
+    layout.emplace_back(body_headers_[b], entries[b] != nullptr ? entries[b]->mesh.get() : nullptr);
+  }
+  if (layout == body_nodes_for_) {
+    return;
+  }
+  body_nodes_for_ = layout;
+  // The refit's node entries: every deforming body's BVH nodes with the faces under each (faces are
+  // in leaf order and nodes depth-first, so a node's faces are a contiguous range).
+  std::vector<int32_t> rows;
+  for (size_t b = 0; b < bodies_.size(); ++b) {
+    if (entries[b] == nullptr) {
+      continue;
+    }
+    const MeshPool::Moving &m = *entries[b];
+    const ColliderMesh &mesh = *m.mesh;
+    std::vector<std::pair<int32_t, int32_t>> range(mesh.nodes.size()); // [first, end) faces
+    for (size_t i = mesh.nodes.size(); i-- > 0;) {
+      const ColliderMesh::Node &node = mesh.nodes[i];
+      if (node.count > 0) {
+        range[i] = {node.index, node.index + node.count};
+      } else {
+        const auto &left = range[i + 1];
+        const auto &right = range[static_cast<size_t>(node.index)];
+        range[i] = {std::min(left.first, right.first), std::max(left.second, right.second)};
+      }
+    }
+    for (size_t i = 0; i < mesh.nodes.size(); ++i) {
+      rows.insert(rows.end(), {static_cast<int32_t>(m.dynamic_begin + 2 * i),
+                               static_cast<int32_t>(m.dynamic_end) + 2 * range[i].first,
+                               range[i].second - range[i].first, static_cast<int32_t>(bodies_[b].first)});
+    }
+  }
+  node_count_ = static_cast<uint32_t>(rows.size() / 4);
+  replace(body_nodes_, node_count_ == 0 ? Buffer() : Buffer::from_ints(*device_, rows));
 }
 
 void GpuClothSolver::ensure_vertex_capacity(uint32_t count) {
@@ -422,48 +496,86 @@ bool GpuClothSolver::sync_bodies(const std::vector<DatBody> *bodies, godot::Stri
     same = admitted_[b]->key == bodies_[b].key && admitted_[b]->mesh == bodies_[b].mesh;
   }
   if (!same) {
-    // Where each remaining copy is (a stall: the set changes rarely).
+    // Where each remaining copy is (a stall: the set changes rarely). A deforming copy's vertices:
+    // where it is (candidate) and its last target (proposal).
     std::vector<float> old_state;
+    std::vector<Vec3> old_copies;
+    std::vector<Vec3> old_targets;
     if (!bodies_.empty()) {
       old_state.resize(bodies_.size() * kBodyStateFloats);
       body_state_.download(old_state.data(), static_cast<uint32_t>(old_state.size() * sizeof(float)));
+      if (deforming_vertices_ > 0) {
+        old_copies.resize(deforming_vertices_);
+        old_targets.resize(deforming_vertices_);
+        const auto bytes = static_cast<uint32_t>(deforming_vertices_ * sizeof(Vec3));
+        const auto offset = static_cast<uint32_t>(n_ * sizeof(Vec3));
+        candidate_.download(old_copies.data(), bytes, offset);
+        proposal_.download(old_targets.data(), bytes, offset);
+      }
     }
     std::vector<BodySlot> next(count);
     std::vector<DatBodyState> states(count);
     std::vector<float> state(std::max<size_t>(count, 1) * kBodyStateFloats, 0.0F);
     std::vector<Vec3> local;
+    std::vector<Vec3> local_to;
     std::vector<int32_t> index;
     std::vector<Vec3> world;
     uint32_t first = 0;
+    deforming_vertices_ = 0;
     for (size_t b = 0; b < count; ++b) {
       const DatBody &in = *admitted_[b];
-      next[b] = {in.key, in.mesh, first};
-      RigidTransform start = in.start;
-      RigidTransform target = in.start;
-      float reached = 1.0F;
+      next[b] = {in.key, in.mesh, first, in.motion, in.surface};
+      const size_t vertex_count = in.mesh->vertices.size();
+      int old = -1;
       for (size_t o = 0; o < bodies_.size(); ++o) {
         if (bodies_[o].key == in.key && bodies_[o].mesh == in.mesh) {
-          start = get_pose(old_state, o * kBodyStateFloats);
-          target = get_pose(old_state, o * kBodyStateFloats + 16);
-          reached = old_state[o * kBodyStateFloats + 32];
+          old = static_cast<int>(o);
         }
       }
-      put_pose(state, b * kBodyStateFloats, start);
-      put_pose(state, b * kBodyStateFloats + 16, target);
-      state[b * kBodyStateFloats + 32] = reached;
-      const RigidTransform now = lerp_pose(start, target, reached);
-      for (const Vec3 &p : in.mesh->vertices) {
-        local.push_back(p);
-        index.push_back(static_cast<int32_t>(b));
-        world.push_back(now.apply(p));
+      if (in.deforming()) {
+        // Placed where it is with reached = 1: BEGIN then takes it from the proposal buffer.
+        state[b * kBodyStateFloats + 32] = 1.0F;
+        for (size_t v = 0; v < vertex_count; ++v) {
+          local.push_back(in.motion->from[v]);
+          local_to.push_back(in.motion->to[v]);
+          index.push_back(static_cast<int32_t>(b));
+          if (old >= 0) {
+            const BodySlot &o = bodies_[static_cast<size_t>(old)];
+            const bool reached = old_state[static_cast<size_t>(old) * kBodyStateFloats + 32] >= 1.0F;
+            world.push_back((reached ? old_targets : old_copies)[o.first + v]);
+          } else {
+            world.push_back(in.start_vertex(v));
+          }
+        }
+        deforming_vertices_ += static_cast<uint32_t>(vertex_count);
+      } else {
+        RigidTransform start = in.start;
+        RigidTransform target = in.start;
+        float reached = 1.0F;
+        if (old >= 0) {
+          start = get_pose(old_state, static_cast<size_t>(old) * kBodyStateFloats);
+          target = get_pose(old_state, static_cast<size_t>(old) * kBodyStateFloats + 16);
+          reached = old_state[static_cast<size_t>(old) * kBodyStateFloats + 32];
+        }
+        put_pose(state, b * kBodyStateFloats, start);
+        put_pose(state, b * kBodyStateFloats + 16, target);
+        state[b * kBodyStateFloats + 32] = reached;
+        const RigidTransform now = lerp_pose(start, target, reached);
+        for (const Vec3 &p : in.mesh->vertices) {
+          local.push_back(p);
+          local_to.push_back(p);
+          index.push_back(static_cast<int32_t>(b));
+          world.push_back(now.apply(p));
+        }
       }
       states[b].mesh = in.mesh;
       states[b].target = in.target;
       states[b].first_vertex = first;
-      first += static_cast<uint32_t>(in.mesh->vertices.size());
+      first += static_cast<uint32_t>(vertex_count);
     }
     bodies_ = std::move(next);
     body_vertices_ = first;
+    body_nodes_for_.clear(); // ensure_colliders lays out the refit again
     if (!bodies_.empty()) {
       contact_mesh_ = ContactMesh::build(model_.rest, model_.faces, model_.edges,
                                          model_.is_volumetric() ? &query_vertices_ : nullptr, states);
@@ -471,10 +583,13 @@ bool GpuClothSolver::sync_bodies(const std::vector<DatBody> *bodies, godot::Stri
       const auto vec3_bytes = [](size_t n) { return static_cast<uint32_t>(n * sizeof(Vec3)); };
       positions_.upload(world.data(), vec3_bytes(world.size()), vec3_bytes(n_));
       candidate_.upload(world.data(), vec3_bytes(world.size()), vec3_bytes(n_));
+      proposal_.upload(world.data(), vec3_bytes(world.size()), vec3_bytes(n_));
       replace(body_local_, Buffer(*device_, vec3_bytes(local.size()), local.data()));
+      replace(body_local_to_, Buffer(*device_, vec3_bytes(local_to.size()), local_to.data()));
       replace(body_index_, Buffer::from_ints(*device_, index));
       replace(body_state_, Buffer::from_floats(*device_, state));
-      replace(body_targets_, Buffer(*device_, static_cast<uint32_t>(bodies_.size() * 16 * sizeof(float))));
+      replace(body_targets_,
+              Buffer(*device_, static_cast<uint32_t>(bodies_.size() * kBodyTargetFloats * sizeof(float))));
       replace(body_scratch_, Buffer(*device_, static_cast<uint32_t>(bodies_.size() * 2 * sizeof(uint32_t))));
       replace(contact_cloth_, std::make_unique<ClothBuffers>());
       contact_cloth_->vertex_count = contact_vertex_count();
@@ -518,9 +633,33 @@ bool GpuClothSolver::upload_body_targets(godot::String &error) {
   if (gated_planes_shapes_ != collider_count_ && !build_gates(error)) { // the planes region's grid
     return false;
   }
-  body_targets_data_.assign(bodies_.size() * 16, 0.0F);
+  body_targets_data_.assign(bodies_.size() * kBodyTargetFloats, 0.0F);
   for (size_t b = 0; b < bodies_.size(); ++b) {
-    put_pose(body_targets_data_, b * 16, admitted_[b]->target);
+    const DatBody &in = *admitted_[b];
+    BodySlot &slot = bodies_[b];
+    const size_t at = b * kBodyTargetFloats;
+    put_pose(body_targets_data_, at, in.target);
+    const int64_t header = b < body_headers_.size() ? body_headers_[b] : -1;
+    if (!in.deforming() || header < 0) {
+      continue;
+    }
+    body_targets_data_[at + 16] = in.motion_end;
+    body_targets_data_[at + 17] = 1.0F;
+    const auto bits = [](uint32_t u) {
+      float f = 0.0F;
+      std::memcpy(&f, &u, sizeof(f));
+      return f;
+    };
+    body_targets_data_[at + 18] = bits(static_cast<uint32_t>(header));
+    body_targets_data_[at + 19] = bits(slot.first);
+    if (slot.motion != in.motion) {
+      // A new tick's motion: its vertices' start and end (local).
+      slot.motion = in.motion;
+      const auto bytes = static_cast<uint32_t>(in.motion->from.size() * sizeof(Vec3));
+      const auto offset = static_cast<uint32_t>(slot.first * sizeof(Vec3));
+      body_local_.upload(in.motion->from.data(), bytes, offset);
+      body_local_to_.upload(in.motion->to.data(), bytes, offset);
+    }
   }
   body_targets_.upload(body_targets_data_.data(), static_cast<uint32_t>(body_targets_data_.size() * sizeof(float)));
   return true;
@@ -532,11 +671,15 @@ bool GpuClothSolver::bodies_kernel(Commands &commands, uint32_t mode, const std:
   if (kernel == nullptr) {
     return false;
   }
-  // Bindings 0-4 are the bodies' own buffers; `buffers` fills 5-12 (placeholders for the rest).
+  // Bindings 0-4 are the bodies' own buffers; `buffers` fills 5-12 (placeholders for the rest);
+  // 13-16 are the mesh pool and the deforming bodies' buffers.
   const Buffer &none = device_->placeholder();
   std::vector<const Buffer *> all = {&body_local_, &body_index_, &body_targets_, &body_state_, &body_scratch_};
   for (size_t i = 0; i < 8; ++i) {
     all.push_back(i < buffers.size() && buffers[i] != nullptr ? buffers[i] : &none);
+  }
+  for (const Buffer *b : {&mesh_data_, &body_local_to_, &body_nodes_}) {
+    all.push_back(b->valid() && b->size() > 0 ? b : &none);
   }
   const BodiesPush push{mode,
                         static_cast<uint32_t>(bodies_.size()),
@@ -544,7 +687,8 @@ bool GpuClothSolver::bodies_kernel(Commands &commands, uint32_t mode, const std:
                         n_,
                         collider_count_,
                         config_.dat.budget_radius() * (1.0F - 1e-6F),
-                        {0, 0}};
+                        node_count_,
+                        0};
   commands.dispatch(*kernel, all, &push, sizeof(push), elements);
   return true;
 }
@@ -648,8 +792,10 @@ bool GpuClothSolver::project_from(Commands &commands, const Buffer &proposed, co
   if (bodies && !bodies_kernel(commands, kBodiesReset, {}, body_count, error)) {
     return false;
   }
+  // The deforming copies' vertices come first after the simulated ones: DAT moves them and decides
+  // refreshes for them as for those.
   if (!dat_project(*device_, commands, contact_cloth(), *contacts_, *dat_, config_.dat, proposed, current, projected_,
-                   error, n_)) {
+                   error, n_ + deforming_vertices_)) {
     return false;
   }
   commands.barrier();
@@ -669,10 +815,27 @@ bool GpuClothSolver::project_from(Commands &commands, const Buffer &proposed, co
   return true;
 }
 
+bool GpuClothSolver::pose_bodies(Commands &commands, godot::String &error) {
+  if (deforming_vertices_ > 0) {
+    if (!bodies_kernel(commands, kBodiesCopy, {&positions_, &candidate_}, body_vertices_, error)) {
+      return false;
+    }
+    commands.barrier();
+  }
+  return bodies_kernel(commands, kBodiesPose,
+                       {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &colliders_, &collider_body_},
+                       collider_count_, error);
+}
+
+bool GpuClothSolver::refit_bodies(Commands &commands, godot::String &error) {
+  if (node_count_ == 0) {
+    return true;
+  }
+  return bodies_kernel(commands, kBodiesNodesFit, {&positions_, &proposal_}, node_count_, error);
+}
+
 bool GpuClothSolver::build_planes(Commands &commands, const BodyPlaneBuffers &body, godot::String &error) {
-  if (!bodies_kernel(commands, kBodiesPose,
-                     {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &colliders_, &collider_body_},
-                     collider_count_, error)) {
+  if (!pose_bodies(commands, error)) {
     return false;
   }
   commands.barrier();
@@ -889,6 +1052,11 @@ bool GpuClothSolver::record_step(Commands &commands, bool separate_target, const
       return false;
     }
     commands.barrier();
+    // Deforming copies: bounds that hold every vertex's path from its start to its target.
+    if (!refit_bodies(commands, error)) {
+      return false;
+    }
+    commands.barrier();
   } else if (body.shapes > 0 && !body_planes(d, commands, n_, positions_, colliders_, body, error, &mesh_data_)) {
     return false;
   }
@@ -1014,9 +1182,7 @@ bool GpuClothSolver::record_step(Commands &commands, bool separate_target, const
       if (planes_slots_ > 0) {
         // Again, after an iteration in which a copy moved (gated on DAT's result[2]).
         commands.barrier();
-        if (!bodies_kernel(commands, kBodiesPose,
-                           {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &colliders_, &collider_body_},
-                           collider_count_, error)) {
+        if (!pose_bodies(commands, error)) {
           return false;
         }
         commands.barrier();

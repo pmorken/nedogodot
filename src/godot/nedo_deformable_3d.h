@@ -189,6 +189,11 @@ public:
   bool set_simulated_positions(const PackedVector3Array &positions);
   [[nodiscard]] Dictionary get_last_step_stats() const;
   [[nodiscard]] int count_self_intersections() const;
+  // Strict crossings between the body's surface and a triangle mesh (world positions, three indices
+  // per triangle), such as a NedoSkinnedCollider3D's current one: edges of either through faces of
+  // the other.
+  [[nodiscard]] int count_collider_crossings(const PackedVector3Array &vertices,
+                                             const PackedInt32Array &triangles) const;
   // What is drawn after the last tick, in world space, one entry per render vertex (every surface
   // in order): positions and unit normals. On the GPU backend these are read back from the render
   // textures (stalls); for tests and debugging.

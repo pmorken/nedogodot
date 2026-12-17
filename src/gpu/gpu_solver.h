@@ -95,6 +95,9 @@ public:
   // Reads back (stalls).
   [[nodiscard]] SolverState state() const;
   [[nodiscard]] std::vector<Vec3> positions() const;
+  // The DAT copies' vertices (world) after the last step, body after body in admission order (a
+  // stall, for checks).
+  [[nodiscard]] std::vector<Vec3> dat_body_positions() const;
   [[nodiscard]] GpuStepStats read_stats() const;
   void set_state(const SolverState &state);
 
@@ -139,6 +142,13 @@ private:
   void ensure_vertex_capacity(uint32_t count);
   bool bodies_kernel(Commands &commands, uint32_t mode, const std::vector<const Buffer *> &buffers, uint32_t elements,
                      godot::String &error);
+  // Finds each deforming body's MeshPool entry and lays out its BVH refit (when either changed).
+  void layout_body_refit(const std::vector<Collider> &colliders, const std::vector<int32_t> &links);
+  // Writes the deforming copies into their pool entries, then the colliders' poses (dat_bodies.glsl
+  // COPY, POSE).
+  bool pose_bodies(Commands &commands, godot::String &error);
+  // Refits the deforming copies' BVH nodes around their vertices' paths this step.
+  bool refit_bodies(Commands &commands, godot::String &error);
   // Replaces `slot` with `next`, keeping the old value alive until recorded work no longer uses it.
   template <typename T> void replace(T &slot, T &&next) {
     device_->retire(std::move(slot));
@@ -243,6 +253,9 @@ private:
     uint64_t key = 0;
     std::shared_ptr<const DatMesh> mesh;
     uint32_t first = 0; // first body vertex (after the simulated ones)
+    // Deforming: the motion whose vertices body_local / body_local_to hold, and the collider mesh.
+    std::shared_ptr<const MeshMotion> motion;
+    std::shared_ptr<const ColliderMesh> surface;
   };
   std::vector<BodySlot> bodies_;
   std::vector<const DatBody *> admitted_; // this step's admitted bodies (StepControl::dat_bodies entries)
@@ -253,12 +266,18 @@ private:
   uint32_t vertex_capacity_ = 0; // size of the DAT / detection position buffers
   ContactMesh contact_mesh_;
   std::unique_ptr<ClothBuffers> contact_cloth_; // faces / edges of contact_mesh_; null without bodies
-  Buffer body_local_;                           // vec3 per body vertex (local)
-  Buffer body_index_;                           // int per body vertex
-  Buffer body_targets_;                         // 4 vec4 per body: the colliders' poses at the end of the step
-  Buffer body_state_;                           // 9 vec4 per body (dat_bodies.glsl)
-  Buffer body_scratch_;                         // 2 uint per body
-  Buffer collider_body_;                        // int per collider: its body, or -1
+  Buffer body_local_;                           // vec3 per body vertex (local; deforming: the tick's start)
+  Buffer body_local_to_;                        // vec3 per body vertex (deforming: the tick's end; else as body_local_)
+  uint32_t deforming_vertices_ = 0;             // the deforming bodies' vertices (they come first)
+  std::vector<int64_t> body_headers_;           // per body: its deforming MeshPool entry's header, or -1
+  std::vector<std::pair<int64_t, const ColliderMesh *>> body_nodes_for_; // what body_nodes_ was laid out for
+  Buffer body_nodes_;                                                    // ivec4 per refit node (dat_bodies.glsl)
+  uint32_t node_count_ = 0;
+  Buffer body_index_;    // int per body vertex
+  Buffer body_targets_;  // 5 vec4 per body: the colliders' poses at the end of the step, ...
+  Buffer body_state_;    // 9 vec4 per body (dat_bodies.glsl)
+  Buffer body_scratch_;  // 2 uint per body
+  Buffer collider_body_; // int per collider: its body, or -1
   std::vector<float> body_targets_data_;
   std::vector<Vec3> pending_reference_; // set_state's extended snapshot reference
 };

@@ -1325,16 +1325,22 @@ void BodyGroup::gather_colliders(double f0, double f1) {
         }
       }
     };
-    // Skinned colliders: their vertices move in world space (identity poses); not in DAT yet.
+    // Skinned colliders: their vertices move in world space (identity poses).
     for (NedoSkinnedCollider3D *node : skinned) {
       const auto id = static_cast<uint64_t>(node->get_instance_id());
       // The motion from the sample this group saw at its last tick (a still pose after a gap).
       const uint64_t sample = node->sample();
       const auto seen = collider_previous_.find(id);
-      const std::vector<NedoSkinnedCollider3D::Part> &parts =
-          node->tick_parts(seen != collider_previous_.end() ? seen->second.serial : 0);
+      const uint64_t seen_sample = seen != collider_previous_.end() ? seen->second.serial : 0;
+      const std::vector<NedoSkinnedCollider3D::Part> &parts = node->tick_parts(seen_sample);
       collider_current_[id] = {Transform3D(), sample};
-      for (const NedoSkinnedCollider3D::Part &part : parts) {
+      // A jump: the DAT copies start afresh at the new pose (a new key), not swept across to it.
+      uint64_t &jumps = skinned_jumps_[id];
+      if (seen_sample != 0 && seen_sample != sample && seen_sample + 1 != sample) {
+        ++jumps;
+      }
+      for (size_t p = 0; p < parts.size(); ++p) {
+        const NedoSkinnedCollider3D::Part &part = parts[p];
         nedo::Collider c;
         c.shape = nedo::ColliderShape::Mesh;
         c.mesh = part.mesh;
@@ -1343,6 +1349,16 @@ void BodyGroup::gather_colliders(double f0, double f1) {
         c.margin = node->get_margin();
         note_parked_near(c, id);
         if (!bounded || nedo::collider_near(c, lo, hi, kNearMargin)) {
+          if (in_dat && part.dat) {
+            c.dat_body = static_cast<int>(tick_bodies_.size());
+            TickBody body;
+            body.shape_id = id;
+            body.mesh = part.dat;
+            body.key = part.motion->key ^ (jumps * 0x9E3779B97F4A7C15ULL);
+            body.surface = part.mesh;
+            body.motion = part.motion;
+            tick_bodies_.push_back(std::move(body));
+          }
           tick_colliders_.push_back({id, id, c});
         }
       }
@@ -1394,6 +1410,18 @@ void BodyGroup::gather_colliders(double f0, double f1) {
     colliders_.push_back(collider);
   }
   for (const TickBody &entry : tick_bodies_) {
+    if (entry.motion) {
+      // A skinned collider's part: its vertices move over the tick; this substep covers [f0, f1].
+      nedo::DatBody body;
+      body.key = entry.key;
+      body.mesh = entry.mesh;
+      body.surface = entry.surface;
+      body.motion = entry.motion;
+      body.motion_start = static_cast<float>(f0);
+      body.motion_end = static_cast<float>(f1);
+      dat_bodies_.push_back(body);
+      continue;
+    }
     const Transform3D &current = collider_current_[entry.shape_id].xform;
     const auto prev_it = collider_previous_.find(entry.shape_id);
     const Transform3D previous = prev_it != collider_previous_.end() ? prev_it->second.xform : current;

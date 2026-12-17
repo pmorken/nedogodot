@@ -3,11 +3,16 @@ extends NedoRig
 ## arm, forearm and hand, a tube skinned to them) bends at the elbow up to 130 degrees, twists its
 ## forearm and raises its shoulder, inside a sleeve pinned at the shoulder. The collider skins its
 ## own copy of the arm every tick; the sleeve must slide over the moving arm and bunch in the crook
-## of the elbow without going inside. Not in DAT yet (chunk 3): at speed x2 a fast elbow may poke
-## through. C cuts the animation (jumps half a cycle) and resets the collider, so the cloth is not
-## swept across the jump; X turns the collider off (the sleeve falls onto nothing but its pins).
+## of the elbow without going inside. The arm's triangles are in DAT, so not even a fast elbow cuts
+## through the cloth (D turns that off: then contact planes alone hold the sleeve, and at speed x2
+## the elbow pokes through). C cuts the animation (jumps half a cycle) and resets the collider, so
+## the cloth is not swept across the jump; X turns the collider off (the sleeve falls onto nothing
+## but its pins).
 
-const HELP := "S: speed | P: pause | C: animation cut (reset) | X: collider on / off | Space: restart"
+const HELP := (
+	"S: speed | P: pause | C: animation cut (reset) | X: collider on / off | D: DAT on / off"
+	+ " | Space: restart"
+)
 const SPEEDS := [1.0, 2.0, 0.5]
 const HEIGHT := 1.1
 const CYCLE := 4.0  # seconds per elbow bend
@@ -89,6 +94,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			_arm.collider.reset()
 		KEY_X:
 			_arm.collider.enabled = not _arm.collider.enabled
+		KEY_D:
+			_sleeve.colliders_in_dat = not _sleeve.colliders_in_dat
 		KEY_SPACE:
 			_time = 0.0
 			_pose(0.0)

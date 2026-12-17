@@ -49,11 +49,20 @@ class ReferenceSolver:
         self.detect = detect  # positions(np) -> Pairs (over the extended mesh with a dat_body)
         self.config = config
         self.body = body  # (points, displacement, normals) each (V, S, 3), or None
-        # A static collider's triangles in DAT (upstream BodyDAT with JointBody): (vertices, faces,
-        # edges) appended after the cloth's; body_query(candidate) -> body planes, queried once per
+        # A collider's triangles in DAT (upstream BodyDAT with JointBody): (vertices, faces, edges)
+        # appended after the cloth's. Static: body_query(candidate) -> body planes, queried once per
         # step after the start projection (JointBody._contact while the body does not move).
+        # Deforming (body_target set before each step, the body's vertices at its end): DAT moves a
+        # copy of the body towards it, vertex by vertex, and body_query(candidate, copy, copy at the
+        # step's start) is queried after the start projection and after every iteration in which
+        # the copy moved (JointBody). Unlike JointBody, the copy also proposes its target in the
+        # start projection (as the C++ solver, whose convergence gate may skip every iteration).
         self.dat_body = dat_body
         self.body_query = body_query
+        self.body_positions = None if dat_body is None else np.asarray(dat_body[0], np.float32).copy()
+        self.body_target = None
+        self.frame_body = None  # the copy at the step's start (deforming)
+        self.body_moved = False
         self.cross = None  # (VT, EE) cross pairs of the snapshot, with a dat_body
         self.kernels = upstream.module("energy.kernels")
         self.physical = upstream.module("energy.physical")
@@ -152,7 +161,7 @@ class ReferenceSolver:
                 device=DEVICE,
                 inputs=[
                     _wp(self.extend(x), wp.vec3),
-                    _wp(self.extend(current), wp.vec3),
+                    _wp(self.extend(current, self.frame_body), wp.vec3),
                     self.dat_faces,
                     self.dat_edges,
                 ]
@@ -175,11 +184,11 @@ class ReferenceSolver:
         return grad.numpy()
 
     # -- DAT ------------------------------------------------------------------------------------
-    def extend(self, positions):
-        """Cloth positions followed by the static DAT body's vertices."""
+    def extend(self, positions, body=None):
+        """Cloth positions followed by the DAT body's vertices (its copy, or `body`)."""
         if self.dat_body is None or len(positions) > len(self.model.rest):
             return positions
-        return np.concatenate([positions, self.dat_body[0]]).astype(np.float32)
+        return np.concatenate([positions, self.body_positions if body is None else body]).astype(np.float32)
 
     def energy_pairs(self, pairs: Pairs) -> Pairs:
         """The snapshot's cloth-cloth pairs (upstream BodyDAT.cloth_snapshot)."""
@@ -191,9 +200,10 @@ class ReferenceSolver:
         return Pairs(vt, ee)
 
     def project(self, proposed, current):
-        """Upstream DAT.project; returns (positions, needs_refresh). The DAT body stays put."""
+        """Upstream DAT.project; returns (positions, needs_refresh). A static DAT body stays put; a
+        deforming one's copy moves towards body_target."""
         n_cloth = len(current)
-        proposed, current = self.extend(proposed), self.extend(current)
+        proposed, current = self.extend(proposed, self.body_target), self.extend(current)
         d, n = self.dat, len(current)
         reference, pairs = self.snapshot
         gamma = self.config.gamma
@@ -228,7 +238,17 @@ class ReferenceSolver:
             wp.launch(d._ee_truncate, len(pairs.ee), args, device=DEVICE)
         args = [_wp(reference, wp.vec3), origin, disp, fractions, radius, out, radius * (1 - 1e-6), -1, refresh]
         wp.launch(d._apply_truncation, n, args, device=DEVICE)
-        return out.numpy()[:n_cloth], bool(refresh.numpy()[0])
+        result = out.numpy()
+        if self.body_target is not None:
+            body = result[n_cloth:].astype(np.float32)
+            self.body_moved = self.body_moved or bool((body != self.body_positions).any())
+            self.body_positions = body
+        return result[:n_cloth], bool(refresh.numpy()[0])
+
+    def query_body(self, candidate):
+        if self.body_target is None:
+            return self.body_query(candidate)
+        return self.body_query(candidate, self.body_positions, self.frame_body)
 
     def take_snapshot(self, positions):
         extended = self.extend(positions)
@@ -277,6 +297,8 @@ class ReferenceSolver:
         if previous_velocity is None:
             previous_velocity = velocity.copy()
         inertial, target = self.predict(positions, velocity, previous_velocity, pin_targets)
+        if self.body_target is not None:
+            self.frame_body = self.body_positions.copy()
         if not self.config.dat:
             # Solver.prepare without DAT and with zero cloth contact stiffness: no pairs.
             self.snapshot = (positions.copy(), Pairs(np.zeros((0, 2), np.int32), np.zeros((0, 2), np.int32)))
@@ -294,7 +316,7 @@ class ReferenceSolver:
             else:
                 candidate = self.truncate(inertial, positions)
         if self.body_query is not None:
-            self.body = self.body_query(candidate)
+            self.body = self.query_body(candidate)
         if self.history is None:
             self.history = self.network.initial_history(torch.from_numpy(positions)[None])
 
@@ -311,7 +333,10 @@ class ReferenceSolver:
             if len(self.pin_indices):
                 proposal[self.pin_indices] = pin_targets
             if self.config.dat:
+                self.body_moved = False
                 proposal = self.truncate(proposal, candidate)
+                if self.body_target is not None and self.body_moved:
+                    self.body = self.query_body(proposal)
             # Solver.clamp_log_scale: with DAT the stored log scale is capped at DAT's step budget.
             log_scale = history.log_scale
             if self.config.dat:

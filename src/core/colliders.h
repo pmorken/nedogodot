@@ -39,7 +39,7 @@ struct Collider {
   // Mesh: set when the mesh deforms (a skinned mesh). Its vertices move from motion->from to
   // motion->to over the tick, and this step covers fractions [motion_start, motion_end] of it (a
   // substep); `mesh` then gives only the faces, topology and BVH layout. The poses still apply on
-  // top (the motion is in local space). Not supported in DAT yet (dat_body stays -1).
+  // top (the motion is in local space). In DAT (dat_body >= 0) the planes follow the DAT copy.
   std::shared_ptr<const MeshMotion> motion;
   float motion_start = 0.0F;
   float motion_end = 1.0F;

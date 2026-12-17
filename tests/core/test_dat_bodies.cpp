@@ -334,6 +334,89 @@ TEST_CASE("steps onto a static collider in DAT match upstream BodyDAT / JointBod
   CHECK(lowest > 0.0F);
 }
 
+TEST_CASE("steps onto a deforming collider in DAT match upstream BodyDAT / JointBody (golden)") {
+  // A box rising and bulging under a falling sheet, faster than the sheet gets out of the way: DAT
+  // holds parts of its copy back, vertex by vertex, and the contact planes follow the copy.
+  const TensorArchive fx = load_fixture("step_body_dat_deforming.nta");
+  ClothModel model;
+  REQUIRE(build_cloth_model(vec3s(get(fx, "rest")), int_rows<3>(get(fx, "faces")), {}, ClothMaterial{}, model).ok());
+  SolverConfig config;
+  const auto &cfg = get(fx, "config").i32;
+  config.iterations = cfg.at(0);
+  config.initialization = static_cast<Initialization>(cfg.at(1));
+  config.reuse_contacts = cfg.at(2) != 0;
+  config.dat.query_radius = get(fx, "dat").f32.at(0);
+  config.dat.gamma = get(fx, "dat").f32.at(1);
+  ContactPairs pairs;
+  for (const auto &row : int_rows<2>(get(fx, "vt"))) {
+    pairs.vt_vertex.push_back(row[0]);
+    pairs.vt_face.push_back(row[1]);
+  }
+  for (const auto &row : int_rows<2>(get(fx, "ee"))) {
+    pairs.ee_a.push_back(row[0]);
+    pairs.ee_b.push_back(row[1]);
+  }
+  const auto frame = [](const Tensor &t, size_t s) {
+    const size_t stride = t.size() / t.dim(0);
+    std::vector<Vec3> out(stride / 3);
+    for (size_t i = 0; i < out.size(); ++i) {
+      out[i] = {t.f32[s * stride + 3 * i], t.f32[s * stride + 3 * i + 1], t.f32[s * stride + 3 * i + 2]};
+    }
+    return out;
+  };
+  const auto flat = [](const std::vector<Vec3> &v) {
+    std::vector<float> out;
+    for (const Vec3 &p : v) {
+      out.insert(out.end(), {p.x, p.y, p.z});
+    }
+    return out;
+  };
+  const Tensor &frames = get(fx, "body.frames");
+  auto collider_mesh = std::make_shared<ColliderMesh>();
+  REQUIRE(ColliderMesh::build(frame(frames, 0), int_rows<3>(get(fx, "body.faces")), *collider_mesh).ok());
+  // The mesh keeps the faces' order and the vertices' (the box has no unused vertices).
+  REQUIRE(collider_mesh->vertices.size() == frame(frames, 0).size());
+  auto body_mesh = std::make_shared<DatMesh>(DatMesh::concatenate({collider_mesh.get()}));
+
+  const Tensor &expected = get(fx, "expected.positions");
+  const Tensor &expected_body = get(fx, "expected.body");
+  const auto &sensitivity = get(fx, "sensitivity.free").f32;
+  const auto tolerance = [](float s) { return 2e-6 + 4.0 * static_cast<double>(s); };
+  ClothSolver solver(model, weights(), PhysicsParams{}, config);
+  solver.set_detector([pairs](const std::vector<Vec3> &, ContactPairs &out) { out = pairs; });
+  solver.reset(vec3s(get(fx, "x")), vec3s(get(fx, "velocity")));
+  float scale = 0.0F;
+  float behind = 0.0F;
+  for (size_t s = 0; s < expected.dim(0); ++s) {
+    CAPTURE(s);
+    auto motion = std::make_shared<MeshMotion>();
+    REQUIRE(MeshMotion::make(*collider_mesh, frame(frames, s), frame(frames, s + 1), *motion).ok());
+    std::vector<Collider> colliders(1);
+    colliders[0].shape = ColliderShape::Mesh;
+    colliders[0].mesh = collider_mesh;
+    colliders[0].motion = motion;
+    colliders[0].dat_body = 0;
+    std::vector<DatBody> bodies(1);
+    bodies[0].key = 3;
+    bodies[0].mesh = body_mesh;
+    bodies[0].surface = collider_mesh;
+    bodies[0].motion = motion;
+    StepControl control;
+    control.colliders = &colliders;
+    control.dat_bodies = &bodies;
+    solver.step(control);
+    REQUIRE(solver.dat_bodies().size() == 1);
+    scale = std::max(scale, sensitivity.at(s));
+    CHECK(closeness(flat(solver.positions()), flat(frame(expected, s)), tolerance(scale), 1e-4) <= 1.0);
+    CHECK(closeness(flat(solver.dat_body_positions()), flat(frame(expected_body, s)), tolerance(scale), 1e-4) <= 1.0);
+    const std::vector<Vec3> target = frame(frames, s + 1);
+    for (size_t v = 0; v < target.size(); ++v) {
+      behind = std::max(behind, length(solver.dat_body_positions()[v] - target[v]));
+    }
+  }
+  CHECK(behind > 0.005F); // parts of the copy were held back
+}
+
 TEST_CASE("cross contact: the barrier's gradient matches finite differences of the energy") {
   // A 3 x 3 sheet; a small triangle body whose vertex dips 1 mm above a sheet face and whose edge
   // passes 1 mm above a sheet edge, all inside the 2 mm contact radius.

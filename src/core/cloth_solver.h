@@ -191,6 +191,9 @@ private:
   // rebuilds the contact mesh and drops the snapshot.
   void sync_bodies(const std::vector<DatBody> *bodies);
   void build_planes(const StepControl &control, const std::vector<Vec3> &at);
+  // The deforming copies' motions for this step: from where they start, bounds that hold each
+  // vertex's path to its target (once per step, after sync_bodies).
+  void refit_copies();
 
   ClothModel model_;
   const NetworkWeights &weights_;
@@ -223,6 +226,7 @@ private:
   ContactMesh contact_mesh_;
   std::vector<Vec3> body_current_; // the copies' vertices
   std::vector<Vec3> body_target_;  // the colliders' vertices at the end of the step
+  size_t deforming_vertices_ = 0;  // the deforming bodies' vertices (they come first)
   bool bodies_moved_ = false;      // a copy moved in the last projection
   std::vector<Vec3> ext_current_;
   std::vector<Vec3> ext_proposed_;
