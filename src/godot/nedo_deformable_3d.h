@@ -36,6 +36,7 @@
 #include <godot_cpp/variant/typed_array.hpp>
 
 #include "cloth_solver.h"
+#include "surface_attachments.h"
 #include "tet_embedding.h"
 
 namespace godot {
@@ -224,6 +225,17 @@ public:
   void clear_attachments();
   [[nodiscard]] int get_attachment_count() const { return static_cast<int>(script_springs_.size()); }
 
+  // Surface attachments: binds simulated vertices to the nearest point of `collider`'s skinned
+  // surface, where they are now, and from then on pulls each towards that point as the collider
+  // moves (a spring of `stiffness` N/m per vertex), so a waistband or a collar stays put. Empty
+  // `vertices`: those whose vertex colour has green above 0.5 (cloth, as pins use red). Adds to
+  // earlier attachments; returns how many vertices were bound (0 on failure, with an error).
+  int attach_to(Node *collider, const PackedInt32Array &vertices = PackedInt32Array(), float stiffness = 1000.0F);
+  // Drops the attachments to `collider`, or all of them when null.
+  void detach_from(Node *collider = nullptr);
+  [[nodiscard]] int get_surface_attachment_count() const;
+  [[nodiscard]] PackedInt32Array get_surface_attached_vertices() const;
+
 protected:
   static void _bind_methods();
   void _notification(int what);
@@ -367,7 +379,15 @@ private:
   float grab_stiffness_ = 400.0F;
   float grab_radius_ = 0.03F;
   GrabState grab_;
-  nedo::Attachments script_springs_;  // set_attachments (body-local vertex indices)
+  nedo::Attachments script_springs_; // set_attachments (body-local vertex indices)
+  struct SurfaceAttachment {
+    uint64_t collider = 0;   // the NedoSkinnedCollider3D's instance id
+    uint64_t generation = 0; // its surface_generation() when bound
+    float stiffness = 0.0F;
+    std::vector<nedo::SurfaceBinding> bindings; // body-local vertex indices, welded surface vertices
+    mutable bool warned = false;                // stale (the collider rebuilt or left): said once
+  };
+  std::vector<SurfaceAttachment> surface_attachments_;
   std::unique_ptr<GpuPick> gpu_pick_; // GPU groups: the grab's ray query
 
   // Runtime.

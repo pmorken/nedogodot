@@ -763,7 +763,7 @@ bool BodyGroup::disturbed() const {
   }
   for (const NedoDeformable3D *member : members_) {
     if (!member->node_previous_.is_equal_approx(member->node_current_) ||
-        member->grab_.phase != NedoDeformable3D::GrabPhase::None) {
+        member->grab_.phase != NedoDeformable3D::GrabPhase::None || attachments_moved(member)) {
       return true;
     }
   }
@@ -889,7 +889,7 @@ bool BodyGroup::member_disturbed(const NedoDeformable3D *member) const {
   const nedo::Vec3 change = acceleration_ - previous_acceleration_;
   if (!member->node_previous_.is_equal_approx(member->node_current_) ||
       member->grab_.phase != NedoDeformable3D::GrabPhase::None || nedo::dot(change, change) > 0.0F ||
-      near_shapes_ != previous_near_) {
+      near_shapes_ != previous_near_ || attachments_moved(member)) {
     return true;
   }
   AABB box;
@@ -1030,6 +1030,7 @@ bool BodyGroup::unpark_disturbed() {
       }
     }
     bool disturbed = gravity_changed || p.body->grab_.phase != NedoDeformable3D::GrabPhase::None ||
+                     attachments_moved(p.body) ||
                      (p.body->is_inside_tree() && !p.body->get_global_transform().is_equal_approx(p.node)) ||
                      p.near.size() != p.near_now.size();
     for (size_t k = 0; !disturbed && k < p.near.size(); ++k) {
@@ -1327,6 +1328,9 @@ void BodyGroup::gather_colliders(double f0, double f1) {
     };
     // Skinned colliders: their vertices move in world space (identity poses).
     for (NedoSkinnedCollider3D *node : skinned) {
+      if (!node->is_enabled()) {
+        continue;
+      }
       const auto id = static_cast<uint64_t>(node->get_instance_id());
       // The motion from the sample this group saw at its last tick (a still pose after a gap).
       const uint64_t sample = node->sample();
@@ -1360,6 +1364,16 @@ void BodyGroup::gather_colliders(double f0, double f1) {
             tick_bodies_.push_back(std::move(body));
           }
           tick_colliders_.push_back({id, id, c});
+        }
+      }
+    }
+    // Colliders the members are attached to (whatever their collision layer): sampled this tick, so
+    // their motion is known and a moving one wakes the group.
+    for (NedoDeformable3D *member : members_) {
+      for (const NedoDeformable3D::SurfaceAttachment &a : member->surface_attachments_) {
+        auto *node = Object::cast_to<NedoSkinnedCollider3D>(ObjectDB::get_instance(ObjectID(a.collider)));
+        if (node != nullptr && collider_current_.find(a.collider) == collider_current_.end()) {
+          collider_current_[a.collider] = {Transform3D(), node->sample()};
         }
       }
     }
@@ -1469,6 +1483,26 @@ void BodyGroup::update_pin_targets(double fraction) {
         attachments_.add(offset + script.vertices[a], script.targets[a], script.stiffness[a]);
       }
     }
+    // Surface attachments: their points on the collider at this substep's end.
+    for (const NedoDeformable3D::SurfaceAttachment &a : member->surface_attachments_) {
+      auto *node = Object::cast_to<NedoSkinnedCollider3D>(ObjectDB::get_instance(ObjectID(a.collider)));
+      const auto seen = collider_previous_.find(a.collider);
+      if (node == nullptr || node->surface_generation() != a.generation ||
+          !node->surface_at(seen != collider_previous_.end() ? seen->second.serial : 0, f, surface_scratch_)) {
+        if (!a.warned) {
+          a.warned = true;
+          UtilityFunctions::push_warning(vformat("NeDO: %s \"%s\": a surface attachment's collider was freed or "
+                                                 "rebuilt; attach_to() it again.",
+                                                 member->get_class(), member->get_name()));
+        }
+        continue;
+      }
+      for (const nedo::SurfaceBinding &b : a.bindings) {
+        if (static_cast<size_t>(b.vertex) < where.count) {
+          attachments_.add(offset + b.vertex, nedo::surface_target(surface_scratch_, b), a.stiffness);
+        }
+      }
+    }
     const NedoDeformable3D::GrabState &grab = member->grab_;
     if (grab.phase == NedoDeformable3D::GrabPhase::Active && !grab.vertices.empty()) {
       double mass = 0.0;
@@ -1482,6 +1516,18 @@ void BodyGroup::update_pin_targets(double fraction) {
       }
     }
   }
+}
+
+bool BodyGroup::attachments_moved(const NedoDeformable3D *member) const {
+  for (const NedoDeformable3D::SurfaceAttachment &a : member->surface_attachments_) {
+    const auto previous = collider_previous_.find(a.collider);
+    const auto current = collider_current_.find(a.collider);
+    if (previous == collider_previous_.end() || current == collider_current_.end() ||
+        !previous->second.same(current->second)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 void BodyGroup::resolve_grabs() {

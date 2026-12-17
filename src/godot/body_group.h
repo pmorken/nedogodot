@@ -182,6 +182,8 @@ private:
   bool member_bounds(AABB &out) const;
   // Hard pins' targets and the attachment springs (compliant pins, grabs) at `fraction` of the tick.
   void update_pin_targets(double fraction);
+  // Whether a skinned collider `member` is attached to moved this tick (or is gone).
+  [[nodiscard]] bool attachments_moved(const NedoDeformable3D *member) const;
   // Starts, polls or finishes the members' grab picks; moves active grabs' targets to this tick.
   void resolve_grabs();
 
@@ -201,6 +203,7 @@ private:
 
   std::vector<nedo::Vec3> pin_targets_;
   nedo::Attachments attachments_;
+  std::vector<nedo::Vec3> surface_scratch_; // a skinned collider's surface at a substep
   // Colliders of this tick: every matching shape's transform (for the next tick's motion), and the
   // colliders built from the shapes near the group (a mesh shape gives one per connected part).
   struct TickCollider {

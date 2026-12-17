@@ -83,12 +83,21 @@ public:
 
   // For BodyGroup: the current sample (skins if the pose changed), and its number, which changes
   // whenever the collider moves (or resets, or is rebuilt), not while it stands still; 0 when
-  // disabled or broken.
+  // broken. A disabled collider still samples (surface attachments follow it).
   uint64_t sample();
   // The parts moving from sample `seen` (the one a body saw at its last tick) to the current one:
   // still at the current pose when `seen` is not the sample just before (a jump, a first tick).
   // Call sample() first. Empty when disabled or broken.
   const std::vector<Part> &tick_parts(uint64_t seen);
+  // For surface attachments (C++): the welded vertices (world) at fraction `t` of the motion a body
+  // sees from sample `seen` (as tick_parts: from the sample before to the current one, or still at
+  // the current one), into `out`, also while disabled. False when broken or not sampled. Call
+  // sample() first.
+  bool surface_at(uint64_t seen, float t, std::vector<nedo::Vec3> &out) const;
+  // The welded triangles (excluded bones left out; counter-clockwise seen from outside), or null.
+  [[nodiscard]] const std::vector<std::array<int32_t, 3>> *surface_faces() const;
+  // Changes whenever the welded mesh is rebuilt (bindings to it are then stale); 0 when broken.
+  [[nodiscard]] uint64_t surface_generation() const { return source_ ? generation_ : 0; }
 
 protected:
   static void _bind_methods();
@@ -132,6 +141,7 @@ private:
   int64_t built_bones_ = -1;
   Ref<Skin> rest_skin_; // when the instance has no Skin: the skeleton's rest, as Godot uses
   std::unique_ptr<Source> source_;
+  uint64_t generation_ = 0; // counts rebuilds of source_
   String error_;
   String warned_;
 

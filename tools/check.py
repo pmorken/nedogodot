@@ -27,6 +27,9 @@ GODOT_FAILURE_MARKERS = ("ObjectDB instance was leaked", "SCRIPT ERROR:", "ERROR
 GODOT_EXPECTED_ERRORS = (
     "NedoCloth3D: cloth model: non-manifold edge",
     "NedoSoftBody3D.set_attachments: vertices and targets differ in size",
+    "NedoCloth3D.attach_to: expected a NedoSkinnedCollider3D in the scene tree",
+    "NedoCloth3D.attach_to: vertex index out of range",
+    "NedoCloth3D.attach_to: no vertices given, and none has a green vertex colour",
 )
 
 

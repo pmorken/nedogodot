@@ -372,11 +372,12 @@ bool NedoSkinnedCollider3D::build_source(MeshInstance3D *instance, Skeleton3D *s
     source->parts.push_back(std::move(part));
   }
   source_ = std::move(source);
+  ++generation_;
   return true;
 }
 
 uint64_t NedoSkinnedCollider3D::sample() {
-  if (!enabled_ || !is_inside_tree() || !ensure_source()) {
+  if (!is_inside_tree() || !ensure_source()) {
     return 0;
   }
   MeshInstance3D *instance = mesh_instance_node();
@@ -445,6 +446,25 @@ const std::vector<NedoSkinnedCollider3D::Part> &NedoSkinnedCollider3D::tick_part
     build_parts(still_, current_);
   }
   return still_;
+}
+
+bool NedoSkinnedCollider3D::surface_at(uint64_t seen, float t, std::vector<nedo::Vec3> &out) const {
+  if (!is_inside_tree() || !source_ || !sampled_) {
+    return false;
+  }
+  if (seen + 1 != sample_) {
+    out = current_;
+    return true;
+  }
+  out.resize(current_.size());
+  for (size_t v = 0; v < current_.size(); ++v) {
+    out[v] = last_[v] + (current_[v] - last_[v]) * t;
+  }
+  return true;
+}
+
+const std::vector<std::array<int32_t, 3>> *NedoSkinnedCollider3D::surface_faces() const {
+  return source_ ? &source_->triangles : nullptr;
 }
 
 PackedVector3Array NedoSkinnedCollider3D::get_skinned_vertices() {

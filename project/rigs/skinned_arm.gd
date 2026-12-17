@@ -1,13 +1,15 @@
 extends NedoRig
 ## Phase 5 rig: a skinned collider (NedoSkinnedCollider3D). A procedural arm (a Skeleton3D of upper
 ## arm, forearm and hand, a tube skinned to them) bends at the elbow up to 130 degrees, twists its
-## forearm and raises its shoulder, inside a sleeve pinned at the shoulder. The collider skins its
-## own copy of the arm every tick; the sleeve must slide over the moving arm and bunch in the crook
-## of the elbow without going inside. The arm's triangles are in DAT, so not even a fast elbow cuts
-## through the cloth (D turns that off: then contact planes alone hold the sleeve, and at speed x2
-## the elbow pokes through). C cuts the animation (jumps half a cycle) and resets the collider, so
-## the cloth is not swept across the jump; X turns the collider off (the sleeve falls onto nothing
-## but its pins).
+## forearm and raises its shoulder, inside a sleeve whose shoulder end is attached to the arm
+## (attach_to: it follows the shoulder's raise). The collider skins its own copy of the arm every
+## tick; the sleeve must slide over the moving arm and bunch in the crook of the elbow without going
+## inside. The arm's triangles are in DAT, so not even a fast elbow cuts through the cloth (D turns
+## that off: then contact planes alone hold the sleeve, and at speed x2 the elbow pokes through). A
+## soft pad is attached to the back of the hand by its underside and jiggles as the hand swings.
+## C cuts the animation (jumps half a cycle) and resets the collider, so the cloth is not swept
+## across the jump; X turns the collider off (the sleeve falls through the arm, still attached at
+## the shoulder).
 
 const HELP := (
 	"S: speed | P: pause | C: animation cut (reset) | X: collider on / off | D: DAT on / off"
@@ -22,6 +24,7 @@ const SLEEVE_END := NedoSkinnedArm.UPPER + NedoSkinnedArm.FORE - 0.02
 
 var _arm: NedoSkinnedArm
 var _sleeve: NedoCloth3D
+var _pad: NedoSoftBody3D
 var _speed_index := 0
 var _paused := false
 var _time := 0.0
@@ -42,7 +45,7 @@ func _ready() -> void:
 	add_child(_arm)
 
 	# The sleeve: an open tube around the arm (a cylinder along local Y, turned to lie along +X),
-	# pinned at its shoulder end.
+	# its shoulder end attached to the arm.
 	var length := SLEEVE_END - SLEEVE_START
 	var tube := CylinderMesh.new()
 	tube.top_radius = NedoSkinnedArm.RADIUS + SLEEVE_GAP
@@ -59,9 +62,37 @@ func _ready() -> void:
 	_sleeve.iterations = 8
 	_sleeve.position = Vector3(SLEEVE_START + length * 0.5, HEIGHT, 0)
 	_sleeve.rotation = Vector3(0, 0, -PI / 2.0)  # local +Y along world +X
-	_sleeve.pin_vertices_in_box(AABB(Vector3(-1, -length * 0.5 - 0.005, -1), Vector3(2, 0.01, 2)))
 	add_child(_sleeve)
 	_pose(0.0)
+	var ring := PackedInt32Array()
+	var positions := _sleeve.get_simulated_positions()
+	for v in positions.size():
+		if positions[v].x < SLEEVE_START + 0.005:
+			ring.append(v)
+	_sleeve.attach_to(_arm.collider, ring)
+
+	# The pad: a soft block on the back of the hand, attached by its underside.
+	_pad = NedoSoftBody3D.new()
+	_pad.name = "Pad"
+	_pad.shape = NedoSoftBody3D.SHAPE_BOX
+	_pad.size = Vector3(0.06, 0.025, 0.05)
+	_pad.resolution = 4
+	_pad.material_preset = NedoSoftBody3D.PRESET_GEL
+	_pad.surface_material = NedoRigUtil.solid_material(Color(0.9, 0.4, 0.3))
+	_pad.share_solver = false  # its own solver (a soft body's settings differ from the sleeve's)
+	# Small and attached: the CPU is cheaper than the GPU's fixed cost per dispatch, and DAT is not
+	# needed (with the arm's 2,000 triangles in it a step would cost the pad more than twice as much).
+	_pad.backend = NedoDeformable3D.BACKEND_CPU
+	_pad.colliders_in_dat = false
+	var hand := NedoSkinnedArm.UPPER + NedoSkinnedArm.FORE + NedoSkinnedArm.HAND * 0.5
+	_pad.position = Vector3(hand, HEIGHT + NedoSkinnedArm.RADIUS + 0.0135, 0)
+	add_child(_pad)
+	var underside := PackedInt32Array()
+	positions = _pad.get_simulated_positions()
+	for v in positions.size():
+		if positions[v].y < HEIGHT + NedoSkinnedArm.RADIUS + 0.002:
+			underside.append(v)
+	_pad.attach_to(_arm.collider, underside)
 
 
 ## Elbow 0-130 degrees, forearm twist +-50, shoulder +-15, at time `t` (seconds at speed 1).
@@ -101,3 +132,4 @@ func _unhandled_input(event: InputEvent) -> void:
 			_pose(0.0)
 			_arm.collider.reset()
 			_sleeve.reset_simulation()
+			_pad.reset_simulation()

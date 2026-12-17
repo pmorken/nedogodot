@@ -1170,6 +1170,31 @@ def make_deforming_body_dat_fixture(out_dir: Path) -> None:
     )
 
 
+def make_attachment_fixture(out_dir: Path) -> None:
+    """Upstream attachment_targets (nedo/scene.py): random surface triangles, barycentric points and
+    offsets in the triangles' frames, and the targets upstream computes."""
+    scene = upstream.module("scene")
+    rng = np.random.default_rng(11)
+    surface = rng.uniform(-0.3, 0.3, (40, 3)).astype(np.float32)
+    corners = np.stack([rng.choice(len(surface), 3, replace=False) for _ in range(64)]).astype(np.int64)
+    weights = rng.uniform(0.0, 1.0, (64, 3)).astype(np.float32)
+    weights /= weights.sum(1, keepdims=True)
+    offsets = rng.uniform(-0.02, 0.02, (64, 3)).astype(np.float32)
+    expected = scene.attachment_targets(
+        torch.as_tensor(surface), torch.as_tensor(corners), torch.as_tensor(weights), torch.as_tensor(offsets)
+    )
+    nta.save(
+        out_dir / "attachment_targets.nta",
+        {
+            "surface": surface,
+            "corners": corners.astype(np.int32),
+            "barycentric": weights,
+            "offsets": offsets,
+            "expected": expected.numpy(),
+        },
+    )
+
+
 def main() -> None:
     out_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else REPO_ROOT / "tests" / "fixtures"
     torch.manual_seed(0)
@@ -1183,6 +1208,7 @@ def main() -> None:
     make_mesh_contact_fixture(out_dir)
     make_body_dat_fixture(out_dir)
     make_deforming_body_dat_fixture(out_dir)
+    make_attachment_fixture(out_dir)
     for path in sorted(out_dir.glob("*.nta")):
         print(f"{path.relative_to(REPO_ROOT)}  {path.stat().st_size} bytes")
 

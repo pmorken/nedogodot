@@ -24,6 +24,7 @@
 #include "dat_bodies.h"
 #include "godot_convert.h"
 #include "gpu_cloth_backend.h"
+#include "nedo_skinned_collider_3d.h"
 #include "weights_cache.h"
 
 namespace godot {
@@ -788,6 +789,103 @@ bool NedoDeformable3D::set_attachments(const PackedInt32Array &vertices, const P
   return true;
 }
 
+int NedoDeformable3D::attach_to(Node *collider_node, const PackedInt32Array &vertices, float stiffness) {
+  auto *collider = Object::cast_to<NedoSkinnedCollider3D>(collider_node);
+  const auto fail = [this](const String &message) {
+    UtilityFunctions::push_error(get_class() + String(".attach_to: ") + message);
+    return 0;
+  };
+  if (collider == nullptr || !collider->is_inside_tree()) {
+    return fail(String("expected a NedoSkinnedCollider3D in the scene tree"));
+  }
+  if (!ensure_ready()) {
+    return fail("the body is not ready: " + last_error_);
+  }
+  std::vector<int32_t> ids;
+  const int count = get_simulated_vertex_count();
+  if (vertices.is_empty()) {
+    // Vertex colour green, as pins use red (render vertices that follow a simulated one).
+    const PackedColorArray colors = render_arrays_.size() > Mesh::ARRAY_COLOR
+                                        ? PackedColorArray(render_arrays_[Mesh::ARRAY_COLOR])
+                                        : PackedColorArray();
+    std::vector<uint8_t> chosen(static_cast<size_t>(count), 0);
+    for (int64_t i = 0; i < colors.size() && static_cast<size_t>(i) < render_to_sim_.size(); ++i) {
+      const int32_t v = render_to_sim_[static_cast<size_t>(i)];
+      if (colors[i].g > 0.5F && v >= 0 && v < count) {
+        chosen[static_cast<size_t>(v)] = 1;
+      }
+    }
+    for (int32_t v = 0; v < count; ++v) {
+      if (chosen[static_cast<size_t>(v)] != 0) {
+        ids.push_back(v);
+      }
+    }
+    if (ids.empty()) {
+      return fail("no vertices given, and none has a green vertex colour");
+    }
+  } else {
+    for (const int32_t v : vertices) {
+      if (v < 0 || v >= count) {
+        return fail("vertex index out of range");
+      }
+      ids.push_back(v);
+    }
+  }
+  std::vector<nedo::Vec3> surface;
+  const uint64_t sample = collider->sample(); // builds the collider's surface on first use
+  const std::vector<std::array<int32_t, 3>> *faces = collider->surface_faces();
+  if (!collider->surface_at(sample, 1.0F, surface) || faces == nullptr) {
+    return fail("the collider has no surface: " + collider->get_error());
+  }
+  const std::vector<nedo::Vec3> &now = simulated_positions();
+  std::vector<nedo::Vec3> positions;
+  positions.reserve(ids.size());
+  for (const int32_t v : ids) {
+    positions.push_back(now[static_cast<size_t>(v)]);
+  }
+  SurfaceAttachment attachment;
+  attachment.collider = static_cast<uint64_t>(collider->get_instance_id());
+  attachment.generation = collider->surface_generation();
+  attachment.stiffness = std::max(stiffness, 0.0F);
+  const nedo::Status status = nedo::bind_to_surface(ids, positions, surface, *faces, attachment.bindings);
+  if (!status.ok()) {
+    return fail(String::utf8(status.message().c_str()));
+  }
+  surface_attachments_.push_back(std::move(attachment));
+  wake_up();
+  return static_cast<int>(ids.size());
+}
+
+void NedoDeformable3D::detach_from(Node *collider) {
+  if (collider == nullptr) {
+    surface_attachments_.clear();
+  } else {
+    const auto id = static_cast<uint64_t>(collider->get_instance_id());
+    surface_attachments_.erase(std::remove_if(surface_attachments_.begin(), surface_attachments_.end(),
+                                              [&](const SurfaceAttachment &a) { return a.collider == id; }),
+                               surface_attachments_.end());
+  }
+  wake_up();
+}
+
+int NedoDeformable3D::get_surface_attachment_count() const {
+  size_t count = 0;
+  for (const SurfaceAttachment &a : surface_attachments_) {
+    count += a.bindings.size();
+  }
+  return static_cast<int>(count);
+}
+
+PackedInt32Array NedoDeformable3D::get_surface_attached_vertices() const {
+  PackedInt32Array out;
+  for (const SurfaceAttachment &a : surface_attachments_) {
+    for (const nedo::SurfaceBinding &b : a.bindings) {
+      out.push_back(b.vertex);
+    }
+  }
+  return out;
+}
+
 void NedoDeformable3D::clear_attachments() {
   script_springs_.clear();
   wake_up();
@@ -1122,6 +1220,11 @@ void NedoDeformable3D::_bind_methods() {
                        &NedoDeformable3D::set_attachments);
   ClassDB::bind_method(D_METHOD("clear_attachments"), &NedoDeformable3D::clear_attachments);
   ClassDB::bind_method(D_METHOD("get_attachment_count"), &NedoDeformable3D::get_attachment_count);
+  ClassDB::bind_method(D_METHOD("attach_to", "collider", "vertices", "stiffness"), &NedoDeformable3D::attach_to,
+                       DEFVAL(PackedInt32Array()), DEFVAL(1000.0F));
+  ClassDB::bind_method(D_METHOD("detach_from", "collider"), &NedoDeformable3D::detach_from, DEFVAL(Variant()));
+  ClassDB::bind_method(D_METHOD("get_surface_attachment_count"), &NedoDeformable3D::get_surface_attachment_count);
+  ClassDB::bind_method(D_METHOD("get_surface_attached_vertices"), &NedoDeformable3D::get_surface_attached_vertices);
   ADD_SIGNAL(MethodInfo("grabbed", PropertyInfo(Variant::VECTOR3, "point"), PropertyInfo(Variant::FLOAT, "distance")));
   ADD_SIGNAL(MethodInfo("grab_missed"));
 
