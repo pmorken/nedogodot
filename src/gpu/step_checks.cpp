@@ -304,7 +304,29 @@ struct Variant {
   float convergence = 0.0F; // SolverConfig::convergence_tolerance
   bool deforming = false;   // the sphere as a deforming mesh (swelling, rising, twisting)
   bool in_dat = false;      // that mesh's triangles in DAT
+  bool stitched = false;    // the two layers' edges stitched together (add_layer_stitches)
 };
+
+// Stitches the top layer's border onto the bottom layer's (6 mm below): alternately vertex onto
+// vertex (ratio 0) and onto the middle of the bottom border's next edge, as a seam closing.
+Status add_layer_stitches(ClothModel &model, size_t side) {
+  const size_t layer = side * side;
+  std::vector<std::array<int32_t, 3>> stitches;
+  std::vector<float> ratios;
+  for (size_t r = 0; r < side; ++r) {
+    for (size_t c = 0; c < side; ++c) {
+      if (r != 0 && c != 0 && r != side - 1 && c != side - 1) {
+        continue;
+      }
+      const size_t v = r * side + c;
+      const size_t next = c + 1 < side ? v + 1 : (r + 1 < side ? v + side : v - side);
+      const bool middle = (r + c) % 2 == 1;
+      stitches.push_back({static_cast<int32_t>(layer + v), static_cast<int32_t>(v), static_cast<int32_t>(next)});
+      ratios.push_back(middle ? 0.5F : 0.0F);
+    }
+  }
+  return add_stitches(model, stitches, ratios, 200.0F);
+}
 
 SolverConfig config_for(const Variant &variant) {
   SolverConfig config;
@@ -328,6 +350,15 @@ bool make_variant_scene(const Variant &variant, uint32_t vertex_count, uint32_t 
                                : make_scene(vertex_count, seed, variant.pins, scene, error);
   if (ok && variant.dat_plate) {
     add_dat_plate(scene);
+  }
+  if (ok && variant.stitched) {
+    const auto side =
+        static_cast<size_t>(std::lround(std::sqrt(static_cast<double>(scene.model.vertex_count()) / 2.0)));
+    const Status status = add_layer_stitches(scene.model, side);
+    if (!status.ok()) {
+      error = status.message();
+      return false;
+    }
   }
   if (ok && variant.deforming) {
     return add_deforming_ball(scene, variant.in_dat, error);
@@ -683,6 +714,8 @@ CheckResult run_step_check(const std::shared_ptr<Device> &device, uint32_t index
       {"deforming mesh ball, adaptive, self-contact", Initialization::Adaptive, true, false, false, false, 0.0F, true},
       {"deforming mesh ball in DAT, adaptive, self-contact, pins", Initialization::Adaptive, true, true, false, false,
        0.0F, true, true},
+      {"stitched layers, adaptive, self-contact, pins", Initialization::Adaptive, true, true, false, false, 0.0F, false,
+       false, true},
   };
   switch (index) {
   case 0:
@@ -707,6 +740,8 @@ CheckResult run_step_check(const std::shared_ptr<Device> &device, uint32_t index
     return compare_steps(device, variants[index - 3], vertex_count, seed, weights);
   case 13:
     return dat_free_run(device, vertex_count, seed, weights);
+  case 14:
+    return compare_steps(device, variants[10], vertex_count, seed, weights);
   default: {
     CheckResult result;
     result.kernel = "solver step";

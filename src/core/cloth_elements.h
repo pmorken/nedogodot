@@ -11,6 +11,12 @@
 
 namespace nedo::elements {
 
+// A stitch's gap x_i - x_j - r (x_k - x_j) (upstream energy/stitch.py, in its order of operations);
+// its energy is 0.5 k |gap|^2 and its corner gradients k gap, -(1 - r) k gap, -r k gap.
+template <typename T> Vec3T<T> stitch_gap(const Vec3T<T> &xi, const Vec3T<T> &xj, const Vec3T<T> &xk, T ratio) {
+  return (xi - xj) - ratio * (xk - xj);
+}
+
 // C^1 extension threshold for the squared area ratio (upstream: 1e-20, i.e. J = 1e-10).
 inline constexpr double kDetFloor = 1e-20;
 

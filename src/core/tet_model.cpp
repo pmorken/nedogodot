@@ -301,6 +301,9 @@ Status merge_models(const std::vector<const ClothModel *> &parts, ClothModel &ou
     append(merged.bending_weight, part.bending_weight); // bending stiffness is per hinge already
     append(merged.rest_edge_length, part.rest_edge_length);
     append(merged.pinned, part.pinned);
+    append_shifted(merged.stitches, part.stitches, shift);
+    append(merged.stitch_ratio, part.stitch_ratio);
+    append(merged.stitch_stiffness, part.stitch_stiffness);
     append_shifted(merged.tets, part.tets, shift);
     append(merged.tet_dm_inverse, part.tet_dm_inverse);
     append(merged.tet_volume, part.tet_volume);

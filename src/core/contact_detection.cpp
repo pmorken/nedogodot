@@ -4,8 +4,10 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <map>
 #include <numeric>
 #include <unordered_map>
+#include <utility>
 
 #include "geometry.h"
 
@@ -248,8 +250,155 @@ void ContactFilter::exclude(const ContactPairs &pairs) {
   sort_unique(ee_keys);
 }
 
+namespace {
+
+int32_t find_root(std::vector<int32_t> &parent, int32_t v) {
+  while (parent[static_cast<size_t>(v)] != v) {
+    parent[static_cast<size_t>(v)] = parent[static_cast<size_t>(parent[static_cast<size_t>(v)])];
+    v = parent[static_cast<size_t>(v)];
+  }
+  return v;
+}
+
+void sort_unique_ints(std::vector<int32_t> &values) {
+  std::sort(values.begin(), values.end());
+  values.erase(std::unique(values.begin(), values.end()), values.end());
+}
+
+// Upstream stitch_contact_filter_keys: the filter on groups of vertices (stitched end to end),
+// with each edge's and face's vertex groups widened by the groups stitched inside its edges.
+ContactFilter build_stitched(const std::vector<std::array<int32_t, 3>> &faces,
+                             const std::vector<std::array<int32_t, 2>> &edges, size_t vertex_count, int rings,
+                             const std::vector<std::array<int32_t, 3>> &stitches, const std::vector<float> &ratios) {
+  std::vector<int32_t> parent(vertex_count);
+  for (size_t v = 0; v < vertex_count; ++v) {
+    parent[v] = static_cast<int32_t>(v);
+  }
+  for (size_t s = 0; s < stitches.size(); ++s) {
+    if (ratios[s] == 0.0F || ratios[s] == 1.0F) {
+      const int32_t partner = ratios[s] == 0.0F ? stitches[s][1] : stitches[s][2];
+      const int32_t a = find_root(parent, stitches[s][0]);
+      const int32_t b = find_root(parent, partner);
+      parent[static_cast<size_t>(std::max(a, b))] = std::min(a, b);
+    }
+  }
+  std::vector<int32_t> group(vertex_count);
+  for (size_t v = 0; v < vertex_count; ++v) {
+    group[v] = find_root(parent, static_cast<int32_t>(v));
+  }
+  // Groups stitched inside the segment between two groups, keyed by the (sorted) pair.
+  std::map<std::pair<int32_t, int32_t>, std::vector<int32_t>> inserted;
+  const auto pair_key = [](int32_t a, int32_t b) { return std::make_pair(std::min(a, b), std::max(a, b)); };
+  for (size_t s = 0; s < stitches.size(); ++s) {
+    if (ratios[s] > 0.0F && ratios[s] < 1.0F) {
+      const auto &[i, j, k] = stitches[s];
+      inserted[pair_key(group[static_cast<size_t>(j)], group[static_cast<size_t>(k)])].push_back(
+          group[static_cast<size_t>(i)]);
+    }
+  }
+  const auto widen = [&](std::vector<int32_t> &set, int32_t a, int32_t b) {
+    const auto it = inserted.find(pair_key(a, b));
+    if (it != inserted.end()) {
+      set.insert(set.end(), it->second.begin(), it->second.end());
+    }
+  };
+  std::vector<std::vector<int32_t>> edge_groups(edges.size());
+  std::vector<std::vector<int32_t>> neighbours(vertex_count);
+  std::vector<std::vector<int32_t>> group_edges(vertex_count);
+  for (size_t e = 0; e < edges.size(); ++e) {
+    const int32_t gj = group[static_cast<size_t>(edges[e][0])];
+    const int32_t gk = group[static_cast<size_t>(edges[e][1])];
+    std::vector<int32_t> &set = edge_groups[e];
+    set = {gj, gk};
+    widen(set, gj, gk);
+    sort_unique_ints(set);
+    for (const int32_t g : set) {
+      group_edges[static_cast<size_t>(g)].push_back(static_cast<int32_t>(e));
+      for (const int32_t other : set) {
+        if (other != g) {
+          neighbours[static_cast<size_t>(g)].push_back(other);
+        }
+      }
+    }
+  }
+  std::vector<std::vector<int32_t>> group_faces(vertex_count);
+  for (size_t f = 0; f < faces.size(); ++f) {
+    std::vector<int32_t> set;
+    for (const int32_t v : faces[f]) {
+      set.push_back(group[static_cast<size_t>(v)]);
+    }
+    const std::array<int32_t, 3> g = {set[0], set[1], set[2]};
+    widen(set, g[0], g[1]);
+    widen(set, g[1], g[2]);
+    widen(set, g[2], g[0]);
+    sort_unique_ints(set);
+    for (const int32_t member : set) {
+      group_faces[static_cast<size_t>(member)].push_back(static_cast<int32_t>(f));
+    }
+  }
+  // near[g]: groups within (rings - 1) hops of g, including g.
+  std::vector<std::vector<int32_t>> near(vertex_count);
+  std::vector<int32_t> mark(vertex_count, -1);
+  for (size_t v = 0; v < vertex_count; ++v) {
+    if (group[v] != static_cast<int32_t>(v)) {
+      continue; // only group roots are used
+    }
+    std::vector<int32_t> &set = near[v];
+    set.push_back(static_cast<int32_t>(v));
+    mark[v] = static_cast<int32_t>(v);
+    size_t frontier_begin = 0;
+    for (int hop = 1; hop < rings; ++hop) {
+      const size_t frontier_end = set.size();
+      for (size_t i = frontier_begin; i < frontier_end; ++i) {
+        for (const int32_t n : neighbours[static_cast<size_t>(set[i])]) {
+          if (mark[static_cast<size_t>(n)] != static_cast<int32_t>(v)) {
+            mark[static_cast<size_t>(n)] = static_cast<int32_t>(v);
+            set.push_back(n);
+          }
+        }
+      }
+      frontier_begin = frontier_end;
+    }
+  }
+  ContactFilter filter;
+  filter.face_count = faces.size();
+  filter.edge_count = edges.size();
+  const auto face_count = static_cast<int64_t>(faces.size());
+  const auto edge_count = static_cast<int64_t>(edges.size());
+  for (size_t v = 0; v < vertex_count; ++v) {
+    for (const int32_t u : near[static_cast<size_t>(group[v])]) {
+      for (const int32_t f : group_faces[static_cast<size_t>(u)]) {
+        filter.vt_keys.push_back(static_cast<int64_t>(v) * face_count + f);
+      }
+    }
+  }
+  for (size_t e = 0; e < edges.size(); ++e) {
+    for (const int32_t g : edge_groups[e]) {
+      for (const int32_t u : near[static_cast<size_t>(g)]) {
+        for (const int32_t other : group_edges[static_cast<size_t>(u)]) {
+          if (static_cast<size_t>(other) != e) {
+            const int64_t lo = std::min<int64_t>(static_cast<int64_t>(e), other);
+            const int64_t hi = std::max<int64_t>(static_cast<int64_t>(e), other);
+            filter.ee_keys.push_back(lo * edge_count + hi);
+          }
+        }
+      }
+    }
+  }
+  sort_unique(filter.vt_keys);
+  sort_unique(filter.ee_keys);
+  return filter;
+}
+
+} // namespace
+
 ContactFilter ContactFilter::build(const std::vector<std::array<int32_t, 3>> &faces,
-                                   const std::vector<std::array<int32_t, 2>> &edges, size_t vertex_count, int rings) {
+                                   const std::vector<std::array<int32_t, 2>> &edges, size_t vertex_count, int rings,
+                                   const std::vector<std::array<int32_t, 3>> *stitches,
+                                   const std::vector<float> *ratios) {
+  if (stitches != nullptr && ratios != nullptr && !stitches->empty() && ratios->size() == stitches->size()) {
+    return build_stitched(faces, edges, vertex_count, rings, *stitches, *ratios);
+  }
   ContactFilter filter;
   filter.face_count = faces.size();
   filter.edge_count = edges.size();
@@ -448,10 +597,29 @@ void detect_contacts_brute_force(const DetectionInput &input, ContactPairs &out)
 }
 
 size_t count_intersections(const std::vector<Vec3> &positions, const std::vector<std::array<int32_t, 3>> &faces,
-                           const std::vector<std::array<int32_t, 2>> &edges) {
+                           const std::vector<std::array<int32_t, 2>> &edges, const ContactFilter *filter) {
   if (faces.empty() || edges.empty()) {
     return 0;
   }
+  // With a filter: each face's edges (indices into the sorted `edges`; -1 if missing).
+  std::vector<std::array<int32_t, 3>> face_edges;
+  if (filter != nullptr) {
+    face_edges.resize(faces.size());
+    for (size_t f = 0; f < faces.size(); ++f) {
+      for (size_t c = 0; c < 3; ++c) {
+        const int32_t a = faces[f][c];
+        const int32_t b = faces[f][(c + 1) % 3];
+        const std::array<int32_t, 2> key = {std::min(a, b), std::max(a, b)};
+        const auto it = std::lower_bound(edges.begin(), edges.end(), key);
+        face_edges[f][c] = it != edges.end() && *it == key ? static_cast<int32_t>(it - edges.begin()) : -1;
+      }
+    }
+  }
+  const auto excluded = [&](size_t e, size_t f) {
+    return std::any_of(face_edges[f].begin(), face_edges[f].end(), [&](int32_t other) {
+      return other >= 0 && filter->excludes_ee(static_cast<int32_t>(e), other);
+    });
+  };
   std::vector<Aabb> face_boxes(faces.size());
   float face_extent = 0.0F;
   for (size_t f = 0; f < faces.size(); ++f) {
@@ -464,11 +632,15 @@ size_t count_intersections(const std::vector<Vec3> &positions, const std::vector
   }
   const CenterGrid grid(face_boxes, 0.5F * (face_extent + edge_extent) * 1.001F + 1e-6F);
   size_t count = 0;
-  for (const auto &e : edges) {
+  for (size_t ei = 0; ei < edges.size(); ++ei) {
+    const auto &e = edges[ei];
     const Aabb box = edge_box(positions, e);
     grid.for_each_near(box.center(), [&](int32_t f) {
       const auto &face = faces[static_cast<size_t>(f)];
       if (face_has(face, e[0]) || face_has(face, e[1]) || aabb_gap_sq(box, face_boxes[static_cast<size_t>(f)]) > 0.0F) {
+        return;
+      }
+      if (filter != nullptr && excluded(ei, static_cast<size_t>(f))) {
         return;
       }
       if (segment_hits_triangle(positions[static_cast<size_t>(e[0])], positions[static_cast<size_t>(e[1])],

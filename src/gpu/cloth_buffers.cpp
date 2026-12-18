@@ -237,6 +237,8 @@ ClothBuffers ClothBuffers::upload(Device &device, const ClothModel &model) {
   out.face_slots = static_cast<uint32_t>(gather.face_slots);
   out.tet_count = static_cast<uint32_t>(model.tets.size());
   out.tet_slots = static_cast<uint32_t>(gather.tet_slots);
+  out.stitch_count = static_cast<uint32_t>(model.stitches.size());
+  out.stitch_slots = static_cast<uint32_t>(gather.stitch_slots);
   out.tet_mu = model.tet_mu;
   out.tet_lambda = model.tet_lambda;
   double bulk = 0.0;
@@ -262,6 +264,14 @@ ClothBuffers ClothBuffers::upload(Device &device, const ClothModel &model) {
   out.tets = Buffer::from_ints(device, flatten(model.tets));
   out.tet_dm_inverse = Buffer::from_floats(device, flatten(model.tet_dm_inverse));
   out.tet_weight = Buffer::from_floats(device, model.tet_weight);
+  std::vector<int32_t> stitches;
+  std::vector<float> stitch_data;
+  for (size_t s = 0; s < model.stitches.size(); ++s) {
+    stitches.insert(stitches.end(), {model.stitches[s][0], model.stitches[s][1], model.stitches[s][2], 0});
+    stitch_data.insert(stitch_data.end(), {model.stitch_ratio[s], model.stitch_stiffness[s]});
+  }
+  out.stitches = Buffer::from_ints(device, stitches);
+  out.stitch_data = Buffer::from_floats(device, stitch_data);
   return out;
 }
 

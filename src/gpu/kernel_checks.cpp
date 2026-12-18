@@ -582,6 +582,69 @@ CheckResult check_attachment_gradient(Device &device, uint32_t vertex_count, std
   return result;
 }
 
+// Stitches between random vertices of a jittered sheet (about one per four vertices; ratios 0, 1
+// and between, stiffness 10-1000 N/m, gaps up to 20 cm): the element slots and their gather.
+CheckResult check_stitch_gradient(Device &device, uint32_t vertex_count, std::mt19937 &rng) {
+  CheckResult result;
+  result.kernel = "cloth_gradient";
+  result.variant = "stitches";
+  const int side = std::max(2, static_cast<int>(std::ceil(std::sqrt(static_cast<double>(vertex_count)))));
+  ClothModel model;
+  Status status = make_grid_cloth(side, 0.5F, ClothMaterial{}, model);
+  const size_t n = model.vertex_count();
+  std::uniform_int_distribution<int32_t> pick(0, static_cast<int32_t>(n) - 1);
+  std::uniform_real_distribution<float> unit(0.0F, 1.0F);
+  std::uniform_real_distribution<float> log_k(std::log(10.0F), std::log(1000.0F));
+  std::vector<std::array<int32_t, 3>> stitches;
+  std::vector<float> ratios;
+  while (stitches.size() < std::max<size_t>(1, n / 4)) {
+    const std::array<int32_t, 3> s = {pick(rng), pick(rng), pick(rng)};
+    if (s[0] == s[1] || s[0] == s[2] || s[1] == s[2]) {
+      continue;
+    }
+    stitches.push_back(s);
+    ratios.push_back(stitches.size() % 4 == 0 ? 0.0F : (stitches.size() % 4 == 1 ? 1.0F : unit(rng)));
+  }
+  for (size_t s = 0; s < stitches.size() && status.ok(); s += 8) {
+    const size_t end = std::min(stitches.size(), s + 8);
+    status = add_stitches(
+        model, {stitches.begin() + static_cast<ptrdiff_t>(s), stitches.begin() + static_cast<ptrdiff_t>(end)},
+        {ratios.begin() + static_cast<ptrdiff_t>(s), ratios.begin() + static_cast<ptrdiff_t>(end)},
+        std::exp(log_k(rng)));
+  }
+  if (!status.ok()) {
+    result.error = status.message();
+    return result;
+  }
+  std::uniform_real_distribution<float> jitter(-0.02F, 0.02F);
+  std::vector<Vec3> x = model.rest;
+  for (Vec3 &p : x) {
+    p += Vec3{jitter(rng), jitter(rng), jitter(rng)};
+  }
+  const PhysicsParams params;
+  std::vector<Vec3> cpu;
+  cloth_gradient(model, params, x, x, x, nullptr, cpu);
+  std::vector<Vec3d> reference;
+  cloth_gradient(model, params, widen(x), widen(x), widen(x), nullptr, reference);
+  const ClothBuffers cloth = ClothBuffers::upload(device, model);
+  const Buffer b_x = Buffer::from_vec3(device, x);
+  const Buffer b_gradient(device, static_cast<uint32_t>(n * sizeof(Vec3)));
+  const GradientInputs inputs{&b_x, &b_x, &b_x, {}};
+  result.gpu_ms = timed(device, result, [&](Commands &commands, godot::String &error) {
+    return cloth_gradient(device, commands, cloth, params, inputs, b_gradient, error);
+  });
+  if (result.error.empty()) {
+    result.max_error = max_abs_difference(b_gradient.download_vec3(n), reference);
+    for (const Vec3d &g : reference) {
+      result.max_reference = std::max({result.max_reference, std::fabs(g.x), std::fabs(g.y), std::fabs(g.z)});
+    }
+  }
+  const double cpu_error = max_abs_difference(cpu, reference);
+  result.tolerance = std::max(kFloatErrorFactor * cpu_error, kRoundingTolerance * std::max(1.0, result.max_reference));
+  result.passed = result.error.empty() && result.max_error <= result.tolerance;
+  return result;
+}
+
 // Rays through two jittered sheets (and some past them) against nedo::ray_pick: the same hit,
 // face and vertices; distances and positions to float rounding. The body is the second half of
 // the positions buffer, as a body of a shared solver would be.
@@ -1448,6 +1511,8 @@ std::vector<CheckResult> run_kernel_checks(Device &device, uint32_t vertex_count
   results.push_back(check_deforming_body_planes(device, vertex_count, deform_rng));
   std::mt19937 attach_rng(seed ^ 0x61747463U);
   results.push_back(check_attachment_gradient(device, vertex_count, attach_rng));
+  std::mt19937 stitch_rng(29);
+  results.push_back(check_stitch_gradient(device, vertex_count, stitch_rng));
   results.push_back(check_ray_pick(device, vertex_count, attach_rng));
   std::mt19937 body_rng(seed ^ 0x626f6479U);
   results.push_back(check_body_detection(device, vertex_count, body_rng));

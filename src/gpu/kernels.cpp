@@ -123,7 +123,8 @@ bool cloth_gradient(Device &device, Commands &commands, const ClothBuffers &clot
   const Kernel *terms = gather != nullptr ? device.kernel("contact_terms", error) : nullptr;
   const Kernel *contact_gather = terms != nullptr ? device.kernel("contact_gather", error) : nullptr;
   const Kernel *tet = contact_gather != nullptr ? device.kernel("tet_elasticity", error) : nullptr;
-  if (tet == nullptr) {
+  const Kernel *stitch = tet != nullptr ? device.kernel("stitches", error) : nullptr;
+  if (stitch == nullptr) {
     return false;
   }
   // With collider triangles in DAT the pairs also carry cross contact, whatever the cloth's stiffness.
@@ -172,6 +173,9 @@ bool cloth_gradient(Device &device, Commands &commands, const ClothBuffers &clot
   const TetPush tet_push{cloth.tet_count, cloth.tet_slots, cloth.tet_mu, cloth.tet_lambda};
   commands.dispatch(*tet, {inputs.x, &cloth.tets, &cloth.tet_dm_inverse, &cloth.tet_weight, &cloth.element_slots},
                     &tet_push, sizeof(tet_push), cloth.tet_count);
+  const CountPush stitch_push{cloth.stitch_count, cloth.stitch_slots, {0, 0}};
+  commands.dispatch(*stitch, {inputs.x, &cloth.stitches, &cloth.stitch_data, &cloth.element_slots}, &stitch_push,
+                    sizeof(stitch_push), cloth.stitch_count);
   commands.barrier();
   if (contacts != nullptr) {
     const CountPush gather_push{contacts->vertex_count, 0, {0, 0}};

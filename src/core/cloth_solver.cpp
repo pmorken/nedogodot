@@ -53,6 +53,8 @@ struct FilterPart {
   std::vector<Vec3> rest;
   std::vector<std::array<int32_t, 3>> faces;
   std::vector<std::array<int32_t, 2>> edges;
+  std::vector<std::array<int32_t, 3>> stitches;
+  std::vector<float> stitch_ratio;
   bool volumetric = false;
   int rings = 0;
   float radius = 0.0F;
@@ -61,7 +63,7 @@ struct FilterPart {
   bool operator==(const FilterPart &other) const {
     return volumetric == other.volumetric && rings == other.rings && radius == other.radius &&
            edge_epsilon == other.edge_epsilon && faces == other.faces && edges == other.edges &&
-           rest.size() == other.rest.size() &&
+           stitches == other.stitches && stitch_ratio == other.stitch_ratio && rest.size() == other.rest.size() &&
            std::memcmp(rest.data(), other.rest.data(), rest.size() * sizeof(Vec3)) == 0;
   }
 };
@@ -79,13 +81,16 @@ uint64_t part_hash(const FilterPart &part) {
   h = fnv1a(h, part.rest.data(), part.rest.size() * sizeof(Vec3));
   h = fnv1a(h, part.faces.data(), part.faces.size() * sizeof(part.faces[0]));
   h = fnv1a(h, part.edges.data(), part.edges.size() * sizeof(part.edges[0]));
+  h = fnv1a(h, part.stitches.data(), part.stitches.size() * sizeof(part.stitches[0]));
+  h = fnv1a(h, part.stitch_ratio.data(), part.stitch_ratio.size() * sizeof(float));
   const std::array<float, 4> params{part.volumetric ? 1.0F : 0.0F, static_cast<float>(part.rings), part.radius,
                                     part.edge_epsilon};
   return fnv1a(h, params.data(), sizeof(params));
 }
 
 ContactFilter build_part_filter(const FilterPart &part) {
-  ContactFilter filter = ContactFilter::build(part.faces, part.edges, part.rest.size(), part.rings);
+  ContactFilter filter =
+      ContactFilter::build(part.faces, part.edges, part.rest.size(), part.rings, &part.stitches, &part.stitch_ratio);
   if (part.volumetric && part.radius > 0.0F) {
     // Vertices of the boundary faces query (contact_query_vertices).
     std::vector<uint8_t> on_surface(part.rest.size(), 0);
@@ -154,7 +159,7 @@ private:
 
   static size_t entry_bytes(const FilterPart &part, const ContactFilter &filter) {
     return part.rest.size() * sizeof(Vec3) + part.faces.size() * sizeof(part.faces[0]) +
-           part.edges.size() * sizeof(part.edges[0]) +
+           part.edges.size() * sizeof(part.edges[0]) + part.stitches.size() * (sizeof(part.stitches[0]) + 4) +
            (filter.vt_keys.size() + filter.ee_keys.size()) * sizeof(int64_t);
   }
 
@@ -168,14 +173,15 @@ FilterCache &filter_cache() {
   return cache;
 }
 
-// The bodies of a model (merge_models lays each out as contiguous runs of vertices, faces and
-// edges), renumbered from 0, with each one's first vertex, face and edge. False if the model is not
-// laid out that way.
+// The bodies of a model (merge_models lays each out as contiguous runs of vertices, faces, edges and
+// stitches), renumbered from 0, with each one's first vertex, face and edge. False if the model is
+// not laid out that way.
 bool split_parts(const ClothModel &model, const FilterPart &settings, std::vector<FilterPart> &parts,
                  std::vector<std::array<size_t, 3>> &offsets) {
   const size_t n = model.vertex_count();
   size_t face = 0;
   size_t edge = 0;
+  size_t stitch = 0;
   for (size_t begin = 0; begin < n;) {
     size_t end = n;
     if (!model.component.empty()) {
@@ -207,10 +213,22 @@ bool split_parts(const ClothModel &model, const FilterPart &settings, std::vecto
       }
       part.edges.push_back({e[0] - lo, e[1] - lo});
     }
+    for (; stitch < model.stitches.size() && model.stitches[stitch][0] >= lo && model.stitches[stitch][0] < hi;
+         ++stitch) {
+      std::array<int32_t, 3> s = model.stitches[stitch];
+      for (int32_t &v : s) {
+        if (v < lo || v >= hi) {
+          return false;
+        }
+        v -= lo;
+      }
+      part.stitches.push_back(s);
+      part.stitch_ratio.push_back(model.stitch_ratio[stitch]);
+    }
     parts.push_back(std::move(part));
     begin = end;
   }
-  return face == model.faces.size() && edge == model.edges.size();
+  return face == model.faces.size() && edge == model.edges.size() && stitch == model.stitches.size();
 }
 
 } // namespace
@@ -231,6 +249,8 @@ ContactFilter build_contact_filter(const ClothModel &model, const SolverConfig &
     whole.rest = model.rest;
     whole.faces = model.faces;
     whole.edges = model.edges;
+    whole.stitches = model.stitches;
+    whole.stitch_ratio = model.stitch_ratio;
     parts.push_back(std::move(whole));
     offsets.push_back({0, 0, 0});
   }

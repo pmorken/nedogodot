@@ -139,6 +139,18 @@ void cloth_gradient(const ClothModel &model, const PhysicsParams &params, const 
       gradient[static_cast<size_t>(tet[c])] += e.g[c];
     }
   }
+
+  // Stitches after the base energy, as upstream StitchEnergy adds them.
+  for (size_t s = 0; s < model.stitches.size(); ++s) {
+    const auto &[i, j, k] = model.stitches[s];
+    const T r = T(model.stitch_ratio[s]);
+    const Vec3T<T> force =
+        T(model.stitch_stiffness[s]) *
+        elements::stitch_gap(x[static_cast<size_t>(i)], x[static_cast<size_t>(j)], x[static_cast<size_t>(k)], r);
+    gradient[static_cast<size_t>(i)] += force;
+    gradient[static_cast<size_t>(j)] += -(T(1) - r) * force;
+    gradient[static_cast<size_t>(k)] += -r * force;
+  }
 }
 
 template <typename T>
@@ -213,6 +225,12 @@ EnergyTerms cloth_energy(const ClothModel &model, const PhysicsParams &params, c
       terms[kAttachment] +=
           static_cast<double>(r > T(0) && stretch > r ? k * r * (stretch - T(0.5) * r) : T(0.5) * k * dot(d, d));
     }
+  }
+  for (size_t s = 0; s < model.stitches.size(); ++s) {
+    const auto &[i, j, k] = model.stitches[s];
+    const Vec3T<T> gap = elements::stitch_gap(x[static_cast<size_t>(i)], x[static_cast<size_t>(j)],
+                                              x[static_cast<size_t>(k)], T(model.stitch_ratio[s]));
+    terms[kStitch] += static_cast<double>(T(0.5) * T(model.stitch_stiffness[s]) * dot(gap, gap));
   }
   return terms;
 }

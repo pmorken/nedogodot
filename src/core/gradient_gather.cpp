@@ -9,7 +9,8 @@ GradientGather build_gradient_gather(const ClothModel &model) {
   GradientGather out;
   out.face_slots = 3 * model.faces.size();
   out.tet_slots = out.face_slots + 4 * model.hinges.size();
-  out.slot_count = out.tet_slots + 4 * model.tets.size();
+  out.stitch_slots = out.tet_slots + 4 * model.tets.size();
+  out.slot_count = out.stitch_slots + 3 * model.stitches.size();
   std::vector<int32_t> count(n, 0);
   for (const auto &face : model.faces) {
     for (const int32_t v : face) {
@@ -23,6 +24,11 @@ GradientGather build_gradient_gather(const ClothModel &model) {
   }
   for (const auto &tet : model.tets) {
     for (const int32_t v : tet) {
+      ++count[static_cast<size_t>(v)];
+    }
+  }
+  for (const auto &stitch : model.stitches) {
+    for (const int32_t v : stitch) {
       ++count[static_cast<size_t>(v)];
     }
   }
@@ -51,13 +57,20 @@ GradientGather build_gradient_gather(const ClothModel &model) {
       out.slots[static_cast<size_t>(cursor[v]++)] = static_cast<int32_t>(out.tet_slots + 4 * t + c);
     }
   }
+  for (size_t s = 0; s < model.stitches.size(); ++s) {
+    for (size_t c = 0; c < 3; ++c) {
+      const auto v = static_cast<size_t>(model.stitches[s][c]);
+      out.slots[static_cast<size_t>(cursor[v]++)] = static_cast<int32_t>(out.stitch_slots + 3 * s + c);
+    }
+  }
   return out;
 }
 
 void element_gradients(const ClothModel &model, const std::vector<Vec3> &x, std::vector<Vec3> &slots) {
   const size_t face_slots = 3 * model.faces.size();
   const size_t tet_slots = face_slots + 4 * model.hinges.size();
-  slots.assign(tet_slots + 4 * model.tets.size(), Vec3{});
+  const size_t stitch_slots = tet_slots + 4 * model.tets.size();
+  slots.assign(stitch_slots + 3 * model.stitches.size(), Vec3{});
   // Tet boundary faces (zero area) have no cloth stretching: their slots stay zero.
   double bulk = 0.0;
   double slope = 0.0;
@@ -93,6 +106,16 @@ void element_gradients(const ClothModel &model, const std::vector<Vec3> &x, std:
     for (size_t c = 0; c < 4; ++c) {
       slots[tet_slots + 4 * t + c] = e.g[c];
     }
+  }
+  for (size_t s = 0; s < model.stitches.size(); ++s) {
+    const auto &[i, j, k] = model.stitches[s];
+    const float r = model.stitch_ratio[s];
+    const Vec3 force =
+        model.stitch_stiffness[s] *
+        elements::stitch_gap(x[static_cast<size_t>(i)], x[static_cast<size_t>(j)], x[static_cast<size_t>(k)], r);
+    slots[stitch_slots + 3 * s] = force;
+    slots[stitch_slots + 3 * s + 1] = -(1.0F - r) * force;
+    slots[stitch_slots + 3 * s + 2] = -r * force;
   }
 }
 

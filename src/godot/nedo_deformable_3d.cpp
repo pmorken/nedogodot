@@ -629,6 +629,12 @@ int NedoDeformable3D::count_self_intersections() const {
   if (model_.vertex_count() == 0) {
     return 0;
   }
+  if (!model_.stitches.empty()) {
+    // Stitched vertices count as one (a closed seam is no intersection), as in the contact filter.
+    const nedo::ContactFilter filter = nedo::ContactFilter::build(model_.faces, model_.edges, model_.vertex_count(), 1,
+                                                                  &model_.stitches, &model_.stitch_ratio);
+    return static_cast<int>(nedo::count_intersections(simulated_positions(), model_.faces, model_.edges, &filter));
+  }
   return static_cast<int>(nedo::count_intersections(simulated_positions(), model_.faces, model_.edges));
 }
 

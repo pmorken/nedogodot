@@ -49,6 +49,15 @@ struct ClothModel {
   // exclusions (SolverConfig::rest_exclusion_radius) apply only within a body.
   std::vector<int32_t> component;
 
+  // Stitches (upstream energy/stitch.py StitchEnergy, not part of the base energy): stitch s pulls
+  // vertex i onto the point x_j + r (x_k - x_j) of the segment (j, k), energy
+  // 0.5 k |x_i - x_j - r (x_k - x_j)|^2, with (i, j, k) = stitches[s], r = stitch_ratio[s] in
+  // [0, 1] and k = stitch_stiffness[s] (N/m). They also change the contact filter
+  // (ContactFilter::build): stitched vertices count as one.
+  std::vector<std::array<int32_t, 3>> stitches;
+  std::vector<float> stitch_ratio;
+  std::vector<float> stitch_stiffness;
+
   [[nodiscard]] size_t vertex_count() const { return rest.size(); }
   [[nodiscard]] bool is_volumetric() const { return !tets.empty(); }
   // Edges of the network's mesh graph.
@@ -57,8 +66,23 @@ struct ClothModel {
   }
 };
 
-// Builds a cloth model. `pinned` may be empty (no pins) or have one entry per vertex.
+// A triangle's rest shape in a sewing pattern: its corners' 2D positions (u0, v0, u1, v1, u2, v2), in
+// metres. Only lengths and angles count (a pattern may be mirrored or turned).
+using PatternTriangle = std::array<float, 6>;
+
+// Builds a cloth model. `pinned` may be empty (no pins) or have one entry per vertex. With
+// `pattern` (one triangle per face) each face takes its rest shape, area and mass from the
+// pattern instead of from `rest`, and each edge its rest length (the mean of its faces': a seam
+// welded from two panels may differ slightly); `rest` is then only where the cloth starts. Bending
+// rests flat either way, as upstream.
 Status build_cloth_model(const std::vector<Vec3> &rest, const std::vector<std::array<int32_t, 3>> &faces,
-                         const std::vector<uint8_t> &pinned, const ClothMaterial &material, ClothModel &out);
+                         const std::vector<uint8_t> &pinned, const ClothMaterial &material, ClothModel &out,
+                         const std::vector<PatternTriangle> *pattern = nullptr);
+
+// Adds stitches to `model` (see ClothModel::stitches), all of stiffness `stiffness`. Fails, adding
+// none, when an index is out of range, a ratio is outside [0, 1], a stitch pulls a vertex onto
+// itself, or the stiffness is negative or not finite.
+Status add_stitches(ClothModel &model, const std::vector<std::array<int32_t, 3>> &stitches,
+                    const std::vector<float> &ratios, float stiffness);
 
 } // namespace nedo

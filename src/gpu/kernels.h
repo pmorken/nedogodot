@@ -55,7 +55,7 @@ struct GradientInputs {
   const Buffer *attach_data = nullptr; // 2 vec4 per attached vertex: target, stiffness; reach, 0, 0, 0
 };
 
-// GPU nedo::cloth_gradient: dispatches stretching and bending into the element slots and (with
+// GPU nedo::cloth_gradient: dispatches stretching, bending, tets and stitches into the element slots and (with
 // contacts) the self-contact forces into the contact slots, a barrier, then the per-vertex sum into
 // `gradient` (vec3[N]). The caller adds a barrier before reading `gradient` in a later dispatch.
 bool cloth_gradient(Device &device, Commands &commands, const ClothBuffers &cloth, const PhysicsParams &params,

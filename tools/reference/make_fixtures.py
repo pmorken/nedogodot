@@ -1195,6 +1195,87 @@ def make_attachment_fixture(out_dir: Path) -> None:
     )
 
 
+def stitched_panels():
+    """Two 5 x 4 panels side by side, 10 cm apart, and stitches from the first's right column to
+    the second's left column: end-point stitches (ratio 0 and 1, one chaining three vertices into
+    a group) and stitches inside edges."""
+    rest_a, faces_a = grid_mesh(5, 4, size=0.3)
+    rest = torch.cat((rest_a, rest_a + torch.tensor([0.4, 0.0, 0.0])))
+    faces = torch.cat((faces_a, faces_a + len(rest_a)))
+    b = len(rest_a)
+    stitches = [
+        (4, b + 0, b + 5),  # ratio 0: onto b + 0
+        (9, b + 0, b + 5),  # ratio 1: onto b + 5
+        (14, b + 5, b + 10),  # inside the edge (b + 5, b + 10)
+        (19, b + 10, b + 15),  # inside the edge (b + 10, b + 15)
+        (b + 1, 4, 3),  # ratio 0: chains b + 1 into the group of 4 and b + 0
+        (b + 16, 18, 19),  # inside an edge of the first panel
+    ]
+    ratios = [0.0, 1.0, 0.5, 0.3, 0.0, 0.75]
+    return rest, faces, np.array(stitches, np.int64), np.array(ratios, np.float32)
+
+
+def make_stitch_fixture(out_dir: Path) -> None:
+    """Upstream StitchEnergy (energy/stitch.py) on stitched panels moved at random, and upstream
+    stitch_contact_filter_keys (collision/topology.py) for 1 and 2 rings."""
+    wp.init()
+    stitch = upstream.module("energy.stitch")
+    topology = upstream.module("collision.topology")
+    rest, faces, stitches, ratios = stitched_panels()
+    model, _ = build_cloth_model(rest, faces)
+    rng = np.random.default_rng(23)
+    x = (model.rest.numpy() + rng.normal(0, 0.05, model.rest.shape)).astype(np.float32)
+    # A few more stitches at random ratios for the energy only.
+    extra = np.stack([rng.choice(len(x), 3, replace=False) for _ in range(12)]).astype(np.int64)
+    energy_stitches = np.concatenate((stitches, extra))
+    energy_ratios = np.concatenate((ratios, rng.uniform(0, 1, len(extra)).astype(np.float32)))
+    stiffness = 100.0
+    values = wp.zeros(2, dtype=float, device=DEVICE)
+    gradient = wp.zeros(len(x), dtype=wp.vec3, device=DEVICE)
+    wp.launch(
+        stitch._stitch_constraints,
+        len(energy_stitches),
+        device=DEVICE,
+        inputs=[
+            _wp(x, wp.vec3),
+            wp.array(energy_stitches, dtype=wp.int64, device=DEVICE),
+            _wp(energy_ratios),
+            stiffness,
+            wp.zeros(0, dtype=wp.int64, device=DEVICE),
+            wp.zeros(0, dtype=wp.vec3, device=DEVICE),
+            0.0,
+            values,
+            gradient,
+        ],
+    )
+    filters = {}
+    edge_count = len(model.edges)
+    for rings in (1, 2):
+        vt, ee = topology.stitch_contact_filter_keys(
+            model.faces, model.edges, len(model.rest), rings, torch.as_tensor(stitches), torch.as_tensor(ratios)
+        )
+        a, b = (ee // edge_count).numpy(), (ee % edge_count).numpy()
+        canonical = np.unique(np.minimum(a, b) * edge_count + np.maximum(a, b))
+        filters[f"filter{rings}.vt"] = np.stack((vt.numpy() // 2**31, vt.numpy() % 2**31), 1)
+        filters[f"filter{rings}.ee"] = np.stack((canonical // 2**31, canonical % 2**31), 1)
+    nta.save(
+        out_dir / "stitches.nta",
+        {
+            **filters,
+            "rest": model.rest,
+            "faces": model.faces,
+            "stitches": stitches.astype(np.int32),
+            "ratios": ratios,
+            "energy.stitches": energy_stitches.astype(np.int32),
+            "energy.ratios": energy_ratios,
+            "energy.stiffness": [stiffness],
+            "energy.x": x,
+            "expected.value": values.numpy()[:1],
+            "expected.gradient": gradient.numpy(),
+        },
+    )
+
+
 def main() -> None:
     out_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else REPO_ROOT / "tests" / "fixtures"
     torch.manual_seed(0)
@@ -1209,6 +1290,7 @@ def main() -> None:
     make_body_dat_fixture(out_dir)
     make_deforming_body_dat_fixture(out_dir)
     make_attachment_fixture(out_dir)
+    make_stitch_fixture(out_dir)
     for path in sorted(out_dir.glob("*.nta")):
         print(f"{path.relative_to(REPO_ROOT)}  {path.stat().st_size} bytes")
 

@@ -11,6 +11,8 @@
 //                                                         (replaces stretching and bending)
 //        + sum_a 0.5 * k_a |x_(v_a) - target_a|^2         attachment springs (compliant pins,
 //                                                         grabbing; not part of upstream NeDO)
+//        + sum_s 0.5 * k_s |x_i - x_j - r_s (x_k - x_j)|^2  stitches (upstream StitchEnergy,
+//                                                         ClothModel::stitches)
 #pragma once
 
 #include <array>
@@ -83,6 +85,7 @@ enum EnergyTerm : int {
   kClothFriction,
   kTetElasticity, // not one of upstream's 8 cloth terms (TetEnergy adds it on top)
   kAttachment,    // attachment springs (not upstream)
+  kStitch,        // stitches (upstream StitchEnergy, on top of the base energy)
   kTermCount
 };
 using EnergyTerms = std::array<double, kTermCount>;

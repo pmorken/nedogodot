@@ -24,7 +24,9 @@ struct ClothBuffers {
   uint32_t face_slots = 0;    // first hinge slot
   uint32_t tet_count = 0;
   uint32_t tet_slots = 0; // first tet slot
-  float tet_mu = 0.0F;    // Lame parameters (Stable Neo-Hookean)
+  uint32_t stitch_count = 0;
+  uint32_t stitch_slots = 0; // first stitch slot
+  float tet_mu = 0.0F;       // Lame parameters (Stable Neo-Hookean)
   float tet_lambda = 0.0F;
   float mu = 0.0F;            // material.tri_ke
   float bulk = 0.0F;          // tri_ka + tri_ke
@@ -40,11 +42,13 @@ struct ClothBuffers {
   Buffer bending_weight; // float[H]
   Buffer vertex_mass;    // float[N]
   Buffer gather_offsets; // int[N + 1]
-  Buffer gather_slots;   // int[3F + 4H + 4T]
-  Buffer element_slots;  // vec3[3F + 4H + 4T], scratch written by the stretching / bending / tet kernels
+  Buffer gather_slots;   // int[3F + 4H + 4T + 3S]
+  Buffer element_slots;  // vec3[3F + 4H + 4T + 3S], scratch written by the element kernels
   Buffer tets;           // ivec4[T]
   Buffer tet_dm_inverse; // float[9T], row-major
   Buffer tet_weight;     // float[T]: rest volume times stiffness scale
+  Buffer stitches;       // ivec4[S]: i, j, k, 0
+  Buffer stitch_data;    // vec2[S]: ratio, stiffness
 
   static ClothBuffers upload(Device &device, const ClothModel &model);
 };

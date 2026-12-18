@@ -54,8 +54,13 @@ struct ContactFilter {
   void exclude(const ContactPairs &pairs);
 
   // rings = 1 excludes only pairs sharing a vertex; rings = 2 also excludes 1-ring neighbours, etc.
+  // With stitches (ClothModel::stitches and their ratios; upstream stitch_contact_filter_keys)
+  // vertices stitched end to end (ratio 0 or 1) count as one, and a vertex stitched inside an
+  // edge counts as a vertex of that edge and of its faces, so a seam is not a contact.
   static ContactFilter build(const std::vector<std::array<int32_t, 3>> &faces,
-                             const std::vector<std::array<int32_t, 2>> &edges, size_t vertex_count, int rings);
+                             const std::vector<std::array<int32_t, 2>> &edges, size_t vertex_count, int rings,
+                             const std::vector<std::array<int32_t, 3>> *stitches = nullptr,
+                             const std::vector<float> *ratios = nullptr);
 };
 
 struct DetectionInput {
@@ -87,9 +92,12 @@ void detect_contacts(const DetectionInput &input, ContactPairs &out, const Paral
 void detect_contacts_brute_force(const DetectionInput &input, ContactPairs &out);
 
 // Counts (edge, triangle) pairs that cross strictly (sharing no vertex): touching or grazing
-// within float precision is not counted. Zero means intersection-free.
+// within float precision is not counted. Zero means intersection-free. With `filter` (a stitched
+// model's, ContactFilter::build with its stitches and 1 ring) an edge and a triangle also count as
+// sharing a vertex when the filter excludes the edge with one of the triangle's: stitched
+// vertices count as one, so a closed seam is not an intersection. `edges` must then be sorted.
 size_t count_intersections(const std::vector<Vec3> &positions, const std::vector<std::array<int32_t, 3>> &faces,
-                           const std::vector<std::array<int32_t, 2>> &edges);
+                           const std::vector<std::array<int32_t, 2>> &edges, const ContactFilter *filter = nullptr);
 
 // Counts strict crossings (as count_intersections) between two meshes: edges of `a` through faces
 // of `b` and edges of `b` through faces of `a`. For checking that a collider is clear of cloth.
