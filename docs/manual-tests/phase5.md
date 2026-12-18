@@ -47,3 +47,15 @@ through the GPU diagnostics and a measurement.
 | 19 | Press X (collider off), wait, then X again. | Off: the sleeve falls through the arm but stays attached at the shoulder; the pad stays on the hand. On again: as in chunk 3 (the arm waits until clear of the sleeve, then pushes it out). | ✅ |
 | 20 | Press Space (restart), then C a few times. | The sleeve and pad start over on the arm. At each cut the pad jumps with the hand, whole and on its spot (never on another side of the hand), and the sleeve's shoulder end jumps with the shoulder; if the new pose crosses the sleeve, the sleeve may drop off the forearm and hang from the shoulder (the arm waits outside DAT while it crosses, as in test 14). No warnings or errors in the output. | ✅ |
 | 21 | Run `python tools/check.py` (editor closed). | Every step ok. | ✅ |
+
+## Chunk 5: garments (stitches, rest from UVs)
+
+| # | Step | Expected | Pass? |
+|---|------|----------|-------|
+| 22 | Open **Panel Sewing**. | Left: four flat red panels around a dress form are drawn together within a fraction of a second into a flared skirt, which drops a few centimetres and rests on the form's hips (the waistband just below the narrow waist). The status line shows 84 stitches and a widest gap of about 1 mm once sewn. The seams look closed, with no panel edge showing through its neighbour. HUD: 0 self-intersections. | |
+| 23 | Watch the right side. | The blue straight tube (rest from UVs) flares out into a skirt shape, its hem much wider than its waistband, and hangs in folds from its waist on the second form. | |
+| 24 | Press U, then U again. | U (rest from its 3D shape): the tube starts over and stays a straight tube around the form. U again: it flares out again. | |
+| 25 | Press T a few times (each restarts the sewing), watching the status line. | 1000 N/m: the seams close to about 0.1 mm. 10 N/m: the panels still close in a fraction of a second, but the seams stay about 1 cm open (the skirt's tension against the weak stitches), visibly gaping; the skirt still rests on the hips. 100 N/m: as in test 22. No self-intersections in any. | |
+| 26 | Drag the skirt's hem down and to the side with the mouse, then let go. | The skirt stretches and swings back; the seams stay closed (the gap stays a few millimetres at most). | |
+| 27 | Press B (CPU backend), watch a sewing (Space), then B again. | The same on the CPU, much slower; no errors in the output. | |
+| 28 | Run `python tools/check.py` (editor closed). | Every step ok. | |

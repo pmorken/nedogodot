@@ -196,6 +196,36 @@ then on holds each to that point as the body moves.
 - Targets are the collider's surface at the end of each substep (upstream takes them from the DAT
   copy, which differs only while the copy is held back).
 
+## Garments: rest_from_uv and stitches
+
+Two ways to make a garment from a sewing pattern, both on `NedoCloth3D` (group *Garment*):
+
+- **A garment modelled in 3D, its UVs the pattern (`rest_from_uv`):** each triangle's rest shape
+  is its UV triangle times `uv_scale` (metres per UV unit) instead of its shape in the mesh, so the
+  cloth keeps the pattern's proportions however carelessly the 3D shape was modelled: a straight
+  tube whose UVs are a flared skirt's pattern hangs flared. Vertices split only by UV seams are
+  welded (by position, as always), so a seam is exact and needs no stitches. Only lengths and
+  angles of the UV triangles count (they may be mirrored or turned, and panels may lie anywhere in
+  UV space); the node's scale is not applied to them. Bending still rests flat, as upstream.
+- **Panels that start apart (`stitches`):** pairs of points in the mesh's space. The first point
+  of each pair is taken to the nearest simulated vertex, the second to the nearest point of an edge
+  not touching that vertex (within 1% of an end, the end itself), and a stitch pulls the vertex onto
+  that point with `stitch_stiffness` N/m (upstream's StitchEnergy; 100 by default, upstream uses
+  10 to 1000). The skirt's tension holds a seam open by about tension / stiffness: in the
+  `panel_sewing` rig about 1 cm at 10 N/m, 1 mm at 100 and 0.1 mm at 1000. Points more than 5 mm from the
+  mesh give a warning. Stitched vertices are not contacts (upstream's stitch contact filter: a
+  vertex stitched onto a vertex counts as that vertex, one stitched inside an edge as a vertex of
+  that edge and its faces), so a closing seam is not pushed apart, and `count_self_intersections`
+  does not count a closed seam. `get_stitch_count()` and `get_max_stitch_gap()` (metres; on the
+  GPU a read back) tell how the sewing goes. Changing `stitch_stiffness` keeps the simulation;
+  changing `stitches` rebuilds it.
+- A stitched garment shares a solver with other bodies like any cloth.
+- `tools/examples/make_garments.py` writes the examples used by the `panel_sewing` rig: a dress
+  form, a skirt in four panels with its stitches, and the flared tube.
+- **Cost:** in `panel_sewing.tscn` the 924-vertex skirt takes about 18-21 ms per tick on the GPU
+  (5 substeps, 8 iterations, wall time with a read back) while sewing and hanging on the dress form
+  (its 1,632 triangles in contact and DAT); the stitches themselves are one small dispatch.
+
 ## Thin and fast colliders: colliders_in_dat
 
 With `colliders_in_dat` (on by default), the triangles of box, concave and convex polygon shapes

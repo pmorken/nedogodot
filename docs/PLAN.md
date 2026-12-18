@@ -140,7 +140,8 @@ real time on the CPU.
   defaults to 1 ring, which protects every non-adjacent pair, and exposes `self_contact_filter_rings`.
   The core keeps upstream's default for the golden tests.
 - *Bending has no rest angle upstream* (energy is measured from flat), so cloth with a curved rest
-  shape relaxes towards flat. Revisit for garments in Phase 5.
+  shape relaxes towards flat. Revisited for garments in Phase 5: kept flat (a garment's pattern is
+  flat; its 3D shape comes from the seams and the body).
 - *CPU cost* is dominated by the network: about 2.2 ms per iteration per 1K vertices with
   WorkerThreadPool. Rigs with 400–500 vertices run at about 20–45 ms per frame at 5 substeps.
 
@@ -1206,6 +1207,37 @@ the skinned-arm rig shows no penetration at the elbow.
 5. Garments: UV rest with welded seams; stitch energy (CPU, GPU, golden); the stitch contact filter
    (golden), cached per body as the contact filter is; `set_stitches`; the garment generator. Rig
    `panel_sewing.tscn`.
+   *Done:* `build_cloth_model` takes an optional pattern (a 2D triangle per face, `PatternTriangle`):
+   each face's rest shape matrix, area and mass come from it (in a frame that makes a mirrored
+   triangle the same shape), each edge's rest length is the mean of its faces' (a welded seam may
+   differ slightly) and bending weights use it; `rest` is then only the starting placement (no
+   other part of the solver reads it). Stitches live in the model (`ClothModel::stitches`, ratio and
+   stiffness per stitch, so merged bodies keep their own; `add_stitches` validates them) and
+   `merge_models` shifts them like faces. Energy and gradient as upstream's StitchEnergy, after the
+   base energy; on the GPU each stitch writes 3 element slots after the tets' (`stitches.glsl`), so
+   the per-vertex gather sums them in the CPU's order and no float atomics are needed.
+   `ContactFilter::build` takes the stitches (upstream `stitch_contact_filter_keys`: end-to-end
+   stitched vertices grouped, mid-edge ones added to the edge's and its faces' vertex sets); the
+   solver's filter cache keys on them and splits them per body. `count_intersections` takes such
+   a filter so that a closed seam (two panels' edges on top of each other, about 66 edge-face
+   crossings in the skirt) is not counted; `count_self_intersections` uses it for stitched
+   models. `NedoCloth3D`: `rest_from_uv`, `uv_scale`, `stitches` (pairs of points in mesh space,
+   placed on the nearest vertex and the nearest point of an edge not touching it, snapped to an
+   end within 1%: welding renumbers the vertices and importers may reorder them, so points, not
+   indices),
+   `stitch_stiffness` (a change keeps the state), `get_stitch_count`, `get_max_stitch_gap`.
+   `tools/examples/make_garments.py`: a dress form, a four-panel skirt with stitches, the skirt as
+   a straight tube whose UVs are the flared pattern (JSON; `rigs/common/garment.gd` loads them).
+   Tests: `test_stitches.cpp` (golden energy and gradient against upstream's warp kernel and the
+   filter against `stitch_contact_filter_keys` for 1 and 2 rings, `stitches.nta`; finite
+   differences; the gather bit for bit; the solver's filter alone and merged; errors; a flat panel's
+   pattern rest against its 3D rest, turned and mirrored; mean edge lengths; the seam-aware
+   intersection count); GPU kernel check `cloth_gradient / stitches` and step check `stitched
+   layers, adaptive, self-contact, pins` (the layers' borders stitched 6 mm apart);
+   `test_garments.gd` and its GPU twin (the panels sewn into a skirt that rests on the dress form's
+   hips, no self-intersections; the tube's hem at the pattern's length with rest_from_uv and the
+   tube's without, within 4%; a skirt sharing a solver with a sheet; stiffness and stitch changes at
+   run time; a mesh without UVs; properties). Rig `panel_sewing.tscn`, `measure/garments.gd`.
 6. Character rig and exit: the CC0 character and a dance loop, a dress and a jacket, HUD; a row in
    the scene benchmark; tuning (iterations, contact radii) against the exit target.
 
@@ -1248,6 +1280,21 @@ the skinned-arm rig shows no penetration at the elbow.
   DAT:* the 60-vertex pad on the skinned arm's hand (15 iterations) took 3.5 ms per tick on the
   CPU and 6.6 ms of GPU time (the GPU's cost per dispatch dominates at this size); in DAT with the
   arm (1,034 vertices, 2,064 triangles in its contact mesh) it took 7.9 ms on the CPU.
+- *Stitched panels close in a fraction of a second at any upstream stiffness, and the seam's gap
+  is the garment's tension over the stiffness:* the four skirt panels (924 vertices, 30 cm from
+  the axis, 84 end-to-end stitches) close within 0.1 s at 10, 100 and 1000 N/m (the cloth is
+  light: 0.14 kg for the skirt), and then hang on the dress form with the seams 11, 1.0 and 0.1 mm
+  open, without self-intersections. A first mannequin with one column for the legs could not hold
+  a skirt (below the hips it narrows again); garments need a body that holds them (a waist
+  narrower than the hips, shoulders) or attachments. GPU per tick (5 substeps, 8 iterations, wall
+  time with a read back): 18 ms sewing, 21 ms hanging on the form, against 9.8 ms for the panels
+  falling unstitched; the flared tube hanging in folds from pins 18 ms. The stitches' own kernel is
+  one dispatch of 84 threads; the difference is contact with the form (1,632 triangles) and in the
+  folds. CPU: 160 / 100 ms.
+- *A pattern rest keeps a carelessly modelled garment's proportions:* the straight tube (12.5 cm
+  radius) with the flared pattern as its UVs hangs with its hem at 1.88 m, the pattern's 1.885 m
+  (the tube's own 0.785 m without rest_from_uv), folding in on itself as a hanging flared skirt
+  does.
 - *Every mesh collider's contact planes cost GPU time per substep:* 0.3-0.8 ms per dispatch for 8K
   cloth vertices near a 5K-50K triangle mesh, deforming or not, so a proxy of 5-10K triangles is
   the sensible default for characters (an open question below).
