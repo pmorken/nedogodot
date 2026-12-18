@@ -53,8 +53,8 @@ through the GPU diagnostics and a measurement.
 | # | Step | Expected | Pass? |
 |---|------|----------|-------|
 | 22 | Open **Panel Sewing**. | Left: four flat red panels around a dress form are drawn together within a fraction of a second into a flared skirt, which drops a few centimetres and rests on the form's hips (the waistband just below the narrow waist). The status line shows 84 stitches and a widest gap of about 1 mm once sewn. The seams look closed, with no panel edge showing through its neighbour. HUD: 0 self-intersections. | |
-| 23 | Watch the right side. | The blue straight tube (rest from UVs) flares out into a skirt shape, its hem much wider than its waistband, and hangs in folds from its waist on the second form. | |
-| 24 | Press U, then U again. | U (rest from its 3D shape): the tube starts over and stays a straight tube around the form. U again: it flares out again. | |
+| 23 | Watch the right side. | The blue straight tube (rest from UVs) closes its waistband onto the second form's waist within a fraction of a second, drops a few centimetres onto the hips and stays there, its hem flaring out wider than its waistband and hanging in folds. | |
+| 24 | Press U, then U again. | U (rest from its 3D shape): the tube starts over, keeps its straight shape (wider than the form's hips) and slides down off the form to the floor. U again: it starts over and stays on the form as in test 23. | |
 | 25 | Press T a few times (each restarts the sewing), watching the status line. | 1000 N/m: the seams close to about 0.1 mm. 10 N/m: the panels still close in a fraction of a second, but the seams stay about 1 cm open (the skirt's tension against the weak stitches), visibly gaping; the skirt still rests on the hips. 100 N/m: as in test 22. No self-intersections in any. | |
 | 26 | Drag the skirt's hem down and to the side with the mouse, then let go. | The skirt stretches and swings back; the seams stay closed (the gap stays a few millimetres at most). | |
 | 27 | Press B (CPU backend), watch a sewing (Space), then B again. | The same on the CPU, much slower; no errors in the output. | |

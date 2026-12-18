@@ -1227,7 +1227,11 @@ the skinned-arm rig shows no penetration at the elbow.
    indices),
    `stitch_stiffness` (a change keeps the state), `get_stitch_count`, `get_max_stitch_gap`.
    `tools/examples/make_garments.py`: a dress form, a four-panel skirt with stitches, the skirt as
-   a straight tube whose UVs are the flared pattern (JSON; `rigs/common/garment.gd` loads them).
+   a straight tube (20 cm radius, clear of the form's hips) whose UVs are the flared pattern (JSON;
+   `rigs/common/garment.gd` loads them). Found in manual testing: the tube was first modelled at
+   the waistband's 12.5 cm, through the form's 18 cm hips; starting inside the collider it fell
+   through it (the tests had pinned it, without the form). A garment must start clear of the body;
+   `test_garments.gd` now also hangs the tube on the form unpinned.
    Tests: `test_stitches.cpp` (golden energy and gradient against upstream's warp kernel and the
    filter against `stitch_contact_filter_keys` for 1 and 2 rings, `stitches.nta`; finite
    differences; the gather bit for bit; the solver's filter alone and merged; errors; a flat panel's
@@ -1291,10 +1295,11 @@ the skinned-arm rig shows no penetration at the elbow.
   falling unstitched; the flared tube hanging in folds from pins 18 ms. The stitches' own kernel is
   one dispatch of 84 threads; the difference is contact with the form (1,632 triangles) and in the
   folds. CPU: 160 / 100 ms.
-- *A pattern rest keeps a carelessly modelled garment's proportions:* the straight tube (12.5 cm
-  radius) with the flared pattern as its UVs hangs with its hem at 1.88 m, the pattern's 1.885 m
-  (the tube's own 0.785 m without rest_from_uv), folding in on itself as a hanging flared skirt
-  does.
+- *A pattern rest keeps a carelessly modelled garment's proportions:* the straight tube (20 cm
+  radius) with the flared pattern as its UVs hangs from pins with its hem at the pattern's 1.885 m
+  (within 4%; the tube's own 1.26 m without rest_from_uv), folding in on itself as a hanging
+  flared skirt does. Unpinned on the dress form its waistband closes from 20 to 13.5 cm and rests
+  on the form; without rest_from_uv the tube slides off.
 - *Every mesh collider's contact planes cost GPU time per substep:* 0.3-0.8 ms per dispatch for 8K
   cloth vertices near a 5K-50K triangle mesh, deforming or not, so a proxy of 5-10K triangles is
   the sensible default for characters (an open question below).
