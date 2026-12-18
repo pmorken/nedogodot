@@ -5,6 +5,7 @@ extends NedoTestCase
 
 const WAIST_RADIUS := 0.125  # make_garments.py: the sewn waistband's radius
 const HEM_RADIUS := 0.30  # and the flared hem's
+const TUBE_RADIUS := 0.20  # the flared tube as modelled (clear of the dress form's hips)
 
 
 func _skirt() -> NedoCloth3D:
@@ -93,7 +94,7 @@ func test_panels_are_sewn_into_a_skirt_that_stays_on_the_mannequin() -> void:
 
 
 ## A straight tube whose UVs are a flared pattern: with rest_from_uv its hem takes the pattern's
-## length (2 pi HEM_RADIUS), without it keeps the tube's (2 pi WAIST_RADIUS).
+## length (2 pi HEM_RADIUS), without it keeps the tube's (2 pi TUBE_RADIUS).
 func test_a_tube_with_a_flared_pattern_hangs_flared() -> void:
 	for rest_from_uv in [false, true]:
 		var tube := _tube(rest_from_uv)
@@ -102,12 +103,32 @@ func test_a_tube_with_a_flared_pattern_hangs_flared() -> void:
 		var pinned := tube.pin_vertices_in_box(AABB(Vector3(-1, 1.095, -1), Vector3(2, 0.01, 2)))
 		check(pinned > 0, "the waistband is pinned")
 		check(tube.simulate_steps(150), tube.get_last_error())
-		var expected := TAU * (HEM_RADIUS if rest_from_uv else WAIST_RADIUS)
+		var expected := TAU * (HEM_RADIUS if rest_from_uv else TUBE_RADIUS)
 		var length := _loop_length(tube, hem)
 		check(
 			absf(length - expected) < 0.04 * expected,
 			"rest_from_uv %s: hem %.3f m, expected %.3f" % [rest_from_uv, length, expected]
 		)
+		check_eq(tube.count_self_intersections(), 0, "self-intersections")
+		tube.free()
+
+
+## The tube on the dress form, not pinned: with rest_from_uv its waistband closes from the tube's
+## 20 cm to the pattern's 12.5 cm and rests on the form; without, the tube slides off over the hips.
+func test_a_tube_rests_on_the_form_only_with_its_pattern_rest() -> void:
+	NedoGarment.add_mannequin(add_to_tree(Node3D.new()))
+	for rest_from_uv in [true, false]:
+		var tube := _tube(rest_from_uv)
+		add_to_tree(tube)
+		var waist := _ring(tube, true)
+		check(tube.simulate_steps(300), tube.get_last_error())  # 1 s
+		var y := tube.get_simulated_positions()[waist[0]].y
+		var radius := _mean_radius(tube, waist, Vector3.ZERO)
+		if rest_from_uv:
+			check(y > 0.95 and y < 1.1, "the waistband rests on the form: y %.3f" % y)
+			check(absf(radius - WAIST_RADIUS) < 0.02, "waistband radius %.3f" % radius)
+		else:
+			check(y < 0.7, "the tube slid off the form: y %.3f" % y)
 		check_eq(tube.count_self_intersections(), 0, "self-intersections")
 		tube.free()
 

@@ -15,8 +15,10 @@ y = 0, its waist at y = 1.08.
   skirt_panels.json   a flared skirt as four flat trapezoid panels hanging 30 cm from the
                       mannequin's axis, apart; stitches sew each panel's side to the next one's
                       (upstream's "unseen stitching" case, with panels instead of a dress)
-  flared_tube.json    the same skirt modelled carelessly in 3D as a straight tube (12.5 cm radius),
-                      one UV seam, its UVs the flared pattern: with rest_from_uv it hangs flared
+  flared_tube.json    the same skirt modelled carelessly in 3D as a straight tube (20 cm radius,
+                      clear of the form's hips), one UV seam, its UVs the flared pattern: with
+                      rest_from_uv its waistband closes onto the form's waist and it hangs flared;
+                      without, it stays a tube too wide to stay on
 """
 
 from __future__ import annotations
@@ -59,6 +61,7 @@ PANEL_ROWS = 21
 PANEL_COLUMNS = 11
 TUBE_COLUMNS = 40
 TUBE_ROWS = 21
+TUBE_RADIUS = 0.20  # the tube as modelled: clear of the dress form's hips (18 cm), as a garment must start
 
 
 def wind_outward(points: np.ndarray, triangles: list[tuple[int, int, int]], outward) -> list[list[int]]:
@@ -180,7 +183,7 @@ def flared_tube() -> dict:
         radius = inner + v
         for c in range(TUBE_COLUMNS + 1):  # the last column repeats the first (the UV seam)
             a = 2.0 * math.pi * c / TUBE_COLUMNS
-            vertices.append([WAIST_RADIUS * math.cos(a), WAIST_Y - v, WAIST_RADIUS * math.sin(a)])
+            vertices.append([TUBE_RADIUS * math.cos(a), WAIST_Y - v, TUBE_RADIUS * math.sin(a)])
             sector = angle * (c / TUBE_COLUMNS - 0.5)
             uvs.append([radius * math.sin(sector) + 1.0, radius * math.cos(sector)])
     # Rows of TUBE_COLUMNS + 1 vertices; the seam column's positions equal the first column's.

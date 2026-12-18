@@ -2,9 +2,11 @@ extends NedoRig
 ## Phase 5 rig: garments from panels. Left: four flat trapezoid panels hang 30 cm around a
 ## mannequin, apart, and stitches (NedoCloth3D.stitches, upstream's StitchEnergy) sew each panel's
 ## side onto the next one's: the panels are drawn together into a flared skirt, which drops onto
-## the hips. Right: the same skirt modelled carelessly in 3D as a straight tube, with the flared
-## sewing pattern as its UVs; with rest_from_uv (on at the start, U toggles it) each triangle rests
-## in its pattern shape, so the tube flares out to the pattern's hem; without it, it stays a tube.
+## the hips. Right: the same skirt modelled carelessly in 3D as a straight tube of 20 cm radius
+## (clear of the form's hips), with the flared sewing pattern as its UVs; with rest_from_uv (on at
+## the start, U toggles it) each triangle rests in its pattern shape, so the waistband closes onto
+## the form's waist and the hem flares out to the pattern's; without it, the tube keeps its shape,
+## too wide to stay on, and slides down to the floor.
 ## Garments from tools/examples/make_garments.py.
 
 const HELP := "Space: sew again | T: stitch stiffness 10 / 100 / 1000 N/m | U: tube rest from UVs on / off"
