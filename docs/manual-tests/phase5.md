@@ -32,18 +32,18 @@ through the GPU diagnostics and a measurement.
 
 | # | Step | Expected | Pass? |
 |---|------|----------|-------|
-| 12 | Open **Skinned Arm** and watch a few bends from several sides. | The HUD shows 1 collider in DAT. Along the upper arm and forearm the sleeve never shows the arm through it. Near full bend the HUD shows the collider held, and the arm may show through the sleeve in the crook of the elbow (the cloth trapped in the folded crease holds the DAT copy back; see the Phase 5 findings); it clears as the elbow opens. | |
-| 13 | Press S for speed x2 and watch a few bends; then D (DAT off) and watch again; D again. | In DAT the fast elbow does not poke through the sleeve away from the crease. With DAT off (HUD: 0 in DAT) the elbow pokes through the sleeve at x2, and some cloth may stay inside the arm. | |
-| 14 | Press C a few times (animation cut). | The arm jumps; the sleeve is not dragged along. If the new pose crosses the sleeve the HUD shows the collider waiting until they are apart. | |
-| 15 | Press B (CPU backend) and watch two bends, then B again. | The same behaviour on the CPU, slower; no errors in the output. | |
-| 16 | Open **Gpu Diagnostics** and press Run solver checks (about a minute). | Every row passes, including "deforming mesh ball in DAT, adaptive, self-contact, pins" and the "deforming mesh ball in DAT, pins: 90 GPU steps" free run (crossings 0). | |
-| 17 | Run `python tools/check.py` (editor closed). | Every step ok. | |
+| 12 | Open **Skinned Arm** and watch a few bends from several sides. | The HUD shows 1 collider in DAT. Along the upper arm and forearm the sleeve never shows the arm through it. Near full bend the HUD shows the collider held, and the arm may show through the sleeve in the crook of the elbow (the cloth trapped in the folded crease holds the DAT copy back; see the Phase 5 findings); it clears as the elbow opens. | ✅ |
+| 13 | Press S for speed x2 and watch a few bends; then D (DAT off) and watch again; D again. | In DAT the fast elbow does not poke through the sleeve away from the crease. With DAT off (HUD: 0 in DAT) the elbow pokes through the sleeve at x2, and some cloth may stay inside the arm. | ✅ |
+| 14 | Press C a few times (animation cut). | The arm jumps; the sleeve is not dragged along. If the new pose crosses the sleeve the HUD shows the collider waiting until they are apart. | ✅ |
+| 15 | Press B (CPU backend) and watch two bends, then B again. | The same behaviour on the CPU, slower; no errors in the output. | ✅ |
+| 16 | Open **Gpu Diagnostics** and press Run solver checks (about a minute). | Every row passes, including "deforming mesh ball in DAT, adaptive, self-contact, pins" and the "deforming mesh ball in DAT, pins: 90 GPU steps" free run (crossings 0). | ✅ |
+| 17 | Run `python tools/check.py` (editor closed). | Every step ok. | ✅ |
 
 ## Chunk 4: surface attachments
 
 | # | Step | Expected | Pass? |
 |---|------|----------|-------|
-| 18 | Open **Skinned Arm** and watch a few bends. | The sleeve's shoulder end stays on the arm as the shoulder raises and lowers (it is attached, no longer pinned in the air); the red pad on the back of the hand (attached hard) rides with the hand and wobbles as it swings, its underside always on the same spot of the hand. | |
-| 19 | Press X (collider off), wait, then X again. | Off: the sleeve falls through the arm but stays attached at the shoulder; the pad stays on the hand. On again: as in chunk 3 (the arm waits until clear of the sleeve, then pushes it out). | |
-| 20 | Press Space (restart), then C a few times. | The sleeve and pad start over on the arm. At each cut the pad jumps with the hand, whole and on its spot (never on another side of the hand), and the sleeve's shoulder end jumps with the shoulder; if the new pose crosses the sleeve, the sleeve may drop off the forearm and hang from the shoulder (the arm waits outside DAT while it crosses, as in test 14). No warnings or errors in the output. | |
-| 21 | Run `python tools/check.py` (editor closed). | Every step ok. | |
+| 18 | Open **Skinned Arm** and watch a few bends. | The sleeve's shoulder end stays on the arm as the shoulder raises and lowers (it is attached, no longer pinned in the air); the red pad on the back of the hand (attached hard) rides with the hand and wobbles as it swings, its underside always on the same spot of the hand. | ✅ |
+| 19 | Press X (collider off), wait, then X again. | Off: the sleeve falls through the arm but stays attached at the shoulder; the pad stays on the hand. On again: as in chunk 3 (the arm waits until clear of the sleeve, then pushes it out). | ✅ |
+| 20 | Press Space (restart), then C a few times. | The sleeve and pad start over on the arm. At each cut the pad jumps with the hand, whole and on its spot (never on another side of the hand), and the sleeve's shoulder end jumps with the shoulder; if the new pose crosses the sleeve, the sleeve may drop off the forearm and hang from the shoulder (the arm waits outside DAT while it crosses, as in test 14). No warnings or errors in the output. | ✅ |
+| 21 | Run `python tools/check.py` (editor closed). | Every step ok. | ✅ |
