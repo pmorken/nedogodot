@@ -59,3 +59,16 @@ through the GPU diagnostics and a measurement.
 | 26 | Drag the skirt's hem down and to the side with the mouse, then let go. | The skirt stretches and swings back; the seams stay closed (the gap stays a few millimetres at most). | ✅ |
 | 27 | Press B (CPU backend), watch a sewing (Space), then B again. | The same on the CPU, much slower; no errors in the output. | ✅ |
 | 28 | Run `python tools/check.py` (editor closed). | Every step ok. | ✅ |
+
+## Chunk 6: the character rig
+
+| # | Step | Expected | Pass? |
+|---|------|----------|-------|
+| 29 | Open **Character Dress**. | A mannequin in a T-pose wearing a red strapless dress to just above the knees and a short blue vest open at the front and sides. After half a second it lowers its arms over a second into a bouncy dance that loops every second. The skirt swings and flares with the bounce; the vest's fronts swing; neither garment slides down. | |
+| 30 | Watch several loops, orbiting the camera round the character (close up at the armpits and hips). | No body part shows through either garment (the hands may pass through the cloth: they are excluded from contact), the vest does not pass through the dress, and neither garment folds through itself. The status line: body crossings 0 (worst 0), between garments 0, within 0. HUD: about 30 fps, no "held" or "waiting" for more than a moment. | |
+| 31 | Press S twice (half speed, then double speed), then S again. | Half speed: the same, calmer. Double speed: the skirt flies higher; now and then an arm presses into the cloth under it for a moment (a worst body count of a dozen or so, "held" flickering), the garments stay on. Back to normal speed. | |
+| 32 | Press Space. | The character snaps back to the T-pose with the garments as modelled, then blends into the dance again after half a second; the worst count starts over at 0. | |
+| 33 | Press J, then J again. | J: the character starts again in the dress alone (more frames per second; the worst body count may reach 2 or 3 for a moment, under the arms). J again: with the vest again. | |
+| 34 | Press P, orbit round, then P again. | P: the dance stops and the cloth settles on the still body. P again: the dance carries on. | |
+| 35 | Open **Gpu Diagnostics**, press "Run Phase 4 scene benchmark" and wait (about 40 s). | Five rows; the new one, character_dress, about 30 ms per tick and about 30 fps with 5,585 vertices in 1 solver (on the dev GPU). | |
+| 36 | Run `python tools/check.py` (editor closed). | Every step ok. | |

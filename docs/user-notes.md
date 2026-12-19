@@ -56,8 +56,10 @@ with each other only within one solver.**
   self-collision, query radius, filter rings, contact and collider settings, gravity scale,
   external acceleration, collision mask and friction (soft bodies also Poisson's ratio, Lame shift
   and rest exclusion radius; cloths the ratio of stretch to area stiffness), in the same World3D,
-  and not overlapping each other when they join. Density, Young's modulus, cloth stiffness and
-  bending may differ. A body whose setting changes at runtime moves to another group (its motion
+  and not overlapping each other when they join. Cloths may lie inside each other's bounds (a vest
+  over a dress) as long as neither passes through the other; a soft body may not overlap another
+  body's bounds (it could lie wholly inside it without any crossing). Density, Young's modulus,
+  cloth stiffness and bending may differ. A body whose setting changes at runtime moves to another group (its motion
   carries over).
 - **Cloth with soft bodies:** their defaults differ (cloth: 8 iterations, 2 cm query radius, one
   filter ring, collider stiffness 1000; soft: 15, 5 mm, two, 10000), so by default a cloth passes
@@ -225,6 +227,37 @@ Two ways to make a garment from a sewing pattern, both on `NedoCloth3D` (group *
 - **Cost:** in `panel_sewing.tscn` the 924-vertex skirt takes about 18-21 ms per tick on the GPU
   (5 substeps, 8 iterations, wall time with a read back) while sewing and hanging on the dress form
   (its 1,632 triangles in contact and DAT); the stitches themselves are one small dispatch.
+
+## Dressing a character
+
+The `character_dress` rig puts these together: a CC0 mannequin (`mannequin.glb`) dancing in a dress
+and an open vest (`NedoCharacter` in `rigs/common/character.gd` does the set-up). What it took:
+
+- **The collider on the character's own mesh**, hands excluded (`excluded_bones`), the animation
+  in the physics process. The mannequin is built of separate segments with joint rings between
+  them (61 parts, 13,700 triangles); a proxy of the segments alone (5,700 triangles) let the cloth
+  fall into the gaps at the joints. A proxy must be closed where the cloth touches it.
+- **Garments modelled around the bind pose, clear of the body.** Hold the bind pose for a moment
+  (the garments settle) and blend into the animation (the rig: 0.5 s, then a 1 s blend). A body
+  part that crosses a garment when it would join DAT waits outside it and the cloth falls through
+  it (`waiting_colliders` in the stats: it should stay 0).
+- **Bands attached** with `attach_to` (green vertices: the dress's top, the vest's collar), so the
+  garments stay where they were put however the character moves. A band that passes under the
+  arm is better left free there: the arm drags it into the armpit.
+- **Layers in one solver:** the vest and the dress share it (they collide; `group_bodies` is 2).
+  `dress.count_collider_crossings(vest.get_simulated_positions(), vest.get_simulated_faces())`
+  counts crossings between them.
+- **Room between the limbs and the body.** Cloth caught between two body parts that come together
+  (an arm against the side, a hand against the thigh) holds their DAT copies back: the body visibly
+  passes through it, and each held copy costs: the dance's tick takes about 30 ms on the GPU, the
+  same garments with the mannequin's arms hanging (its idle, walk and jog) 300-600 ms. The
+  mannequin's upper arms come within 1.2 cm of its sides in the dance, so the dress fits within
+  6 mm there and the vest has no side panels or sleeves; a flared skirt with the arms hanging at
+  the sides is pinched between the forearms and thighs. Garments for such animations need sleeves
+  and cuts that move with the limbs (or per-bone exclusions, not available yet).
+- **Cost:** about 30 ms of GPU time per tick for the 5,585 cloth vertices at 8 iterations (30 fps
+  on an RTX 5070 Ti), 25 ms at 6 (36 fps); without the collider 22 ms, so the skinned body costs
+  about a quarter.
 
 ## Thin and fast colliders: colliders_in_dat
 

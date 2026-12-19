@@ -1244,6 +1244,43 @@ the skinned-arm rig shows no penetration at the elbow.
    run time; a mesh without UVs; properties). Rig `panel_sewing.tscn`, `measure/garments.gd`.
 6. Character rig and exit: the CC0 character and a dance loop, a dress and a jacket, HUD; a row in
    the scene benchmark; tuning (iterations, contact radii) against the exit target.
+   *Done:* the character is the mannequin of Quaternius's CC0 Universal Animation Library
+   (Standard, from OpenGameArt; 1.83 m, a T-pose bind, 53 bones, 13,744 triangles in a body of
+   separate segments and joint rings), trimmed by `tools/examples/trim_character.py` to the mesh,
+   skin and five animations (1.2 MB, `rigs/assets/character/mannequin.glb`; THIRD_PARTY_NOTICES).
+   `tools/examples/make_character_garments.py` fits the garments to its T-pose: rows round the body
+   at the target edge length (1.6 cm), each a set of angular intervals about the body's centre at
+   that height, zipped into triangles; each row's distance is the body's (farthest ray hits,
+   smoothed) dilated by the garment's gap in the (height, radius) plane, so sloping surfaces are
+   cleared too. A strapless dress (4,319 vertices: a 6 mm bodice from 1.30 m, below the armpits,
+   flaring from the hips to a hem above the knees; its top band attached except under the arms)
+   and a short open vest over it (1,266 vertices, 2.5 cm off the body: two fronts and a back joined
+   by straps and a collar round the neck, attached; fitted to the body without its arms). The
+   jacket of the plan became this vest: see the findings. `rigs/common/character.gd`
+   (`NedoCharacter`): the character, its skinned collider (hands excluded), the garments sharing
+   one solver and attached by their green bands (`NedoGarment.mesh` paints JSON's "attached"
+   vertices green), the T-pose held 0.5 s then a 1 s blend into the dance, animation in the
+   physics process; `manual` mode and `tick()` step it without frames (tests); crossing counts
+   with the body, between and within the garments. Cloths whose bounds overlap may now share a
+   solver when neither crosses the other (`BodyGroup::accepts`: the box test stays for soft bodies,
+   which could lie wholly inside another body), so layered garments collide; before, the vest
+   started a solver of its own and passed through the dress. `get_simulated_faces()` on
+   deformables (for crossings between two bodies). Tests: `test_character.gd` and its GPU twin
+   (the garments start clear of the body and share a solver with nothing waiting; through the
+   blend and, on the GPU, 3.5 s of dance: no crossing with the body, between or within the
+   garments, sampled every 10 ticks, nothing waiting, both garments staying up; restart),
+   `test_cloth.gd` (nested tubes share a solver, a tube through them does not; the faces). Rig
+   `character_dress.tscn` (status line with the crossings; S speed, P pause, Space dress again,
+   J vest on and off), `measure/character.gd`, a row in the scene benchmark.
+   *Exit:* met for the dance: it loops with no cloth crossing the body (hands excluded), none
+   between or within the garments, and the garments staying on (8 s on the GPU, every 10 ticks;
+   the tests). Frame time: 30.8 ms of GPU time per tick (mean; 44 max), 30 fps, with 5,585 cloth
+   vertices at 8 iterations; 25.0 ms and 36 fps at 6 iterations (the same result over 5 s). The
+   target of 30 fps with about 8K vertices is not met: 5.6K at 30 fps. Short of it: the dance at
+   double speed (a worst of 14 crossings over 6 s, under the arms, copies held for moments) and the
+   dress alone without the vest (a worst of 3). Not met: the skinned arm's elbow at 130 degrees
+   (chunk 3: linear blend skinning folds the crease into itself), and the character's other
+   animations (idle, walk, jog: see the findings).
 
 **Findings so far**
 - *A skinned collider costs little on the CPU; no GPU skinning or refit kernel is needed:* a tube
@@ -1304,16 +1341,54 @@ the skinned-arm rig shows no penetration at the elbow.
   cloth vertices near a 5K-50K triangle mesh, deforming or not, so a proxy of 5-10K triangles is
   the sensible default for characters (an open question below).
 
+- *The character's dance runs at 30 fps with 5.6K cloth vertices; the skinned body costs a
+  quarter:* `measure/character.gd`, GPU ms per tick over 5 s of dance (RTX 5070 Ti, 5 substeps):
+
+  | Run | Cloth vertices | GPU ms per tick (mean / max) | FPS |
+  |-----|---------------:|-----------------------------:|----:|
+  | dress and vest, 8 iterations | 5,585 | 30.8 / 44.1 | 29.8 |
+  | the same, 6 iterations | 5,585 | 25.0 / 42.3 | 36.1 |
+  | 8 iterations, collider off | 5,585 | 21.6 / 28.7 | 41.6 |
+
+  Iterations cost little (the contacts dominate: 100-150K vertex-triangle and 250-390K edge pairs
+  between two layers 2 cm apart and the body); 4 substeps let the arm through the dress now and
+  then; a 1.5 cm query radius changed nothing measurable. About 8K vertices would take about 40 ms.
+  A proxy of the body's segments alone (5,700 of its 13,744 triangles, without the joint rings)
+  let the cloth fall into the gaps between segments within a second: a proxy must be closed where
+  cloth touches it.
+- *Cloth between two body parts that come together is the main failure, and the costliest:* the
+  mannequin's upper arms come within 1.2 cm of its sides in the dance. A jacket with side panels
+  under the arms was pinched there and the arm pushed through it (100-200 crossings, DAT copies
+  held); a dress with its top band attached under the arms the same (up to 27). A deeper armhole,
+  a free band under the arms, a 6 mm bodice and a vest open to its hem at the sides (no sleeves)
+  brought it to 0. In the character's idle, walk and jog the forearms hang beside the hips and
+  pinch the flared skirt against the thighs: up to 4 copies held, hundreds of crossings, and
+  260-600 ms per tick (held copies rebuild the contact planes every iteration). This answers the
+  open question on penetrating poses: very visible and very costly, even where the limbs never
+  cross the body. Garments for such animations need sleeves and cuts that move with the limbs, or
+  per-bone exclusions (cloth ignoring a forearm where it meets the thigh); neither is in this
+  phase.
+- *Layered garments need nested bodies in one solver:* the solver-sharing rule refused any body
+  whose bounds met another's (the vest's always meet the dress's), so the two layers ran in
+  separate solvers and passed through each other (500-650 crossings); cloths may now join when
+  neither crosses the other.
+- *A garment that starts touching the body can lose it altogether:* a variant of the dress (top at
+  1.26 m) made one body part wait outside DAT from the first tick (it crossed the cloth when it
+  joined), and the cloth fell through it (700 crossings in the T-pose). The rig and tests check
+  that `waiting_colliders` stays 0.
+
 **Open questions**
 - *Fast-moving characters*: a character running or in a vehicle drags its clothes through world
   space at full speed. Many engines simulate in the character's space and pass on only part of its
   acceleration ("inertia scale"); NeDO's predict step could take a frame's acceleration instead of
-  world gravity alone. Decide after the character rig runs.
+  world gravity alone. Not tried yet: the character's run and walk fail first on the pinched skirt
+  (see the findings).
 - *Proxy or render mesh*: game characters have 20-50K triangles; a proxy is cheaper and smoother to
-  collide against but must be authored. Chunk 1's measurements decide the default.
-- *Penetrating poses*: animations often push limbs into the body (an arm through the torso). Cloth
-  caught between two body parts that cross cannot be resolved without intersection; DAT will hold
-  the body copy back instead. How visible that is decides whether we need per-bone exclusion pairs.
+  collide against but must be authored. The character's own 13,744 triangles cost about 9 ms of
+  the 31 per tick; a proxy must be closed where cloth touches it (see the findings).
+- *Penetrating poses*: answered for limbs that come together (see the findings): very visible and
+  very costly. Whether per-bone exclusion pairs (or garments cut for the motion) are worth building
+  is a later decision.
 
 ## Phase 6: Editor tools
 
