@@ -1,17 +1,18 @@
 class_name NedoGarment
 extends RefCounted
-## The example garments and mannequin written by tools/examples/make_garments.py (JSON: vertices,
-## UVs as the sewing pattern in metres, triangles wound as Godot's front faces, stitches as pairs of
-## points).
+## The example garments and mannequin written by tools/examples/make_garments.py and
+## make_character_garments.py (JSON: vertices, UVs as the sewing pattern in metres, triangles wound
+## as Godot's front faces, stitches as pairs of points, optionally "attached": 0/1 per vertex).
 
 const DIR := "res://rigs/assets/garments/"
 
 
-static func read(file: String) -> Dictionary:
-	return JSON.parse_string(FileAccess.get_file_as_string(DIR + file))
+static func read(file: String, dir := DIR) -> Dictionary:
+	return JSON.parse_string(FileAccess.get_file_as_string(dir + file))
 
 
-## The garment as a mesh for NedoCloth3D.cloth_mesh (with its UVs).
+## The garment as a mesh for NedoCloth3D.cloth_mesh (with its UVs; attached vertices green, the
+## colour attach_to takes by default).
 static func mesh(data: Dictionary, material: Material = null) -> ArrayMesh:
 	var vertices := PackedVector3Array()
 	for p in data["vertices"]:
@@ -27,6 +28,11 @@ static func mesh(data: Dictionary, material: Material = null) -> ArrayMesh:
 	arrays[Mesh.ARRAY_VERTEX] = vertices
 	arrays[Mesh.ARRAY_TEX_UV] = uvs
 	arrays[Mesh.ARRAY_INDEX] = indices
+	if data.has("attached"):
+		var colors := PackedColorArray()
+		for a in data["attached"]:
+			colors.append(Color.GREEN if int(a) == 1 else Color.BLACK)
+		arrays[Mesh.ARRAY_COLOR] = colors
 	var out := ArrayMesh.new()
 	out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 	if material != null:

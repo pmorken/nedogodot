@@ -30,13 +30,15 @@ const SOFT_BENCH_LOG_HEADER := (
 	"date,device,bodies,solvers,vertices,resolution,state,iterations,substeps,frame_ms,record_ms,"
 	+ "dispatches,detections_per_frame"
 )
-## Phase 4 rigs run as they are (the GPU backend, their own settings): [scene, frames to wait,
-## frames to measure]. The rotating sphere is measured while it turns.
+## Phase 4 rigs, and since Phase 5 the character, run as they are (the GPU backend, their own
+## settings): [scene, frames to wait, frames to measure]. The rotating sphere is measured while it
+## turns, the character while it dances (after its T-pose and blend).
 const SCENE_BENCH := [
 	["rotating_sphere_layers", 120, 240],
 	["interactive_pull", 120, 180],
 	["collider_sweep", 120, 180],
 	["cloth_on_softbody", 120, 180],
+	["character_dress", 150, 300],
 ]
 const SCENE_BENCH_LOG := "user://nedo_scene_benchmarks.csv"
 const SCENE_BENCH_LOG_HEADER := "date,device,scene,simulated_vertices,solvers,gpu_ms_mean,gpu_ms_max,fps_mean"

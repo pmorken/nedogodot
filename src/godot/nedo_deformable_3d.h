@@ -183,6 +183,8 @@ public:
   int pin_vertices_in_box(const AABB &local_box);
   [[nodiscard]] int get_simulated_vertex_count() const;
   [[nodiscard]] int get_simulated_face_count() const;
+  // The simulated faces' vertex indices, three per face (into get_simulated_positions).
+  [[nodiscard]] PackedInt32Array get_simulated_faces() const;
   [[nodiscard]] PackedVector3Array get_simulated_positions() const; // world space (GPU: reads back, stalls)
   // Moves the simulated vertices to `positions` (world space, one per simulated vertex) at zero
   // velocity; the optimizer history and contact snapshot start over. Pinned vertices return to

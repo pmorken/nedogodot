@@ -157,6 +157,46 @@ func test_bodies_with_different_tolerances_do_not_share_a_solver() -> void:
 	check_eq(a.get_last_step_stats().get("group_bodies", 0), 2, "shared once equal")
 
 
+func _tube(radius: float) -> NedoCloth3D:
+	var mesh := CylinderMesh.new()
+	mesh.top_radius = radius
+	mesh.bottom_radius = radius
+	mesh.height = 0.2
+	mesh.radial_segments = 16
+	mesh.rings = 6
+	mesh.cap_top = false
+	mesh.cap_bottom = false
+	var cloth := NedoCloth3D.new()
+	cloth.cloth_mesh = mesh
+	cloth.iterations = 6
+	cloth.gravity_scale = 0.0
+	return cloth
+
+
+## Layered garments: a cloth inside another's bounds shares its solver (so they collide) unless one
+## passes through the other.
+func test_nested_cloths_share_a_solver_unless_they_cross() -> void:
+	var outer := _tube(0.1)
+	var inner := _tube(0.08)
+	add_to_tree(outer)
+	add_to_tree(inner)
+	check(outer.simulate_steps(1), outer.get_last_error())
+	check_eq(outer.get_last_step_stats().get("group_bodies", 0), 2, "nested tubes share a solver")
+	var faces := inner.get_simulated_faces()
+	check_eq(faces.size(), inner.get_simulated_face_count() * 3, "three indices per face")
+	check(
+		Array(faces).all(func(v): return v >= 0 and v < inner.get_simulated_vertex_count()),
+		"indices in range"
+	)
+	check_eq(outer.count_collider_crossings(inner.get_simulated_positions(), faces), 0, "apart")
+	var through := _tube(0.06)
+	through.rotation = Vector3(0.0, 0.0, PI / 2.0)  # lying across the others, through both
+	add_to_tree(through)
+	check(through.simulate_steps(1), through.get_last_error())
+	check_eq(through.get_last_step_stats().get("group_bodies", 0), 1, "a crossing tube stays alone")
+	check_eq(outer.get_last_step_stats().get("group_bodies", 0), 2, "the nested ones still share")
+
+
 func test_missing_mesh_reports_error() -> void:
 	var cloth := NedoCloth3D.new()
 	add_to_tree(cloth)

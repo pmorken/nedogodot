@@ -22,6 +22,7 @@
 #include <godot_cpp/variant/utility_functions.hpp>
 
 #include "collider_mesh.h"
+#include "contact_detection.h"
 #include "godot_convert.h"
 #include "godot_parallel.h"
 #include "gpu_cloth_backend.h"
@@ -356,7 +357,9 @@ bool BodyGroup::accepts(const NedoDeformable3D *body) const {
     }
   }
   const nedo::SolverConfig &c = lead->config_;
-  // Bodies that overlap now (within the query radius) would start intersecting.
+  // Bodies that overlap now (within the query radius) would start intersecting. Two cloths whose
+  // bounds overlap may still join if neither passes through the other (a jacket over a dress); a
+  // soft body could lie wholly inside another body without any crossing, so it may not.
   std::vector<nedo::Vec3> start = body->model_.rest;
   if (body->handover_ && body->handover_->positions.size() == start.size()) {
     start = body->handover_->positions;
@@ -364,7 +367,19 @@ bool BodyGroup::accepts(const NedoDeformable3D *body) const {
   const AABB box = bounds_of(start).grow(c.dat.query_radius);
   for (const NedoDeformable3D *member : members_) {
     AABB other;
-    if (!member->current_world_bounds(other) || box.intersects(other)) {
+    if (!member->current_world_bounds(other)) {
+      return false;
+    }
+    if (!box.intersects(other)) {
+      continue;
+    }
+    if (body->model_.is_volumetric() || member->model_.is_volumetric()) {
+      return false;
+    }
+    const std::vector<nedo::Vec3> now = member->simulated_positions();
+    if (now.size() != member->model_.vertex_count() ||
+        nedo::count_crossings(start, body->model_.faces, body->model_.edges, now, member->model_.faces,
+                              member->model_.edges) != 0) {
       return false;
     }
   }

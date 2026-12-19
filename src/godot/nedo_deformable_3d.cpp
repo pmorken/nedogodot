@@ -596,6 +596,18 @@ int NedoDeformable3D::get_simulated_vertex_count() const { return static_cast<in
 
 int NedoDeformable3D::get_simulated_face_count() const { return static_cast<int>(model_.faces.size()); }
 
+PackedInt32Array NedoDeformable3D::get_simulated_faces() const {
+  PackedInt32Array out;
+  out.resize(static_cast<int64_t>(model_.faces.size() * 3));
+  int64_t i = 0;
+  for (const auto &face : model_.faces) {
+    for (const int32_t v : face) {
+      out.set(i++, v);
+    }
+  }
+  return out;
+}
+
 PackedVector3Array NedoDeformable3D::get_simulated_positions() const {
   PackedVector3Array out;
   for (const nedo::Vec3 &p : simulated_positions()) {
@@ -1335,6 +1347,7 @@ void NedoDeformable3D::_bind_methods() {
   ClassDB::bind_method(D_METHOD("pin_vertices_in_box", "local_box"), &NedoDeformable3D::pin_vertices_in_box);
   ClassDB::bind_method(D_METHOD("get_simulated_vertex_count"), &NedoDeformable3D::get_simulated_vertex_count);
   ClassDB::bind_method(D_METHOD("get_simulated_face_count"), &NedoDeformable3D::get_simulated_face_count);
+  ClassDB::bind_method(D_METHOD("get_simulated_faces"), &NedoDeformable3D::get_simulated_faces);
   ClassDB::bind_method(D_METHOD("get_simulated_positions"), &NedoDeformable3D::get_simulated_positions);
   ClassDB::bind_method(D_METHOD("set_simulated_positions", "positions"), &NedoDeformable3D::set_simulated_positions);
   ClassDB::bind_method(D_METHOD("get_last_step_stats"), &NedoDeformable3D::get_last_step_stats);

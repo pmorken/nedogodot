@@ -27,3 +27,13 @@
 
 - Source: <https://github.com/doctest/doctest> v2.4.12 (vendored in `thirdparty/doctest/`)
 - License: MIT (see `thirdparty/doctest/LICENSE.txt`)
+
+## Universal Animation Library (Quaternius)
+
+- Source: <https://opengameart.org/content/universal-animation-library> (also
+  <https://quaternius.com/packs/universalanimationlibrary.html>), Standard version, by Quaternius
+- License: CC0 1.0 Universal (public domain dedication)
+- Used for: the character mannequin and its animations, trimmed by
+  `tools/examples/trim_character.py` to `project/rigs/assets/character/mannequin.glb` (the mesh,
+  skin and five of the animations). The garments fitted to it are generated
+  (`tools/examples/make_character_garments.py`).
