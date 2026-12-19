@@ -100,13 +100,59 @@ NedoDeformable3D::~NedoDeformable3D() {
 
 bool NedoDeformable3D::is_editor() { return Engine::get_singleton()->is_editor_hint(); }
 
+void NedoDeformable3D::editor_preview() {
+  update_editor_preview();
+  const int64_t mismatch = initial_mismatch_;
+  initial_mismatch_ = -1;
+  if (is_editor() && !initial_positions_.is_empty() && !is_running() && source_error().is_empty() && build_model()) {
+    dirty_ = true; // only drawn: the next run builds again
+    if (initial_positions_.size() == static_cast<int64_t>(model_.vertex_count())) {
+      node_current_ = build_transform();
+      draw_positions(initial_world_positions());
+    } else {
+      initial_mismatch_ = static_cast<int64_t>(model_.vertex_count());
+    }
+  }
+  if (mismatch != initial_mismatch_) {
+    update_configuration_warnings();
+  }
+}
+
+std::vector<nedo::Vec3> NedoDeformable3D::initial_world_positions() const {
+  std::vector<nedo::Vec3> out;
+  out.reserve(static_cast<size_t>(initial_positions_.size()));
+  for (const Vector3 &p : initial_positions_) {
+    out.push_back(to_nedo(node_current_.xform(p)));
+  }
+  return out;
+}
+
+void NedoDeformable3D::start_from_initial_positions() {
+  const int64_t mismatch = initial_mismatch_;
+  initial_mismatch_ = -1;
+  const auto count = static_cast<int64_t>(model_.vertex_count());
+  if (!initial_positions_.is_empty() && initial_positions_.size() != count) {
+    initial_mismatch_ = count;
+    UtilityFunctions::push_warning(vformat("%s: initial_positions has %d positions for %d simulated vertices: ignored",
+                                           get_class(), initial_positions_.size(), count));
+  } else if (!initial_positions_.is_empty()) {
+    handover_ = std::make_unique<nedo::SolverState>();
+    handover_->positions = initial_world_positions();
+    handover_->velocity.assign(model_.vertex_count(), nedo::Vec3{});
+    handover_->previous_velocity.assign(model_.vertex_count(), nedo::Vec3{});
+  }
+  if (mismatch != initial_mismatch_) {
+    update_configuration_warnings();
+  }
+}
+
 // ------------------------------------------------------------------------------------------------
 // Setup
 // ------------------------------------------------------------------------------------------------
 
 void NedoDeformable3D::_ready() {
   if (is_editor()) {
-    update_editor_preview();
+    editor_preview();
     return;
   }
   update_screen_notifier();
@@ -172,6 +218,9 @@ bool NedoDeformable3D::ensure_ready(bool build) {
     node_current_ = node_previous_;
     if (handover_ && handover_->positions.size() != model_.vertex_count()) {
       handover_.reset();
+    }
+    if (!handover_) {
+      start_from_initial_positions();
     }
     dirty_ = false;
     regroup_ = false;
@@ -326,12 +375,54 @@ bool NedoDeformable3D::ensure_group_ready() {
   return ensure_ready();
 }
 
+void NedoDeformable3D::stop_simulation() {
+  release();
+  for (SurfaceAttachment &a : surface_attachments_) {
+    a.last_targets.clear();
+  }
+  leave_group(false);
+  handover_.reset();
+  dirty_ = true;
+  if (is_editor() && is_inside_tree()) {
+    editor_preview();
+  }
+}
+
 bool NedoDeformable3D::simulate_steps(int count) {
   if (!ensure_group_ready()) {
     return false;
   }
   group_->simulate(count);
   return true;
+}
+
+bool NedoDeformable3D::simulate_bodies(const Array &bodies, int count) {
+  std::vector<NedoDeformable3D *> list;
+  for (int64_t i = 0; i < bodies.size(); ++i) {
+    auto *body = Object::cast_to<NedoDeformable3D>(bodies[i]);
+    if (body == nullptr) {
+      UtilityFunctions::push_error("NedoDeformable3D.simulate_bodies: not a NedoDeformable3D at ", i);
+      return false;
+    }
+    list.push_back(body);
+  }
+  bool ok = true;
+  for (NedoDeformable3D *body : list) {
+    ok = body->ensure_ready(false) && ok; // join first, so shared solvers are built once
+  }
+  std::vector<std::shared_ptr<BodyGroup>> stepped;
+  for (NedoDeformable3D *body : list) {
+    if (!body->group_ || std::find(stepped.begin(), stepped.end(), body->group_) != stepped.end()) {
+      continue;
+    }
+    if (!body->ensure_group_ready()) {
+      ok = false;
+      continue;
+    }
+    stepped.push_back(body->group_);
+    body->group_->simulate(count);
+  }
+  return ok;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -346,14 +437,20 @@ void NedoDeformable3D::update_render_mesh() {
     update_gpu_render();
     return;
   }
+  draw_positions(group_->positions(this));
+}
+
+void NedoDeformable3D::draw_positions(const std::vector<nedo::Vec3> &world) {
+  if (world.size() != model_.vertex_count()) {
+    return;
+  }
   if (!embedded_surfaces_.empty()) {
-    update_embedded_render();
+    update_embedded_render(world);
     return;
   }
   if (render_arrays_.is_empty()) {
     return;
   }
-  const std::vector<nedo::Vec3> world = group_->positions(this);
   const Transform3D to_local = is_inside_tree() ? get_global_transform().affine_inverse() : Transform3D();
 
   // Area-weighted vertex normals on the simulated mesh, pointing out of the front faces.
@@ -397,8 +494,7 @@ void NedoDeformable3D::update_render_mesh() {
 
 // Embedded mesh (CPU): every vertex at its weighted tet corners; normals and tangents turned by
 // the local deformation gradient.
-void NedoDeformable3D::update_embedded_render() {
-  const std::vector<nedo::Vec3> world = group_->positions(this);
+void NedoDeformable3D::update_embedded_render(const std::vector<nedo::Vec3> &world) {
   std::vector<nedo::Mat3Columns> vertex_f;
   if (!render_rest_normals_.empty() || !render_rest_tangents_.empty()) {
     nedo::vertex_deformation(model_, world, vertex_f);
@@ -719,6 +815,11 @@ PackedStringArray NedoDeformable3D::_get_configuration_warnings() const {
   if (!missing.is_empty()) {
     warnings.push_back(missing);
   }
+  if (initial_mismatch_ >= 0) {
+    warnings.push_back(vformat("initial_positions has %d positions but the body has %d simulated vertices (the mesh "
+                               "changed?): it starts at its rest shape. Drape it again, or clear the starting shape.",
+                               initial_positions_.size(), initial_mismatch_));
+  }
   return warnings;
 }
 
@@ -731,8 +832,15 @@ void NedoDeformable3D::_validate_property(PropertyInfo &property) const {
 }
 
 void NedoDeformable3D::_notification(int what) {
-  if (what == NOTIFICATION_ENTER_TREE && is_editor()) {
-    update_editor_preview();
+  if (what == NOTIFICATION_ENTER_TREE && is_editor() && !is_running()) {
+    editor_preview();
+  }
+  // A drape running in the editor swaps material_override for its GPU version: save the user's.
+  if (what == NOTIFICATION_EDITOR_PRE_SAVE && gpu_render_ && user_material_override_.is_valid()) {
+    set_material_override(user_material_override_);
+  }
+  if (what == NOTIFICATION_EDITOR_POST_SAVE && is_running()) {
+    update_render_mesh();
   }
   if ((what == NOTIFICATION_ENTER_TREE || what == NOTIFICATION_EXIT_TREE) && !is_editor()) {
     settings_changed(); // the world (and so the group) may change
@@ -750,6 +858,19 @@ void NedoDeformable3D::set_weights_path(const String &path) {
   weights_path_ = path;
   keep_state_for_rebuild(); // the optimizer history works with any weights
   mark_dirty();
+}
+
+void NedoDeformable3D::set_initial_positions(const PackedVector3Array &positions) {
+  initial_positions_ = positions;
+  if (is_editor()) {
+    if (is_inside_tree() && !is_running()) {
+      editor_preview();
+    }
+    return;
+  }
+  if (group_ || !dirty_) {
+    reset_simulation(); // running (or built): start again from them
+  }
 }
 
 void NedoDeformable3D::set_pinned_vertices(const PackedInt32Array &indices) {
@@ -1343,6 +1464,11 @@ void NedoDeformable3D::_bind_methods() {
 
   ClassDB::bind_method(D_METHOD("copy_solver_settings", "from"), &NedoDeformable3D::copy_solver_settings);
   ClassDB::bind_method(D_METHOD("reset_simulation"), &NedoDeformable3D::reset_simulation);
+  ClassDB::bind_method(D_METHOD("stop_simulation"), &NedoDeformable3D::stop_simulation);
+  ClassDB::bind_static_method("NedoDeformable3D", D_METHOD("simulate_bodies", "bodies", "count"),
+                              &NedoDeformable3D::simulate_bodies);
+  ClassDB::bind_method(D_METHOD("set_initial_positions", "positions"), &NedoDeformable3D::set_initial_positions);
+  ClassDB::bind_method(D_METHOD("get_initial_positions"), &NedoDeformable3D::get_initial_positions);
   ClassDB::bind_method(D_METHOD("simulate_steps", "count"), &NedoDeformable3D::simulate_steps);
   ClassDB::bind_method(D_METHOD("pin_vertices_in_box", "local_box"), &NedoDeformable3D::pin_vertices_in_box);
   ClassDB::bind_method(D_METHOD("get_simulated_vertex_count"), &NedoDeformable3D::get_simulated_vertex_count);
@@ -1362,6 +1488,10 @@ void NedoDeformable3D::_bind_methods() {
   ADD_PROPERTY(PropertyInfo(Variant::INT, "backend", PROPERTY_HINT_ENUM, "CPU,GPU"), "set_backend", "get_backend");
   ADD_PROPERTY(PropertyInfo(Variant::STRING, "weights_path", PROPERTY_HINT_FILE, "*.nedow"), "set_weights_path",
                "get_weights_path");
+  // Saved, not shown (thousands of vectors): the editor plugin's Keep and Clear set it.
+  ADD_PROPERTY(
+      PropertyInfo(Variant::PACKED_VECTOR3_ARRAY, "initial_positions", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE),
+      "set_initial_positions", "get_initial_positions");
 
   BIND_ENUM_CONSTANT(BACKEND_CPU);
   BIND_ENUM_CONSTANT(BACKEND_GPU);

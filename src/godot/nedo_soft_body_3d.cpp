@@ -367,7 +367,7 @@ int NedoSoftBody3D::count_inverted_tets() const {
 void NedoSoftBody3D::source_changed() {
   voxel_cache_.unref();
   mark_dirty();
-  update_editor_preview();
+  editor_preview();
   update_configuration_warnings();
 }
 
@@ -421,7 +421,7 @@ void NedoSoftBody3D::set_show_tets(bool enabled) {
     keep_state_for_rebuild(); // same tets: only the rendering changes
   }
   mark_dirty();
-  update_editor_preview();
+  editor_preview();
 }
 
 void NedoSoftBody3D::set_surface_material(const Ref<Material> &material) {
@@ -429,7 +429,7 @@ void NedoSoftBody3D::set_surface_material(const Ref<Material> &material) {
   for (size_t s = 0; s < embedded_materials_.size(); ++s) {
     embedded_materials_[s] = embedded_surface_material(static_cast<int>(s));
   }
-  update_editor_preview();
+  editor_preview();
 }
 
 void NedoSoftBody3D::material_edited() {

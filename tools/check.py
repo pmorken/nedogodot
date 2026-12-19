@@ -31,6 +31,7 @@ GODOT_EXPECTED_ERRORS = (
     "NedoCloth3D.attach_to: expected a NedoSkinnedCollider3D in the scene tree",
     "NedoCloth3D.attach_to: vertex index out of range",
     "NedoCloth3D.attach_to: no vertices given, and none has a green vertex colour",
+    "NedoDeformable3D.simulate_bodies: not a NedoDeformable3D",
 )
 
 

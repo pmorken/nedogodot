@@ -81,6 +81,8 @@ private:
   void place_stitches(const nedo::ClothModel &model);
 
   Ref<Mesh> cloth_mesh_;
+  bool reading_mesh_ = false; // build_model reads cloth_mesh_ (its changes then are not edits)
+  void cloth_mesh_changed();
   bool pin_from_vertex_color_ = false;
   nedo::ClothMaterial material_;
   bool rest_from_uv_ = false;

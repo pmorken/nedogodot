@@ -70,6 +70,12 @@ public:
   // --- properties ---
   void set_weights_path(const String &path);
   [[nodiscard]] String get_weights_path() const { return weights_path_; }
+  // The starting shape (a drape kept in the editor): node-local positions, one per simulated
+  // vertex. Empty (default): the body starts at its rest shape. The rest shape stays the mesh's (or
+  // the pattern's) either way. Ignored, with a warning, when the count no longer matches the mesh.
+  // Setting it while running starts the body again from it.
+  void set_initial_positions(const PackedVector3Array &positions);
+  [[nodiscard]] PackedVector3Array get_initial_positions() const { return initial_positions_; }
   void set_simulating(bool enabled);
   [[nodiscard]] bool is_simulating() const { return simulating_; }
   void set_backend(Backend backend);
@@ -177,8 +183,17 @@ public:
   // external acceleration, collision mask and colliders_in_dat. Materials stay as they are.
   void copy_solver_settings(NedoDeformable3D *from);
   void reset_simulation();
+  // Leaves the solver: the body starts again from its initial state when it next steps. In the
+  // editor (where bodies step only when asked, see simulate_bodies) it shows its starting shape
+  // again.
+  void stop_simulation();
   // Runs `count` solver substeps immediately (ignores `simulating`); returns false if not ready.
+  // Works in the editor too (a drape), where bodies otherwise do not simulate.
   bool simulate_steps(int count);
+  // Runs `count` substeps of every solver the given bodies are in, each once (bodies sharing a
+  // solver are stepped together); they all join their solvers before any is built. False if any
+  // body is not ready (the others still step).
+  static bool simulate_bodies(const Array &bodies, int count);
   // Pins the source vertices inside `local_box` (node-local space); returns how many.
   int pin_vertices_in_box(const AABB &local_box);
   [[nodiscard]] int get_simulated_vertex_count() const;
@@ -264,6 +279,8 @@ protected:
   [[nodiscard]] bool can_share_solver() const { return share_solver_; }
   // Editor: show the rest shape.
   virtual void update_editor_preview() {}
+  // Editor: update_editor_preview(), then the initial positions over it if there are any.
+  void editor_preview();
 
   [[nodiscard]] static bool is_editor();
   void mark_dirty() { dirty_ = true; }
@@ -358,12 +375,19 @@ private:
   // one big box (body and shadow) shows past the edge of an occluder that hides each part.
   [[nodiscard]] bool shadow_box(const AABB &world, AABB &out) const;
   void update_render_mesh();
-  void update_embedded_render();
+  // Draws the simulated vertices at `world` (CPU drawing: the render mesh rebuilt).
+  void draw_positions(const std::vector<nedo::Vec3> &world);
+  void update_embedded_render(const std::vector<nedo::Vec3> &world);
+  // After a fresh build (no state carried over): the initial positions as the start state.
+  void start_from_initial_positions();
+  [[nodiscard]] std::vector<nedo::Vec3> initial_world_positions() const;
   void update_gpu_render();
   void release_gpu();
   [[nodiscard]] std::vector<nedo::Vec3> simulated_positions() const;
 
   bool simulating_ = true;
+  PackedVector3Array initial_positions_;
+  int64_t initial_mismatch_ = -1; // the simulated vertex count when initial_positions did not match
   Backend backend_ = BACKEND_GPU;
   int substeps_ = 0; // 0: auto (physics tick / solver dt)
   float gravity_scale_ = 1.0F;

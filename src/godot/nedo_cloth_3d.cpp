@@ -24,11 +24,16 @@ NedoCloth3D::NedoCloth3D() {
 NedoCloth3D::~NedoCloth3D() = default;
 
 bool NedoCloth3D::build_model() {
-  if (cloth_mesh_->get_surface_count() < 1) {
+  reading_mesh_ = true; // a primitive mesh builds itself when first read, and says it changed
+  const int32_t surfaces = cloth_mesh_->get_surface_count();
+  if (surfaces > 0) {
+    render_arrays_ = cloth_mesh_->surface_get_arrays(0);
+  }
+  reading_mesh_ = false;
+  if (surfaces < 1) {
     last_error_ = "NedoCloth3D: cloth_mesh has no surfaces";
     return false;
   }
-  render_arrays_ = cloth_mesh_->surface_get_arrays(0);
   const PackedVector3Array vertices = render_arrays_[Mesh::ARRAY_VERTEX];
   PackedInt32Array indices = render_arrays_[Mesh::ARRAY_INDEX];
   if (indices.is_empty()) {
@@ -238,10 +243,28 @@ void NedoCloth3D::update_editor_preview() {
 // ------------------------------------------------------------------------------------------------
 
 void NedoCloth3D::set_cloth_mesh(const Ref<Mesh> &mesh) {
+  const Callable changed = callable_mp(this, &NedoCloth3D::cloth_mesh_changed);
+  if (cloth_mesh_.is_valid() && cloth_mesh_->is_connected("changed", changed)) {
+    cloth_mesh_->disconnect("changed", changed);
+  }
   cloth_mesh_ = mesh;
+  if (cloth_mesh_.is_valid()) {
+    cloth_mesh_->connect("changed", changed);
+  }
+  cloth_mesh_changed();
+}
+
+// The mesh was set or edited (a PlaneMesh's subdivisions in the inspector): rebuilt at the next
+// step, and in the editor shown again (a kept starting shape may no longer match it).
+void NedoCloth3D::cloth_mesh_changed() {
+  if (reading_mesh_) {
+    return;
+  }
   mark_dirty();
-  if (is_editor()) {
-    set_mesh(mesh);
+  if (is_editor() && is_inside_tree()) {
+    editor_preview();
+  } else if (is_editor()) {
+    set_mesh(cloth_mesh_);
   }
   update_configuration_warnings();
 }
