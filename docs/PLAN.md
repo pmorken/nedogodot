@@ -1282,6 +1282,11 @@ the skinned-arm rig shows no penetration at the elbow.
    (chunk 3: linear blend skinning folds the crease into itself), and the character's other
    animations (idle, walk, jog: see the findings).
 
+**Status**: complete. Manual checklist signed off 2026-12-19 (`docs/manual-tests/phase5.md`). Exit
+criterion met for the character's dance (no cloth inside the body, between or within the garments,
+the garments staying on) at 30 fps with 5,585 cloth vertices; short of the 8K target, and the
+character's idle, walk and jog fail (see chunk 6 and the findings).
+
 **Findings so far**
 - *A skinned collider costs little on the CPU; no GPU skinning or refit kernel is needed:* a tube
   of 8 bones with 8K cloth vertices within 3 cm of it (`measure/deforming_collider.gd`, ms per
