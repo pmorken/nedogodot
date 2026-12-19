@@ -401,6 +401,35 @@ straight from there; nothing is copied back to the CPU. That is where the speed 
   that way, a frame or two late, and positions could follow the same pattern if a use needs it.
 - On the CPU backend these calls are cheap.
 
+## Draping in the editor: initial_positions
+
+A body starts at its rest shape (its mesh, or its pattern with `rest_from_uv`) unless it has a
+starting shape: `initial_positions`, node-local, one position per simulated vertex. The rest shape
+stays the mesh's either way, so a tablecloth draped over a table is not stretched into its rest.
+Setting it while the game runs starts the body again from it; `reset_simulation()` returns to it.
+
+The nedogodot editor plugin (enabled in Project Settings > Plugins) makes one: with a
+`NedoCloth3D` or `NedoSoftBody3D` selected, the 3D view's toolbar has
+
+- **Drape**: simulates every body of the edited scene (those with `simulating` on) in the editor,
+  against the scene's colliders and pins, until they all come to rest (sleep) or *Max s* seconds
+  of simulation pass. **Stop** halts it where it is.
+- **Keep**: makes where the bodies are their starting shape (one undoable action; saved with the
+  scene). **Revert** puts them back at the starting shape they had.
+- **Clear**: drops the selected body's starting shape.
+
+Things to know:
+- A drape is the scene as it stands in the editor: scripts do not run, so set-up done in
+  `_ready` (such as `attach_to`) does not happen; hold bodies with pins instead. A skinned
+  collider is in its edited pose.
+- Bodies rest only if `can_sleep` is on; otherwise the drape runs to its time limit. Settling can
+  take a while: the tablecloth in `rigs/editor/drape_table.tscn` takes about 15 s of simulation.
+- When the mesh changes (another vertex count) the starting shape no longer matches: the body
+  starts at its rest shape and the node shows a warning until it is draped again or cleared.
+- `NedoDeformable3D.simulate_bodies(bodies, count)` steps several bodies, each solver once, and
+  `stop_simulation()` takes a body out of its solver (in the editor, back to showing its starting
+  shape); the plugin's `NedoDraper` is built on them and works without the editor too.
+
 ## Choosing the pretrained weights
 
 Two upstream checkpoints ship in `addons/nedogodot/weights/`: `nedo_2026-12-05.nedow` (the default)

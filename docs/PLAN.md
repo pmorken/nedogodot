@@ -1403,9 +1403,9 @@ animation texture for low-end playback.
 **Deliverables**
 - An editor plugin (`addons/nedogodot/plugin.cfg`, GDScript): a toolbar in the 3D view while a
   `NedoCloth3D` or `NedoSoftBody3D` is selected, gizmos, undo and redo for everything it changes.
-- Drape in the editor: run the selected body's simulation in the edited scene (its colliders, pins
-  and the other bodies it shares a solver with), watch it live, stop by hand, on sleep or after a
-  set time, then *Keep* the result as the body's starting shape or *Revert*. A new
+- Drape in the editor: run the edited scene's bodies (against its colliders, with their pins),
+  watch them live, stop by hand, on sleep or after a set time, then *Keep* the result as the
+  bodies' starting shape or *Revert*. A new
   `initial_positions` property on deformables holds the starting shape (its simulated vertices),
   so the rest shape stays the mesh's (or the pattern's): a draped tablecloth is not stretched into
   its rest. Saved with the scene; ignored with a warning when the mesh no longer matches.
@@ -1475,6 +1475,29 @@ recorded.
 **Chunks** (one checklist section each in `docs/manual-tests/phase6.md`)
 1. Drape and keep: `initial_positions` on deformables (CPU and GPU, reset, save and load); editor
    runs; `NedoDraper`; the plugin with Drape, Stop, Keep and Revert. Rig `rigs/editor/drape_table`.
+   *Done:* `initial_positions` (node-local, one per simulated vertex, saved but not shown in the
+   inspector): after a fresh build (no state carried over) it becomes the start state through the
+   same hand-over a rebuild uses, so the solver-sharing check, the GPU upload and every other path
+   see it like any carried-over state; a count that no longer matches is ignored with a warning
+   and a configuration warning. In the editor the body draws its starting shape (the model is
+   built only to map render vertices; `draw_positions` is the CPU drawing split from
+   `update_render_mesh`). `stop_simulation()` takes a body out of its solver (in the editor, back
+   to its starting shape). `simulate_bodies(bodies, count)` joins them all first, then steps each
+   solver once; it and `simulate_steps` work in the editor, where `_physics_process` still does
+   nothing, so bodies run only when the plugin steps them. A drape on the GPU swaps
+   `material_override` for its GPU version, so the node puts the user's back around an editor
+   save (`NOTIFICATION_EDITOR_PRE_SAVE` / `POST_SAVE`). `NedoCloth3D` now follows edits of its
+   mesh resource (`changed`: a PlaneMesh's subdivisions), rebuilding at the next step and showing
+   again in the editor. The addon has a plugin (`addons/nedogodot/plugin.cfg`, enabled in the
+   project): `editor/draper.gd` (`NedoDraper`: real-time stepping capped at 10 steps per frame,
+   ends on sleep or `max_time`, default 30 s; keep through an `EditorUndoRedoManager` or directly;
+   revert) and `editor/plugin.gd` (the toolbar while a deformable is selected: Drape, Stop, Keep,
+   Revert, Clear, a time limit and a status; it drapes every simulating body of the edited scene,
+   and reverts on a scene change). Tests: `test_initial_positions.gd` and `test_draper.gd` with
+   their GPU twins (the start through the node's transform, the rest shape kept, reset and stop,
+   a mismatch, save and load, a soft body, simulate_bodies against simulate_steps, a drape over a
+   box resting and kept, revert, the time limit and stop). Rig `rigs/editor/drape_table.tscn` (a
+   tablecloth of 1,131 vertices and a napkin over a table; not in the launcher: an editor scene).
 2. Seams: border stretches and pairing (`NedoSeams`), seams in metadata generating `stitches`; the
    seam tool (pick, flip, delete, gizmo). Rig `rigs/editor/sew_skirt`.
 3. VAT baking: `NedoVatBaker` (record, pack, crossfade, write the mesh, textures and material), the
