@@ -56,7 +56,10 @@ func test_a_drape_runs_until_the_cloth_rests_and_keep_stores_it() -> void:
 	check(draper.resting, "at rest: %.1f s" % draper.elapsed)
 	check(_lowest(cloth) < 0.1, "the corners hang over the box: %f" % _lowest(cloth))
 	var shape: PackedVector3Array = draper.current_shapes()[0]
+	check_eq(cloth.get_extra_damping(), draper.damping, "damped while draping")
+	check_eq(cloth.damping, 0.0, "its own damping untouched")
 	draper.keep()
+	check_eq(cloth.get_extra_damping(), 0.0, "kept: the extra damping off")
 	check_eq(cloth.initial_positions, shape, "kept: the starting shape")
 	check_eq(cloth.get_simulated_positions().size(), 0, "the drape ended")
 	cloth.gravity_scale = 0.0
@@ -77,6 +80,7 @@ func test_revert_keeps_the_old_starting_shape() -> void:
 	check(draper.running, "still falling")
 	draper.revert()
 	check(not draper.running, "reverted: ended")
+	check_eq(cloth.get_extra_damping(), 0.0, "reverted: the extra damping off")
 	check_eq(cloth.initial_positions.size(), 0, "no starting shape kept")
 	check_eq(cloth.get_simulated_positions().size(), 0, "out of its solver")
 

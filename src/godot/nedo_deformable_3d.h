@@ -156,7 +156,11 @@ public:
   void set_self_contact_filter_rings(int v);
   [[nodiscard]] int get_self_contact_filter_rings() const { return config_.filter_rings; }
   void set_damping(float v);
-  [[nodiscard]] float get_damping() const { return config_.damping_rate; }
+  [[nodiscard]] float get_damping() const { return damping_; }
+  // Damping for a while (per second, as `damping`; the larger of the two applies), not saved: the
+  // editor's drape settles bodies with it, since only where they come to rest matters there.
+  void set_extra_damping(float v);
+  [[nodiscard]] float get_extra_damping() const { return extra_damping_; }
   void set_gravity_scale(float v);
   [[nodiscard]] float get_gravity_scale() const { return gravity_scale_; }
   void set_external_acceleration(const Vector3 &v);
@@ -386,6 +390,8 @@ private:
   [[nodiscard]] std::vector<nedo::Vec3> simulated_positions() const;
 
   bool simulating_ = true;
+  float damping_ = 0.0F;       // the `damping` property
+  float extra_damping_ = 0.0F; // set_extra_damping; config_.damping_rate is the larger
   PackedVector3Array initial_positions_;
   int64_t initial_mismatch_ = -1; // the simulated vertex count when initial_positions did not match
   Backend backend_ = BACKEND_GPU;

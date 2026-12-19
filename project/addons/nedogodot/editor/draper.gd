@@ -13,6 +13,9 @@ const MAX_STEPS_PER_CALL := 10
 
 var bodies: Array[NedoDeformable3D] = []
 var max_time := 30.0
+## Extra damping (per second, NedoDeformable3D.set_extra_damping) while draping: only where the
+## bodies come to rest matters, and a swaying skirt takes 50 s to rest undamped, 6 s at 1.
+var damping := 1.0
 ## Simulated seconds since start().
 var elapsed := 0.0
 var running := false
@@ -31,6 +34,7 @@ func start(targets: Array) -> bool:
 	error = "" if not bodies.is_empty() else "nothing to drape"
 	for body in bodies:
 		body.stop_simulation()
+		body.set_extra_damping(damping)
 	elapsed = 0.0
 	_unspent = 0.0
 	resting = false
@@ -97,13 +101,17 @@ func keep(undo_redo: Object = null) -> void:
 		for i in bodies.size():
 			if not shapes[i].is_empty():
 				bodies[i].initial_positions = shapes[i]
-	for body in bodies:
-		body.stop_simulation()
+	_end()
 
 
 ## Ends the drape and puts the bodies back at their starting shapes.
 func revert() -> void:
 	running = false
+	_end()
+
+
+func _end() -> void:
 	for body in bodies:
 		if is_instance_valid(body):
+			body.set_extra_damping(0.0)
 			body.stop_simulation()

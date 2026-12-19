@@ -1343,6 +1343,8 @@ void NedoDeformable3D::copy_solver_settings(NedoDeformable3D *from) {
   weights_path_ = from->weights_path_;
   physics_ = from->physics_;
   config_ = from->config_;
+  damping_ = from->damping_;
+  extra_damping_ = from->extra_damping_;
   substeps_ = from->substeps_;
   gravity_scale_ = from->gravity_scale_;
   external_acceleration_ = from->external_acceleration_;
@@ -1361,7 +1363,14 @@ void NedoDeformable3D::set_share_solver(bool enabled) {
 }
 
 void NedoDeformable3D::set_damping(float v) {
-  config_.damping_rate = std::max(v, 0.0F);
+  damping_ = std::max(v, 0.0F);
+  config_.damping_rate = std::max(damping_, extra_damping_);
+  settings_changed();
+}
+
+void NedoDeformable3D::set_extra_damping(float v) {
+  extra_damping_ = std::max(v, 0.0F);
+  config_.damping_rate = std::max(damping_, extra_damping_);
   settings_changed();
 }
 
@@ -1445,6 +1454,8 @@ void NedoDeformable3D::_bind_methods() {
   ClassDB::bind_method(D_METHOD("get_self_contact_filter_rings"), &NedoDeformable3D::get_self_contact_filter_rings);
   ClassDB::bind_method(D_METHOD("set_damping", "value"), &NedoDeformable3D::set_damping);
   ClassDB::bind_method(D_METHOD("get_damping"), &NedoDeformable3D::get_damping);
+  ClassDB::bind_method(D_METHOD("set_extra_damping", "value"), &NedoDeformable3D::set_extra_damping);
+  ClassDB::bind_method(D_METHOD("get_extra_damping"), &NedoDeformable3D::get_extra_damping);
   ClassDB::bind_method(D_METHOD("set_gravity_scale", "value"), &NedoDeformable3D::set_gravity_scale);
   ClassDB::bind_method(D_METHOD("get_gravity_scale"), &NedoDeformable3D::get_gravity_scale);
   ClassDB::bind_method(D_METHOD("set_external_acceleration", "value"), &NedoDeformable3D::set_external_acceleration);
