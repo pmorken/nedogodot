@@ -1500,6 +1500,31 @@ recorded.
    tablecloth of 1,131 vertices and a napkin over a table; not in the launcher: an editor scene).
 2. Seams: border stretches and pairing (`NedoSeams`), seams in metadata generating `stitches`; the
    seam tool (pick, flip, delete, gizmo). Rig `rigs/editor/sew_skirt`.
+   *Done:* `editor/seams.gd` (`NedoSeams`): the mesh's vertices welded by position (as the cloth
+   welds them), border edges (one triangle) chained into loops in their triangles' order; a side
+   is the border stretch between the vertices nearest its two points, the shorter way round;
+   `pair` stitches each vertex of side A onto side B at the same fraction of its length, then each
+   inner vertex of B onto A unless it lands within 1% of an edge's end (a vertex of A, stitched
+   already), and drops pairs of one point (a corner both sides share). Seams live in the cloth's
+   metadata (`nedo_seams`: each side's start and end) and the plugin sets `stitches` from them in
+   the same undoable action. The plugin's seam tool: Sew (four clicks on border vertices, picked
+   within 12 pixels; a side's end must be on its start's border), selecting a seam by its lines,
+   Flip (swaps side B's ends), Delete, Esc; `editor/seam_gizmo.gd` draws the border while sewing,
+   the seams (stitch lines and both sides; the selected one yellow), the picks and the vertex under
+   the mouse, in mesh space. Drapes settle sooner: a swaying skirt took 50 s to rest (2 cm/s for
+   half a second), the tablecloth and napkin 32 s, so `NedoDraper` damps the bodies while draping
+   (`damping`, default 1 per second, through a new `set_extra_damping`: a method, not a property,
+   so a save during a drape cannot store it; the larger of it and `damping` applies): 6 s and
+   6.5 s, at rest in much the same shape (the skirt's hem 4 mm apart at damping 1 and 3, no
+   self-intersections). Rig
+   `rigs/editor/sew_skirt.tscn`, written by `rigs/editor/make_sew_skirt.gd` (the panels of
+   `skirt_panels.json` without stitches round the dress form). Tests: `test_seams.gd` (loops,
+   welding across a UV seam, the shorter way, equal and unequal sides, a flip, a shared corner,
+   the skirt's four seams giving exactly `make_garments.py`'s 84 stitches), `test_draper.gd`
+   (the extra damping on while draping and off after), `tests/gpu/test_sew_skirt_gpu.gd` (the
+   scene's panels sewn by four seams, draped to rest, every stitch placed, widest gap under 3 mm,
+   no self-intersection or crossing of the form, the hem above 0.3 m; kept, then a second of
+   running from the drape moves it under 1 cm).
 3. VAT baking: `NedoVatBaker` (record, pack, crossfade, write the mesh, textures and material), the
    playback shader and the sync script; Bake in the plugin.
 4. Character bake and exit: one dance loop baked, `rigs/vat_playback.tscn`, measurements, the exit.

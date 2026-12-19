@@ -413,7 +413,8 @@ The nedogodot editor plugin (enabled in Project Settings > Plugins) makes one: w
 
 - **Drape**: simulates every body of the edited scene (those with `simulating` on) in the editor,
   against the scene's colliders and pins, until they all come to rest (sleep) or *Max s* seconds
-  of simulation pass. **Stop** halts it where it is.
+  of simulation pass, with extra *Damping* (1 per second by default) so they settle sooner: where
+  they come to rest does not depend on it. **Stop** halts it where it is.
 - **Keep**: makes where the bodies are their starting shape (one undoable action; saved with the
   scene). **Revert** puts them back at the starting shape they had.
 - **Clear**: drops the selected body's starting shape.
@@ -422,13 +423,37 @@ Things to know:
 - A drape is the scene as it stands in the editor: scripts do not run, so set-up done in
   `_ready` (such as `attach_to`) does not happen; hold bodies with pins instead. A skinned
   collider is in its edited pose.
-- Bodies rest only if `can_sleep` is on; otherwise the drape runs to its time limit. Settling can
-  take a while: the tablecloth in `rigs/editor/drape_table.tscn` takes about 15 s of simulation.
+- Bodies rest only if `can_sleep` is on; otherwise the drape runs to its time limit. Settling
+  undamped can take long: the tablecloth and napkin in `rigs/editor/drape_table.tscn` take about
+  32 s of simulation without the drape's damping, 6.5 s with it; the sewn skirt 50 s and 6 s.
+  The damping is `set_extra_damping()`, a method rather than a property, so it is never saved.
 - When the mesh changes (another vertex count) the starting shape no longer matches: the body
   starts at its rest shape and the node shows a warning until it is draped again or cleared.
 - `NedoDeformable3D.simulate_bodies(bodies, count)` steps several bodies, each solver once, and
   `stop_simulation()` takes a body out of its solver (in the editor, back to showing its starting
   shape); the plugin's `NedoDraper` is built on them and works without the editor too.
+
+## Seams in the editor
+
+Panels that start apart are sewn by `stitches` (see "Garments"); the plugin's seam tool makes them.
+With a `NedoCloth3D` selected (its panels in one mesh, as separate pieces or a piece sewn to
+itself), press **Sew** and click four vertices on the panels' borders (the border is drawn, and
+the vertex under the mouse marked): side A's start and end, then side B's start and end. Each side
+runs the shorter way round its border between its two clicks, and the two sides are sewn start to
+start and end to end, paired by length along them: each vertex of one side is stitched onto the
+other side at the same fraction of its length (both sides' vertices, so sides with different
+vertex counts sew evenly). Then:
+
+- Click a seam's lines to select it; **Flip** sews its side B the other way round, **Delete** (or
+  the Delete key) removes it; Esc drops the clicks so far. Everything can be undone.
+- The seams are kept in the node's metadata (`nedo_seams`: each side's start and end point) and
+  set its `stitches`; the first seam replaces any stitches the cloth had (the status says how
+  many). Changing the mesh keeps the seams' points and re-finds their borders.
+- Seams belong to the mesh: they are drawn on the mesh's shape, also when the cloth shows a draped
+  starting shape.
+- Sew, then Drape and Keep: `rigs/editor/sew_skirt.tscn` has the four skirt panels of the
+  `panel_sewing` rig without stitches.
+- `NedoSeams` does the work and needs no editor (`NedoSeams.from_mesh(mesh).stitches(seams)`).
 
 ## Choosing the pretrained weights
 
