@@ -1,13 +1,28 @@
-[gd_scene load_steps=13 format=3]
+[gd_scene format=3 uid="uid://bidqc3jl21lxx"]
+
+[sub_resource type="ProceduralSkyMaterial" id="sky_material"]
+
+[sub_resource type="Sky" id="sky"]
+sky_material = SubResource("sky_material")
+
+[sub_resource type="Environment" id="environment"]
+background_mode = 2
+sky = SubResource("sky")
+ambient_light_source = 3
+
+[sub_resource type="PlaneMesh" id="floor_mesh"]
+size = Vector2(4, 4)
+
+[sub_resource type="WorldBoundaryShape3D" id="floor_shape"]
 
 [sub_resource type="BoxMesh" id="table_mesh"]
 size = Vector3(1, 0.75, 0.6)
 
-[sub_resource type="BoxShape3D" id="table_shape"]
-size = Vector3(1, 0.75, 0.6)
-
 [sub_resource type="StandardMaterial3D" id="wood"]
 albedo_color = Color(0.45, 0.3, 0.18, 1)
+
+[sub_resource type="BoxShape3D" id="table_shape"]
+size = Vector3(1, 0.75, 0.6)
 
 [sub_resource type="PlaneMesh" id="cloth_mesh"]
 size = Vector2(1.5, 1.1)
@@ -27,57 +42,42 @@ subdivide_depth = 13
 cull_mode = 2
 albedo_color = Color(0.7, 0.12, 0.1, 1)
 
-[sub_resource type="PlaneMesh" id="floor_mesh"]
-size = Vector2(4, 4)
+[node name="DrapeTable" type="Node3D" unique_id=118734844]
 
-[sub_resource type="WorldBoundaryShape3D" id="floor_shape"]
-
-[sub_resource type="ProceduralSkyMaterial" id="sky_material"]
-
-[sub_resource type="Sky" id="sky"]
-sky_material = SubResource("sky_material")
-
-[sub_resource type="Environment" id="environment"]
-background_mode = 2
-sky = SubResource("sky")
-ambient_light_source = 3
-
-[node name="DrapeTable" type="Node3D"]
-
-[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+[node name="WorldEnvironment" type="WorldEnvironment" parent="." unique_id=356904193]
 environment = SubResource("environment")
 
-[node name="Sun" type="DirectionalLight3D" parent="."]
+[node name="Sun" type="DirectionalLight3D" parent="." unique_id=2015514175]
 transform = Transform3D(0.866025, -0.353553, 0.353553, 0, 0.707107, 0.707107, -0.5, -0.612372, 0.612372, 0, 3, 0)
 shadow_enabled = true
 
-[node name="Camera3D" type="Camera3D" parent="."]
+[node name="Camera3D" type="Camera3D" parent="." unique_id=959168098]
 transform = Transform3D(1, 0, 0, 0, 0.906308, 0.422618, 0, -0.422618, 0.906308, 0, 1.6, 2.2)
 
-[node name="Floor" type="StaticBody3D" parent="."]
+[node name="Floor" type="StaticBody3D" parent="." unique_id=1393571059]
 
-[node name="Mesh" type="MeshInstance3D" parent="Floor"]
+[node name="Mesh" type="MeshInstance3D" parent="Floor" unique_id=491231291]
 mesh = SubResource("floor_mesh")
 
-[node name="Shape" type="CollisionShape3D" parent="Floor"]
+[node name="Shape" type="CollisionShape3D" parent="Floor" unique_id=1366575498]
 shape = SubResource("floor_shape")
 
-[node name="Table" type="StaticBody3D" parent="."]
+[node name="Table" type="StaticBody3D" parent="." unique_id=1070082363]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.375, 0)
 
-[node name="Mesh" type="MeshInstance3D" parent="Table"]
+[node name="Mesh" type="MeshInstance3D" parent="Table" unique_id=23608436]
 mesh = SubResource("table_mesh")
 surface_material_override/0 = SubResource("wood")
 
-[node name="Shape" type="CollisionShape3D" parent="Table"]
+[node name="Shape" type="CollisionShape3D" parent="Table" unique_id=814342091]
 shape = SubResource("table_shape")
 
-[node name="Tablecloth" type="NedoCloth3D" parent="."]
+[node name="Tablecloth" type="NedoCloth3D" parent="." unique_id=240983411]
 cloth_mesh = SubResource("cloth_mesh")
-material_override = SubResource("linen")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.8, 0)
+material_override = SubResource("linen")
 
-[node name="Napkin" type="NedoCloth3D" parent="."]
+[node name="Napkin" type="NedoCloth3D" parent="." unique_id=585669152]
 cloth_mesh = SubResource("napkin_mesh")
-material_override = SubResource("red")
 transform = Transform3D(0.866025, 0, 0.5, 0, 1, 0, -0.5, 0, 0.866025, 0.25, 0.95, 0.05)
+material_override = SubResource("red")
