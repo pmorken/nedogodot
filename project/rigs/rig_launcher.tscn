@@ -33,6 +33,12 @@ text = "nedogodot test rigs"
 layout_mode = 2
 text = "Pick a rig. Press Esc inside a rig to come back here. Checklists: docs/manual-tests/"
 
-[node name="RigList" type="VBoxContainer" parent="Margin/VBox"]
+[node name="Scroll" type="ScrollContainer" parent="Margin/VBox"]
+layout_mode = 2
+size_flags_vertical = 3
+horizontal_scroll_mode = 0
+
+[node name="RigList" type="VBoxContainer" parent="Margin/VBox/Scroll"]
 unique_name_in_owner = true
 layout_mode = 2
+size_flags_horizontal = 3
