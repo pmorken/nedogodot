@@ -1400,6 +1400,87 @@ character's idle, walk and jog fail (see chunk 6 and the findings).
 Stitch panels into a garment, drape/settle in the editor and save the result, and bake to a vertex
 animation texture for low-end playback.
 
+**Deliverables**
+- An editor plugin (`addons/nedogodot/plugin.cfg`, GDScript): a toolbar in the 3D view while a
+  `NedoCloth3D` or `NedoSoftBody3D` is selected, gizmos, undo and redo for everything it changes.
+- Drape in the editor: run the selected body's simulation in the edited scene (its colliders, pins
+  and the other bodies it shares a solver with), watch it live, stop by hand, on sleep or after a
+  set time, then *Keep* the result as the body's starting shape or *Revert*. A new
+  `initial_positions` property on deformables holds the starting shape (its simulated vertices),
+  so the rest shape stays the mesh's (or the pattern's): a draped tablecloth is not stretched into
+  its rest. Saved with the scene; ignored with a warning when the mesh no longer matches.
+- Seams in the editor: pick a stretch of one panel's border, then a stretch of another's (or of
+  the same panel), and the plugin stitches them, pairing points by arc length in both directions
+  (each side's vertices onto the other side's edges), with a flip for seams sewn the other way
+  round. Seams are drawn as lines between the paired points, can be selected and deleted, and are
+  kept in the node's metadata as their two border stretches; the `stitches` property (Phase 5) is
+  generated from them, so the runtime needs nothing new.
+- Bake to a vertex animation texture (VAT): record a body's rendered vertices and normals over a
+  run (a set number of frames, or one loop of a character's animation after a warm-up loop, its end
+  crossfaded into its start) into textures, and write a plain `MeshInstance3D` with a shader that
+  plays them back: no extension, no solver, no compute at run time, so it runs in the Compatibility
+  renderer. A small script syncs the playback to an `AnimationPlayer` (the baked dress follows the
+  character's dance).
+
+**Automated tests**: `initial_positions` (a body starts there and keeps its mesh's rest; a size
+mismatch is ignored with a warning; saved and loaded with a scene; reset returns to it); border
+stretches on a mesh (the shorter way round a closed border, a chosen direction, across a welded
+seam), arc-length pairing against hand-built panels (equal and unequal vertex counts, flipped), and
+the skirt sewn from seams made this way as from `make_garments.py`'s stitches; the drape driver
+without the editor (runs, stops on sleep and time, keeps and reverts through an undo stub); the VAT
+layout (vertices wrapped over rows, frames stacked; a texture decoded on the CPU gives back the
+recorded positions within half-float precision), loop crossfade, and on the GPU the shader against
+the recorded frames (a rendered depth image of the baked mesh against one of the simulated mesh).
+
+**Manual tests / rigs**: all in the editor, from `rigs/editor/` scenes: a tablecloth over a table
+to drape and keep; the four skirt panels without stitches, to sew on the dress form; the character
+in its dress, to bake one loop of the dance; `rigs/vat_playback.tscn` playing the baked dress on
+the dancing mannequin beside the simulated one.
+
+**Exit**: the skirt panels sewn in the editor with the seam tool alone, draped onto the dress form
+and kept: the scene then runs from the draped shape with no intersections and the seams closed;
+the character's dress baked to a VAT and played back on the dancing mannequin in sync, with its
+cost measured against the simulation's (target: well under 1 ms per frame) and the texture sizes
+recorded.
+
+**How upstream does it** (5f9e94f)
+- No editor and no baking: scenes are data files (`body.npz`, garment rest and starting positions,
+  `stitch_indices` and `stitch_ratio` rows made outside the code), and `render.py` writes the
+  simulated frames out for an offline renderer. Panels are placed around the body by a rigid fit
+  of each 2D pattern panel to its 3D placement (`place_panels`, Kabsch), which Phase 5 already
+  covers with `rest_from_uv`.
+
+**Decisions**
+- *GDScript for the editor, C++ for the work.* The plugin is UI (toolbars, gizmos, undo); the
+  simulation is the existing solver, stepped with `simulate_steps`, and the heavy parts of seams
+  and bakes (border search, pairing, packing textures) are small. Each tool's logic lives in a class
+  that works without the editor (`NedoDraper`, `NedoSeams`, `NedoVatBaker` in the addon), so the
+  headless tests cover it; only the UI needs the manual tests. C++ only where measured too slow.
+- *A starting shape, not a new mesh.* Saving the drape into the mesh would make the draped shape
+  the rest (stretched, its seams closed with whatever gap they had). `initial_positions` keeps
+  rest and start apart, and a garment with `rest_from_uv` behaves the same either way.
+- *Simulating in the editor.* Deformables do nothing in the editor today (they show the mesh). A
+  drape switches the selected body (and the bodies it would share a solver with) into an editor
+  run: they build their groups and step on the plugin's timer; anything that ends the run
+  (Revert, closing the scene, a property change) puts them back. Colliders are what the edited
+  scene has at that moment (a skinned collider in its edited pose); scripted set-up (`attach_to`
+  from `_ready`) does not run in the editor, so pins are the way to hold a body during a drape.
+- *VAT layout.* One texel per vertex per frame, positions (RGBA half floats, relative to the
+  node, the alpha unused) and normals (RGBA8, octahedral) in separate textures; vertices wrap onto
+  several rows when there are more than the width (4096), frames stack below; frames are
+  interpolated in the shader. Half floats are 1 mm apart between 1 and 2 m from the node's
+  origin (2 mm up to 4 m); full floats only if that shows. The baked mesh is the rendered mesh (seams split, UVs kept), vertex order
+  from `get_rendered_positions`, read in the shader by `VERTEX_ID`.
+
+**Chunks** (one checklist section each in `docs/manual-tests/phase6.md`)
+1. Drape and keep: `initial_positions` on deformables (CPU and GPU, reset, save and load); editor
+   runs; `NedoDraper`; the plugin with Drape, Stop, Keep and Revert. Rig `rigs/editor/drape_table`.
+2. Seams: border stretches and pairing (`NedoSeams`), seams in metadata generating `stitches`; the
+   seam tool (pick, flip, delete, gizmo). Rig `rigs/editor/sew_skirt`.
+3. VAT baking: `NedoVatBaker` (record, pack, crossfade, write the mesh, textures and material), the
+   playback shader and the sync script; Bake in the plugin.
+4. Character bake and exit: one dance loop baked, `rigs/vat_playback.tscn`, measurements, the exit.
+
 ## Later: inelastic contact, compression and fracture
 
 Not scheduled; notes for a future phase. None of it is in upstream's code. Each is a new energy or
