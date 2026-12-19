@@ -40,3 +40,19 @@ Restart the editor (or Project > Reload Current Project) first: the plugin chang
 | 23 | Orbit round the kept skirt, then select it and turn Sew on. | The skirt shows draped and sewn. The seam lines are drawn where the panels are in the mesh (apart, round the form), not on the draped skirt: the seams belong to the mesh. | ✅ |
 | 24 | Save, close and reopen the scene; select the skirt and turn Sew on. Then run the scene (F6). | The four seams are still there (and the skirt still draped). Running: the skirt starts sewn and draped on the form and stays there. | ✅ |
 | 25 | Run `python tools/check.py` (editor closed). | Every step ok. | ✅ |
+
+## Chunk 3: baking to a vertex animation texture
+
+Reload the project in the editor first (Project > Reload Current Project): the plugin changed.
+
+| # | Step | Expected | Pass? |
+|---|------|----------|-------|
+| 26 | Open `rigs/editor/drape_table.tscn` and select the tablecloth (flat: Clear its starting shape if it has one). | The toolbar ends with **Bake...** after Delete. | |
+| 27 | Press **Bake...**. | A dialog "Bake to a vertex animation texture": Seconds 2, Frames per second 30, Loop crossfade 0, Folder `res://rigs/editor/tablecloth_vat`, Name `tablecloth`. | |
+| 28 | Press **Bake**. | Both cloths fall as in a drape, faster or slower than real time, while the status counts "Baking: frame 12 of 60"; then they are back flat and the status says "Baked 60 frames (1131 x 60 texels) to res://rigs/editor/tablecloth_vat/tablecloth.tscn". The FileSystem dock shows the folder with `tablecloth.tscn`, `tablecloth_mesh.res`, `tablecloth_positions.res` and `tablecloth_normals.res`. | |
+| 29 | Open `tablecloth.tscn` from that folder. | A NedoVatPlayer node showing the tablecloth in the editor, playing its fall over and over at its own position (no table in this scene). In the inspector: Playing on, Speed 1, Length 2. | |
+| 30 | Run `rigs/editor/vat_preview.tscn` (F6 with it open). | The tablecloth falls onto the table and drapes over it, then starts again from flat, every 2 seconds; no solver runs (only the baked mesh). The label shows `forward_plus`, the frame rate and the time. Space pauses and resumes. | |
+| 31 | Close the editor and run `godot --path project --rendering-method gl_compatibility res://rigs/editor/vat_preview.tscn` (from the repo root). | The same in the Compatibility renderer (the label says `gl_compatibility`; the lighting differs a little, brighter). | |
+| 32 | Back in the editor, Bake... the tablecloth again with Seconds 1 and Loop crossfade 10 into Name `tablecloth_loop`, then open its scene. | Status: "Baked 30 frames ...". The loop runs without a hard jump back to flat: the end blends into the start over the first third of a second. | |
+| 33 | Start a bake and press **Stop** half way. | The status says "Bake cancelled", the cloths are back flat and no new files appear. | |
+| 34 | Run `python tools/check.py` (editor closed). | Every step ok. | |

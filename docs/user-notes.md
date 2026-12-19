@@ -455,6 +455,32 @@ vertex counts sew evenly). Then:
   `panel_sewing` rig without stitches.
 - `NedoSeams` does the work and needs no editor (`NedoSeams.from_mesh(mesh).stitches(seams)`).
 
+## Baking to a vertex animation texture
+
+A baked body plays back without the extension: no solver, no compute, any renderer (Compatibility
+too), so it suits low-end targets and many copies. With a body selected, the plugin's **Bake...**
+asks for the length, frames per second, a loop crossfade and a folder, then runs the scene from its
+starting shapes (the other bodies simulated alongside, as in a drape) and records the body's drawn
+vertices and normals every frame. It writes:
+
+- `<name>_positions.res` and `<name>_normals.res`: one texel per vertex per frame (positions as
+  half floats relative to the node, about 1 mm apart within 2 m of it; normals in 8 bits).
+- `<name>_mesh.res`: the mesh with a `nedo_vat.gdshader` material per surface that takes the
+  source material's colour, texture, UV scale and offset, roughness and metallic (other materials
+  give white: edit the shader's parameters, or copy the shader for anything more).
+- `<name>.tscn`: a `NedoVatPlayer` (a `MeshInstance3D`) showing it. Its clock loops at the bake's
+  length (`playing`, `speed`, `time`), or set `animation_player` (and `animation`) to follow an
+  `AnimationPlayer`'s position, so a baked garment keeps in step with its character.
+
+Things to know:
+- A loop needs **Loop crossfade**: that many frames are recorded past the end and blended into the
+  first ones, so the last frame leads into the first. Without it the playback jumps back.
+- The bake is in the body node's space: place the player where the body was.
+- Size: 8 bytes per vertex per frame for positions and 4 for normals; the tablecloth's 1,131
+  vertices over 60 frames take 0.8 MB.
+- `NedoVatBaker` does the work without the editor (see its header); the `vat_time` instance
+  parameter lets copies of one baked mesh play at different times.
+
 ## Choosing the pretrained weights
 
 Two upstream checkpoints ship in `addons/nedogodot/weights/`: `nedo_2026-12-05.nedow` (the default)

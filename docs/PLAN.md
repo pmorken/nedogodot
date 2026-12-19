@@ -1466,7 +1466,7 @@ recorded.
   scene has at that moment (a skinned collider in its edited pose); scripted set-up (`attach_to`
   from `_ready`) does not run in the editor, so pins are the way to hold a body during a drape.
 - *VAT layout.* One texel per vertex per frame, positions (RGBA half floats, relative to the
-  node, the alpha unused) and normals (RGBA8, octahedral) in separate textures; vertices wrap onto
+  node, the alpha unused) and normals (RGBA8, the normal's xyz) in separate textures; vertices wrap onto
   several rows when there are more than the width (4096), frames stack below; frames are
   interpolated in the shader. Half floats are 1 mm apart between 1 and 2 m from the node's
   origin (2 mm up to 4 m); full floats only if that shows. The baked mesh is the rendered mesh (seams split, UVs kept), vertex order
@@ -1527,6 +1527,32 @@ recorded.
    running from the drape moves it under 1 cm).
 3. VAT baking: `NedoVatBaker` (record, pack, crossfade, write the mesh, textures and material), the
    playback shader and the sync script; Bake in the plugin.
+   *Done:* `addons/nedogodot/vat/`: `vat_baker.gd` (`NedoVatBaker`: start from the bodies'
+   starting shapes, a frame per `step()` (`simulate_bodies` with 1 / fps of steps), each frame's
+   rendered positions and normals node-local; the topology, UVs and colours from the body's drawn
+   mesh, the materials from before the run, when they are still the user's; `looped()` blends the
+   `crossfade` frames recorded past the end into the first ones, weights (i + 1) / (crossfade + 1);
+   `bake()` packs positions as RGBA half floats and normals as RGBA8 rounded to the nearest step
+   (8-bit channels truncate), vertices wrapped over `ceil(n / 4096)` rows of equal width, frames
+   stacked; the mesh at the first frame with a custom AABB round every frame and one material per
+   surface carrying the source BaseMaterial3D's colour, texture, UV transform, roughness and
+   metallic; `save()` writes the two textures and the mesh as `.res` (not imported, so no
+   compression touches the data) and a `.tscn` with a `NedoVatPlayer`), `vat_bake.gd`
+   (`NedoVatBake`), `nedo_vat.gdshader` (`texelFetch` by `VERTEX_ID` plus the surface's offset,
+   frames interpolated, looping or clamped, two-sided; the time is the `vat_time` instance
+   parameter, so instances share one material) and `vat_player.gd` (`NedoVatPlayer`, a
+   `MeshInstance3D` setting `vat_time` from its own clock, wrapping at the bake's length, or from an
+   `AnimationPlayer`'s position). The plugin's Bake... (a dialog: seconds, frames per second, loop
+   crossfade, folder and name, by default `<scene folder>/<node>_vat/`) bakes a frame per editor
+   frame with the scene's other bodies simulated alongside, Stop cancels, and the folder is
+   rescanned after. The tablecloth (1,131 vertices, 60 frames) bakes in 1.6 s on the GPU into
+   1131 x 60 texels (543 KB of positions, 271 KB of normals) and plays in Forward+ and in the
+   Compatibility renderer (`rigs/editor/vat_preview.tscn`). Tests: `test_vat.gd` and
+   `tests/gpu/test_vat_gpu.gd` (layout; a pinned sheet's 12 frames decoded within 1 mm and normals
+   within 0.01; the mesh, bounds and material; the crossfade's weights; save and load; the
+   player's clock and an AnimationPlayer; errors; on the GPU, the baked mesh drawn at frame 7 and
+   at 7.5 covers the same pixels as the recorded vertices drawn plainly, 0.1% and 0.0% differing,
+   while frames 0 and 19 differ by 17.5%).
 4. Character bake and exit: one dance loop baked, `rigs/vat_playback.tscn`, measurements, the exit.
 
 ## Later: inelastic contact, compression and fracture
