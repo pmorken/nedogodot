@@ -33,3 +33,6 @@ project/addons/nedogodot/bin/~*
 
 # Scratch scenes for manual tests (docs/manual-tests)
 project/scratch/
+
+# Phase 6 manual tests: bakes made in the editor
+project/rigs/editor/*_vat/

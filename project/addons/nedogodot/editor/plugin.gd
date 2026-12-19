@@ -9,6 +9,9 @@ extends EditorPlugin
 ## and end, then side B's start and end) to sew the two stretches together; click a seam's line to
 ## select it, then Flip (B the other way round) or Delete it (or press Delete). Esc drops the picks.
 ## Seams live in the cloth's metadata and set its stitches (undoable).
+## Bake (NedoVatBaker): records the selected body over a run of the scene from its starting shape
+## (seconds, frames per second, a crossfade for loops) and writes a vertex animation texture with a
+## scene that plays it (NedoVatPlayer) into a folder; Stop cancels it.
 
 ## Picking radius in pixels.
 const PICK_PIXELS := 12.0
@@ -30,6 +33,15 @@ var _damping: SpinBox
 var _sew: Button
 var _flip: Button
 var _delete: Button
+var _bake: Button
+var _bake_dialog: ConfirmationDialog
+var _bake_seconds: SpinBox
+var _bake_fps: SpinBox
+var _bake_crossfade: SpinBox
+var _bake_folder: LineEdit
+var _bake_name: LineEdit
+var _baker: NedoVatBaker  # while baking
+var _bake_message := ""
 var _status: Label
 var _draper := NedoDraper.new()
 var _selected: NedoDeformable3D
@@ -78,6 +90,11 @@ func _enter_tree() -> void:
 	_sew.toggle_mode = true
 	_flip = _button("Flip", "Sew the selected seam's side B the other way round", _on_flip)
 	_delete = _button("Delete", "Delete the selected seam", _on_delete)
+	_bar.add_child(VSeparator.new())
+	_bake = _button(
+		"Bake...", "Record the selected body to a vertex animation texture", _on_bake_pressed
+	)
+	_build_bake_dialog()
 	_status = Label.new()
 	_bar.add_child(_status)
 	add_control_to_container(CONTAINER_SPATIAL_EDITOR_MENU, _bar)
@@ -92,6 +109,8 @@ func _enter_tree() -> void:
 
 func _exit_tree() -> void:
 	_draper.revert()
+	_end_bake()
+	_bake_dialog.queue_free()
 	scene_changed.disconnect(_on_scene_changed)
 	remove_node_3d_gizmo_plugin(_gizmo)
 	remove_control_from_container(CONTAINER_SPATIAL_EDITOR_MENU, _bar)
@@ -115,12 +134,15 @@ func _edit(object: Object) -> void:
 
 
 func _make_visible(visible: bool) -> void:
-	_bar.visible = visible or _draper.running or _draped
+	_bar.visible = visible or _draper.running or _draped or _baker != null
 	if not visible:
 		_end_sewing()
 
 
 func _process(delta: float) -> void:
+	if _baker != null:
+		_bake_step()
+		return
 	if not _draper.running:
 		set_process(false)
 		return
@@ -339,8 +361,114 @@ func _on_drape() -> void:
 
 
 func _on_stop() -> void:
+	if _baker != null:
+		_bake_message = "Bake cancelled"
+		_end_bake()
 	_draper.stop()
 	_update()
+
+
+# --- bake ------------------------------------------------------------------------------------
+
+
+func _build_bake_dialog() -> void:
+	_bake_dialog = ConfirmationDialog.new()
+	_bake_dialog.title = "Bake to a vertex animation texture"
+	_bake_dialog.ok_button_text = "Bake"
+	var grid := GridContainer.new()
+	grid.columns = 2
+	_bake_seconds = _dialog_spin(grid, "Seconds", 0.1, 60.0, 0.1, 2.0)
+	_bake_fps = _dialog_spin(grid, "Frames per second", 1.0, 120.0, 1.0, 30.0)
+	_bake_crossfade = _dialog_spin(grid, "Loop crossfade (frames)", 0.0, 120.0, 1.0, 0.0)
+	_bake_crossfade.tooltip_text = "Frames recorded past the end and blended into the start, so the bake loops (0: no loop)"
+	_bake_folder = _dialog_line(grid, "Folder")
+	_bake_name = _dialog_line(grid, "Name")
+	_bake_dialog.add_child(grid)
+	_bake_dialog.confirmed.connect(_on_bake_confirmed)
+	get_editor_interface().get_base_control().add_child(_bake_dialog)
+
+
+func _dialog_spin(
+	grid: GridContainer, text: String, low: float, high: float, step: float, value: float
+) -> SpinBox:
+	var label := Label.new()
+	label.text = text
+	grid.add_child(label)
+	var spin := SpinBox.new()
+	spin.min_value = low
+	spin.max_value = high
+	spin.step = step
+	spin.value = value
+	grid.add_child(spin)
+	return spin
+
+
+func _dialog_line(grid: GridContainer, text: String) -> LineEdit:
+	var label := Label.new()
+	label.text = text
+	grid.add_child(label)
+	var line := LineEdit.new()
+	line.custom_minimum_size.x = 320
+	grid.add_child(line)
+	return line
+
+
+func _on_bake_pressed() -> void:
+	if _selected == null:
+		return
+	var root := get_editor_interface().get_edited_scene_root()
+	var folder := "res://"
+	if root != null and root.scene_file_path != "":
+		folder = root.scene_file_path.get_base_dir()
+	var name := String(_selected.name).to_snake_case()
+	_bake_folder.text = folder.path_join(name + "_vat")
+	_bake_name.text = name
+	_bake_dialog.popup_centered()
+
+
+func _on_bake_confirmed() -> void:
+	_end_sewing()
+	_draper.revert()
+	_draped = false
+	_baker = NedoVatBaker.new()
+	_baker.fps = _bake_fps.value
+	_baker.crossfade = int(_bake_crossfade.value)
+	var frames := maxi(2, roundi(_bake_seconds.value * _bake_fps.value))
+	if not _baker.start(_selected, _scene_bodies(), frames):
+		_bake_message = _baker.error
+		_baker = null
+	set_process(_baker != null)
+	_update()
+
+
+## One frame of the bake per editor frame; at the end, the files.
+func _bake_step() -> void:
+	_baker.step()
+	if _baker.error != "":
+		_bake_message = "Bake failed: " + _baker.error
+		_end_bake()
+	elif _baker.is_done():
+		var baked := _baker.bake()
+		var path := ""
+		if baked != null:
+			path = NedoVatBaker.save(baked, _bake_folder.text, _bake_name.text)
+		if path != "":
+			var size := baked.positions.get_size()
+			_bake_message = (
+				"Baked %d frames (%d x %d texels) to %s" % [baked.frames, size.x, size.y, path]
+			)
+			get_editor_interface().get_resource_filesystem().scan()
+		else:
+			_bake_message = "Bake failed: " + (_baker.error if baked == null else "could not save")
+		_end_bake()
+	_update()
+
+
+func _end_bake() -> void:
+	if _baker != null:
+		_baker.finish()
+		_baker = null
+	set_process(_draper.running)
 
 
 func _on_keep() -> void:
@@ -368,6 +496,7 @@ func _on_clear() -> void:
 
 func _on_scene_changed(_root: Node) -> void:
 	_draper.revert()
+	_end_bake()
 	_draped = false
 	_end_sewing()
 	set_process(false)
@@ -375,7 +504,8 @@ func _on_scene_changed(_root: Node) -> void:
 
 
 func _update() -> void:
-	var running := _draper.running
+	var baking := _baker != null
+	var running := _draper.running or baking
 	_drape.disabled = running
 	_stop.disabled = not running
 	_keep.disabled = running or not _draped
@@ -389,9 +519,17 @@ func _update() -> void:
 	var has_seam := cloth != null and selected_seam >= 0 and selected_seam < _seam_list().size()
 	_flip.disabled = not has_seam or busy
 	_delete.disabled = not has_seam or busy
+	_bake.disabled = _selected == null or busy
 	var count := _draper.bodies.size()
 	var bodies := "%d bod%s" % [count, "y" if count == 1 else "ies"]
-	if _draper.error != "":
+	if baking:
+		_status.text = "Baking: frame %d of %d" % [
+			_baker.positions.size(), _baker.frames + _baker.crossfade
+		]
+	elif _bake_message != "":
+		_status.text = _bake_message
+		_bake_message = ""
+	elif _draper.error != "":
 		_status.text = _draper.error
 	elif running:
 		_status.text = "Draping %s: %.1f s" % [bodies, _draper.elapsed]
