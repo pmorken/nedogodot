@@ -61,7 +61,8 @@ VEST_COLLAR = 1.58
 ARM_X = 0.20  # the vest is fitted to the body without its arms (triangles beyond this, in the T-pose)
 VEST_GAP = 0.025  # over the dress's 6 mm
 VEST_FRONT = math.radians(20.0)  # the front opening's half angle
-VEST_ARMHOLE = (math.radians(55.0), math.radians(125.0))  # the arm, seen from above (from the front)
+VEST_ARMHOLE = (math.radians(55.0), math.radians(135.0))  # the arm, seen from above (from the front)
+# (to 125 degrees on the original figure; on the shaped one the arm swinging back caught the back panel)
 
 
 def body() -> tuple[np.ndarray, np.ndarray]:

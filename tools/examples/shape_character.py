@@ -4,10 +4,13 @@ into a more feminine figure for the character rigs: project/rigs/assets/characte
 Usage: python tools/examples/shape_character.py
 
 A smooth warp of the bind pose (a T-pose, y up, facing +z), weighted per vertex by how much of it
-the torso and thighs carry (arms, hands, head and lower legs stay as they are):
+the torso, collarbones and thighs carry (much of the chest's front is skinned to the collarbones),
+and the arms drawn in (hands, head and lower legs stay as they are):
   - a bust: two rounded bumps on the chest's front,
-  - a narrower ribcage and waist,
-  - wider hips and a fuller seat, fading out down the thighs.
+  - a narrower upper chest, ribcage and waist,
+  - hips widened gently from the waist and a fuller seat, fading out down the thighs,
+  - slimmer shoulders, upper arms and forearms: each arm vertex drawn towards its bone's line (by
+    its weight on that bone), so the joint rings and the join to the torso stay whole.
 The skeleton and skin are kept (bones, inverse binds, weights), so every animation plays as before;
 only vertex positions and normals change (normals turned by the warp's inverse transpose). The
 garments (make_character_garments.py) are fitted to the result.
@@ -31,18 +34,35 @@ OUT = CHARACTER / "mannequin_f.glb"
 DTYPES = {5121: np.uint8, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}
 
 # Bones whose vertices are shaped (the rest are held where they are, by their weight).
-SHAPED = ("DEF-hips", "DEF-spine.001", "DEF-spine.002", "DEF-spine.003", "DEF-thigh.L", "DEF-thigh.R")
+SHAPED = (
+    "DEF-hips",
+    "DEF-spine.001",
+    "DEF-spine.002",
+    "DEF-spine.003",
+    "DEF-shoulder.L",  # the chest's top corners
+    "DEF-shoulder.R",
+    "DEF-thigh.L",
+    "DEF-thigh.R",
+)
 
 BUST_Y = 1.36  # the bust's centre height (armpits about 1.38)
 BUST_X = 0.072  # either side of the middle
 BUST_SIZE = (0.040, 0.048)  # gaussian widths across and up
-BUST_DEPTH = 0.062  # forward at the centre of each bump
+BUST_DEPTH = 0.052  # forward at the centre of each bump
+CHEST_Y, CHEST_REACH = 1.48, 0.12
+CHEST_SCALE = 0.90  # x: a narrower upper chest, so the shoulders read narrower
 RIBS_Y, RIBS_REACH = 1.24, 0.12
 RIBS_SCALE = 0.92  # x: a narrower ribcage, which also leaves the arms more room at the sides
-WAIST_Y, WAIST_REACH = 1.07, 0.11
-WAIST_SCALE = (0.80, 0.90)  # x, z about the torso's middle
-HIPS_Y, HIPS_REACH = 0.90, 0.16
-HIPS_SCALE = (1.17, 1.05, 1.20)  # x, z in front, z behind (the seat)
+WAIST_Y, WAIST_REACH = 1.07, 0.13
+WAIST_SCALE = (0.86, 0.92)  # x, z about the torso's middle
+HIPS_Y, HIPS_REACH = 0.88, 0.20  # a long reach: the waist eases into the hips
+HIPS_SCALE = (1.09, 1.04, 1.14)  # x, z in front, z behind (the seat)
+# Arm bones drawn in towards their lines: (bone, the bone its line runs to, scale across the line).
+LIMBS = [
+    (f"DEF-{bone}.{side}", f"DEF-{to}.{side}", scale)
+    for side in ("L", "R")
+    for bone, to, scale in (("shoulder", "upper_arm", 0.84), ("upper_arm", "forearm", 0.76), ("forearm", "hand", 0.80))
+]
 
 
 def bump(y: np.ndarray, centre: float, reach: float) -> np.ndarray:
@@ -62,6 +82,7 @@ def warp(p: np.ndarray) -> np.ndarray:
     x, y, z = p[:, 0], p[:, 1], p[:, 2]
     c = middle_z(y)
     out = np.zeros_like(p)
+    out[:, 0] += x * (CHEST_SCALE - 1.0) * bump(y, CHEST_Y, CHEST_REACH)
     out[:, 0] += x * (RIBS_SCALE - 1.0) * bump(y, RIBS_Y, RIBS_REACH)
     w = bump(y, WAIST_Y, WAIST_REACH)
     out[:, 0] += x * (WAIST_SCALE[0] - 1.0) * w
@@ -80,18 +101,30 @@ def warp(p: np.ndarray) -> np.ndarray:
     return out
 
 
-def shaped(points: np.ndarray, weight: np.ndarray) -> np.ndarray:
-    return points + weight[:, None] * warp(points)
+def towards_line(p: np.ndarray, a: np.ndarray, b: np.ndarray, scale: float) -> np.ndarray:
+    """The displacement scaling points `p` across the segment a-b (towards their nearest points on
+    it; round its ends, towards the end)."""
+    ab = b - a
+    t = np.clip(((p - a) @ ab) / (ab @ ab), 0.0, 1.0)
+    return (scale - 1.0) * (p - (a + t[:, None] * ab))
 
 
-def turned_normals(points: np.ndarray, normals: np.ndarray, weight: np.ndarray) -> np.ndarray:
+def shaped(points: np.ndarray, weight: np.ndarray, limbs: list) -> np.ndarray:
+    """`weight`: each vertex's share of the torso warp; `limbs`: (weights, a, b, scale) per limb."""
+    out = points + weight[:, None] * warp(points)
+    for w, a, b, scale in limbs:
+        out += w[:, None] * towards_line(points, a, b, scale)
+    return out
+
+
+def turned_normals(points: np.ndarray, normals: np.ndarray, weight: np.ndarray, limbs: list) -> np.ndarray:
     """Normals through the warp's Jacobian (central differences), inverse transposed."""
     h = 1e-4
     jac = np.zeros((len(points), 3, 3))
     for k in range(3):
         e = np.zeros(3)
         e[k] = h
-        jac[:, :, k] = (shaped(points + e, weight) - shaped(points - e, weight)) / (2.0 * h)
+        jac[:, :, k] = (shaped(points + e, weight, limbs) - shaped(points - e, weight, limbs)) / (2.0 * h)
     out = np.einsum("nkj,nk->nj", np.linalg.inv(jac), normals)  # J^-T n
     return out / np.linalg.norm(out, axis=1, keepdims=True)
 
@@ -117,11 +150,19 @@ def write(gltf: dict, binary: bytearray, index: int, values: np.ndarray) -> None
         accessor["max"] = [float(m) for m in values.max(axis=0)]
 
 
+def joint_positions(gltf: dict, binary: bytes) -> np.ndarray:
+    """Each joint's bind-pose position (from the inverse bind matrices, column major)."""
+    accessor = gltf["accessors"][gltf["skins"][0]["inverseBindMatrices"]]
+    inverse_binds = np.frombuffer(accessor_bytes(gltf, binary, accessor), np.float32).reshape(-1, 4, 4)
+    return np.array([np.linalg.inv(m.T.astype(np.float64))[:3, 3] for m in inverse_binds])
+
+
 def main() -> None:
     gltf, data = read_glb(SOURCE.read_bytes())
     binary = bytearray(data)
     joints = [gltf["nodes"][j]["name"] for j in gltf["skins"][0]["joints"]]
     shaped_joint = np.array([name in SHAPED for name in joints], dtype=np.float64)
+    heads = joint_positions(gltf, data)
     for primitive in gltf["meshes"][0]["primitives"]:
         attributes = primitive["attributes"]
         points = read(gltf, data, attributes["POSITION"]).astype(np.float64)
@@ -131,9 +172,13 @@ def main() -> None:
         if gltf["accessors"][attributes["WEIGHTS_0"]]["componentType"] != 5126:
             weights /= np.maximum(weights.sum(axis=1, keepdims=True), 1e-9)
         weight = (shaped_joint[bone] * weights).sum(axis=1)
-        moved = shaped(points, weight)
+        limbs = []
+        for name, to, scale in LIMBS:
+            j = joints.index(name)
+            limbs.append((((bone == j) * weights).sum(axis=1), heads[j], heads[joints.index(to)], scale))
+        moved = shaped(points, weight, limbs)
         write(gltf, binary, attributes["POSITION"], moved)
-        write(gltf, binary, attributes["NORMAL"], turned_normals(points, normals, weight))
+        write(gltf, binary, attributes["NORMAL"], turned_normals(points, normals, weight, limbs))
         print(f"{len(points)} vertices, moved up to {np.linalg.norm(moved - points, axis=1).max() * 100:.1f} cm")
     OUT.write_bytes(write_glb(gltf, bytes(binary)))
     print(f"wrote {OUT.relative_to(ROOT)}")

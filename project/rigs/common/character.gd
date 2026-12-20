@@ -1,15 +1,15 @@
 class_name NedoCharacter
 extends Node3D
 ## The Phase 5 character: Quaternius's CC0 mannequin (rigs/assets/character/mannequin.glb, trimmed
-## by tools/examples/trim_character.py; 1.83 m, a T-pose bind), given a feminine figure (bust, waist,
-## hips) by tools/examples/shape_character.py (mannequin_f.glb) with a NedoSkinnedCollider3D on its
-## mesh, and the dress and short open vest of tools/examples/make_character_garments.py, fitted
-## to its T-pose, sharing one solver, each attached to the body by its green band (the dress's
-## top, the vest's collar). The character holds its T-pose for `dress_time` (the garments settle),
-## then blends into its animation over `blend_time` and loops it. Animations run in the physics
-## process, so that the collider's pose matches the tick; with `manual` (set before it enters the
-## tree) nothing runs by itself: tick() advances the animation and the cloth by one physics tick,
-## for tests that step without frames.
+## by tools/examples/trim_character.py; 1.83 m, a T-pose bind), given a feminine figure (bust,
+## slimmer shoulders and arms, waist, hips) by tools/examples/shape_character.py (mannequin_f.glb),
+## with a NedoSkinnedCollider3D on its mesh, and the dress and short open vest of
+## tools/examples/make_character_garments.py, fitted to its T-pose, sharing one solver, each
+## attached to the body by its green band (the dress's top, the vest's collar). The character holds
+## its T-pose for `dress_time` (the garments settle), then blends into its animation over
+## `blend_time` and loops it. Animations run in the physics process, so that the collider's pose
+## matches the tick; with `manual` (set before it enters the tree) nothing runs by itself: tick()
+## advances the animation and the cloth by one physics tick, for tests that step without frames.
 
 const DIR := "res://rigs/assets/character/"
 const MODEL := DIR + "mannequin_f.glb"
