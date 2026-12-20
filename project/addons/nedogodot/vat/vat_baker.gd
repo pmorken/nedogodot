@@ -8,6 +8,10 @@ extends RefCounted
 ## crossfaded into its start when `crossfade` > 0, for a loop) and builds the mesh and its
 ## nedo_vat.gdshader materials, and save() writes them with a scene to play them
 ## (NedoVatPlayer). The editor plugin's Bake runs one; it needs no editor.
+## A scene with more to it than the bodies (a character's animation driving a skinned collider)
+## sets `tick`: step() then advances the frame through it, tick by tick, instead of simulating the
+## bodies itself; `warm_up` frames run before recording starts (the NedoCharacterBake rig helper
+## does both to bake one loop of a dance).
 ##   var baker := NedoVatBaker.new()
 ##   baker.start(cloth, [cloth], 60)
 ##   while baker.step(): pass
@@ -18,6 +22,12 @@ const MAX_WIDTH := 4096
 const SHADER := preload("nedo_vat.gdshader")
 
 var fps := 30.0
+## Called with a tick's length in seconds, `tick_rate / fps` times per frame, when set: advances
+## the scene (an animation, then the bodies' solver) and returns false on failure.
+var tick := Callable()
+var tick_rate := 60.0
+## Frames run, not recorded, before the first recorded one.
+var warm_up := 0
 ## Frames recorded beyond `frames` and blended into the first ones, so the last frame leads
 ## into the first (a loop); 0: none.
 var crossfade := 0
@@ -27,9 +37,9 @@ var bodies: Array[NedoDeformable3D] = []
 var error := ""
 var positions: Array[PackedVector3Array] = []
 var normals: Array[PackedVector3Array] = []
-var _surface_materials: Array[Material] = []
-var _override: Material
+var _materials: Array[Material] = []  # the user's, per surface
 var _surfaces: Array = []  # the rendered mesh's surface arrays (topology, UVs, colours)
+var _warmed := 0
 
 
 ## Starts recording `frame_count` frames of `target`, simulated with `with` (bodies that share
@@ -39,6 +49,7 @@ func start(target: NedoDeformable3D, with: Array, frame_count: int) -> bool:
 	positions.clear()
 	normals.clear()
 	_surfaces.clear()
+	_warmed = 0
 	body = target
 	frames = frame_count
 	bodies.clear()
@@ -50,7 +61,10 @@ func start(target: NedoDeformable3D, with: Array, frame_count: int) -> bool:
 	if target == null or frame_count < 2:
 		error = "nothing to bake" if target == null else "bake at least 2 frames"
 		return false
-	_capture_materials()
+	var ticks := tick_rate / fps
+	if tick.is_valid() and (ticks < 1.0 or absf(ticks - roundf(ticks)) > 1e-4):
+		error = "the frame rate must divide the tick rate"
+		return false
 	for b in bodies:
 		b.stop_simulation()
 	return true
@@ -64,10 +78,12 @@ func is_done() -> bool:
 func step() -> bool:
 	if is_done():
 		return false
-	var count := maxi(1, roundi(1.0 / (fps * body.time_step)))
-	if not NedoDeformable3D.simulate_bodies(bodies, count):
+	if not _advance():
 		error = body.get_last_error() if body.get_last_error() != "" else "the bodies could not be simulated"
 		return false
+	if _warmed < warm_up:
+		_warmed += 1
+		return true
 	if _surfaces.is_empty():
 		_capture_surfaces()
 	var to_local := body.global_transform.affine_inverse()
@@ -86,6 +102,21 @@ func step() -> bool:
 	return not is_done()
 
 
+## Whether the warm-up is over (the next step records).
+func is_recording() -> bool:
+	return _warmed >= warm_up
+
+
+func _advance() -> bool:
+	if not tick.is_valid():
+		var count := maxi(1, roundi(1.0 / (fps * body.time_step)))
+		return NedoDeformable3D.simulate_bodies(bodies, count)
+	for i in roundi(tick_rate / fps):
+		if not tick.call(1.0 / tick_rate):
+			return false
+	return true
+
+
 ## Ends the run: the bodies go back to their starting shapes.
 func finish() -> void:
 	for b in bodies:
@@ -93,19 +124,11 @@ func finish() -> void:
 			b.stop_simulation()
 
 
-func _capture_materials() -> void:
-	_override = body.material_override
-	_surface_materials.clear()
-	if body.mesh != null:
-		for s in body.mesh.get_surface_count():
-			_surface_materials.append(body.mesh.surface_get_material(s))
-	elif body is NedoCloth3D and body.cloth_mesh != null:
-		_surface_materials.append(body.cloth_mesh.surface_get_material(0))
-
-
 func _capture_surfaces() -> void:
+	_materials.clear()
 	for s in body.mesh.get_surface_count():
 		_surfaces.append(body.mesh.surface_get_arrays(s))
+		_materials.append(body.get_source_material(s))
 
 
 func _vertex_count() -> int:
@@ -211,9 +234,7 @@ func _material(baked: NedoVatBake, surface: int, offset: int) -> ShaderMaterial:
 	material.set_shader_parameter(&"vat_fps", baked.fps)
 	material.set_shader_parameter(&"vat_loop", baked.looping)
 	material.set_shader_parameter(&"vat_vertex_offset", offset)
-	var source := _override
-	if source == null and surface < _surface_materials.size():
-		source = _surface_materials[surface]
+	var source := _materials[surface] if surface < _materials.size() else null
 	if source is BaseMaterial3D:
 		material.set_shader_parameter(&"albedo", source.albedo_color)
 		material.set_shader_parameter(&"albedo_texture", source.albedo_texture)

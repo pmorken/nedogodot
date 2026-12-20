@@ -36,3 +36,4 @@ project/scratch/
 
 # Phase 6 manual tests: bakes made in the editor
 project/rigs/editor/*_vat/
+project/rigs/character_vat/

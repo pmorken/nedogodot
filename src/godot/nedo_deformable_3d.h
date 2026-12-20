@@ -221,6 +221,9 @@ public:
   // textures (stalls); for tests and debugging.
   [[nodiscard]] PackedVector3Array get_rendered_positions() const;
   [[nodiscard]] PackedVector3Array get_rendered_normals() const;
+  // The material the user gave render surface `surface` (material_override first, then the
+  // surface's own, then the body's), never the copy the GPU backend draws with; for bakers.
+  [[nodiscard]] Ref<Material> get_source_material(int surface) const;
   [[nodiscard]] String get_last_error() const { return last_error_; }
 
   // Grabs the body where the ray (world space) first hits its surface, at the next tick (on the

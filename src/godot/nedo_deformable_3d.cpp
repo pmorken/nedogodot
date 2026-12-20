@@ -787,6 +787,19 @@ PackedVector3Array NedoDeformable3D::get_rendered_positions() const {
   return out;
 }
 
+Ref<Material> NedoDeformable3D::get_source_material(int surface) const {
+  const Ref<Material> override_material =
+      user_material_override_.is_valid() ? user_material_override_ : get_material_override();
+  if (override_material.is_valid() && !(gpu_render_ && gpu_render_->is_gpu_material(override_material))) {
+    return override_material;
+  }
+  if (surface >= 0 && static_cast<size_t>(surface) < embedded_materials_.size() &&
+      embedded_materials_[static_cast<size_t>(surface)].is_valid()) {
+    return embedded_materials_[static_cast<size_t>(surface)];
+  }
+  return source_material();
+}
+
 PackedVector3Array NedoDeformable3D::get_rendered_normals() const {
   PackedVector3Array out;
   if (gpu_render_) {
@@ -1493,6 +1506,7 @@ void NedoDeformable3D::_bind_methods() {
                        &NedoDeformable3D::count_collider_crossings);
   ClassDB::bind_method(D_METHOD("get_rendered_positions"), &NedoDeformable3D::get_rendered_positions);
   ClassDB::bind_method(D_METHOD("get_rendered_normals"), &NedoDeformable3D::get_rendered_normals);
+  ClassDB::bind_method(D_METHOD("get_source_material", "surface"), &NedoDeformable3D::get_source_material);
   ClassDB::bind_method(D_METHOD("get_last_error"), &NedoDeformable3D::get_last_error);
 
   ADD_PROPERTY(PropertyInfo(Variant::BOOL, "simulating"), "set_simulating", "is_simulating");

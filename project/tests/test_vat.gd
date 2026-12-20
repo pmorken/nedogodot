@@ -151,6 +151,53 @@ func test_the_player_keeps_time_or_follows_an_animation() -> void:
 	check(is_equal_approx(player.time, 1.5), "follows the animation: %f" % player.time)
 
 
+## With a tick the frames run through it, tick by tick (here two of 1/60 s: the 10 solver steps a
+## frame of a bake without one); the warm-up frames run first and are not recorded.
+func test_a_tick_drives_the_frames_after_a_warm_up() -> void:
+	var cloth := _sheet()
+	var plain := _bake(cloth, 3)
+	var ticks: Array[float] = []
+	var baker := NedoVatBaker.new()
+	baker.warm_up = 2
+	baker.tick = func(delta: float) -> bool:
+		ticks.append(delta)
+		return cloth.simulate_steps(roundi(delta / cloth.time_step))
+	check(baker.start(cloth, [], 2), baker.error)
+	check(not baker.is_recording(), "warming up")
+	var guard := 0
+	while baker.step() and guard < 100:
+		guard += 1
+	check(baker.error == "", baker.error)
+	check_eq(ticks.size(), 8, "two ticks a frame: 2 warm-up frames and 2 recorded")
+	check(is_equal_approx(ticks[0], 1.0 / 60.0), "ticks of 1/60 s: %f" % ticks[0])
+	check_eq(baker.positions.size(), 2, "only the recorded frames kept")
+	# Two calls of 5 steps are not bit for bit one of 10 (each call starts its own frame).
+	var third := 0.0
+	var first := 0.0
+	for v in plain.positions[2].size():
+		third = maxf(third, plain.positions[2][v].distance_to(baker.positions[0][v]))
+		first = maxf(first, plain.positions[0][v].distance_to(baker.positions[0][v]))
+	check(third < 2e-3, "the first recorded frame is the third from the start: %f off" % third)
+	check(first > 10.0 * third, "not the first: %f off" % first)
+	baker.fps = 25.0
+	check(not baker.start(cloth, [], 2), "25 fps over 60 ticks a second")
+	check_eq(baker.error, "the frame rate must divide the tick rate", "says why")
+
+
+## The baked material copies the user's, not the copy the GPU backend draws with.
+func test_the_bake_takes_the_users_material() -> void:
+	var cloth := _sheet()
+	var override := StandardMaterial3D.new()
+	override.albedo_color = Color(0.9, 0.8, 0.1)
+	check_eq(cloth.get_source_material(0), cloth.cloth_mesh.surface_get_material(0), "the mesh's")
+	cloth.material_override = override
+	check(cloth.simulate_steps(1), cloth.get_last_error())
+	check_eq(cloth.get_source_material(0), override, "the override, while running too")
+	var baked := _bake(cloth, 2).bake()
+	var material := baked.mesh.surface_get_material(0) as ShaderMaterial
+	check_eq(material.get_shader_parameter(&"albedo"), override.albedo_color, "its colour")
+
+
 func test_bad_bakes_are_refused() -> void:
 	var baker := NedoVatBaker.new()
 	check(not baker.start(null, [], 10), "no body")
