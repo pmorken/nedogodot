@@ -40,7 +40,7 @@ func _bake(cloth: NedoCloth3D, frames: int, crossfade := 0) -> NedoVatBaker:
 func test_the_layout_wraps_vertices_over_rows() -> void:
 	check_eq(NedoVatBaker.layout(100), Vector2i(100, 1), "one row")
 	check_eq(NedoVatBaker.layout(4096), Vector2i(4096, 1), "a full row")
-	check_eq(NedoVatBaker.layout(4319), Vector2i(2160, 2), "the dress: two rows of 2160")
+	check_eq(NedoVatBaker.layout(4319), Vector2i(2160, 2), "4319 vertices: two rows of 2160")
 	check_eq(NedoVatBaker.layout(10000), Vector2i(3334, 3), "three rows")
 	check_eq(NedoVatBaker.texel(Vector2i(2160, 2), 3, 2161), Vector2i(1, 7), "frame 3, row 2")
 

@@ -1,5 +1,6 @@
 """Write the garments of the Phase 5 character rig (project/rigs/assets/character), fitted to the
-CC0 mannequin in its bind pose (a T-pose; mannequin.glb, see trim_character.py).
+CC0 mannequin in its bind pose (a T-pose), as shaped by shape_character.py (mannequin_f.glb; the
+original from trim_character.py).
 
 Usage: python tools/examples/make_character_garments.py
 
@@ -46,8 +47,9 @@ EDGE = 0.016  # target edge length (metres)
 ANGLES = 256  # rays per row for the body's profile
 TORSO_HALF_WIDTH = 0.16  # body vertices nearer the middle than this give a row's centre
 
-DRESS_TOP = 1.30  # below the armpits (about 1.38), where a lowered arm comes within 1-3 cm of the side
-DRESS_FREE_SIDE = math.radians(50.0)  # the top band is attached except this far either side of the arms
+DRESS_TOP = 1.30  # under the bust and armpits (1.36, 1.38), where a lowered arm comes within 1-3 cm of the side
+DRESS_FREE_SIDE = math.radians(70.0)  # the top band is attached except this far either side of the arms
+# (50 degrees on the original figure; the shaped one's swinging upper arm caught the band behind it)
 DRESS_HIPS = 0.90  # the skirt flares from here
 DRESS_HEM = 0.50  # just above the knees
 DRESS_HEM_RADIUS = 0.34
@@ -64,7 +66,7 @@ VEST_ARMHOLE = (math.radians(55.0), math.radians(125.0))  # the arm, seen from a
 
 def body() -> tuple[np.ndarray, np.ndarray]:
     """The mannequin's bind pose: vertices and triangles (both surfaces)."""
-    gltf, binary = read_glb((CHARACTER / "mannequin.glb").read_bytes())
+    gltf, binary = read_glb((CHARACTER / "mannequin_f.glb").read_bytes())
 
     def array(index: int) -> np.ndarray:
         accessor = gltf["accessors"][index]

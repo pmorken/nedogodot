@@ -125,7 +125,7 @@ func _play() -> void:
 	_baked_side.name = "Baked"
 	_baked_side.position.x = SIDE if _simulated != null else 0.0
 	add_child(_baked_side)
-	var model: Node3D = load(NedoCharacter.DIR + "mannequin.glb").instantiate()
+	var model: Node3D = load(NedoCharacter.MODEL).instantiate()
 	model.name = "Mannequin"
 	_baked_side.add_child(model)
 	_baked_player = model.get_node("AnimationPlayer")

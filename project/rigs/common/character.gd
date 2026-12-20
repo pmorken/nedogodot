@@ -1,7 +1,8 @@
 class_name NedoCharacter
 extends Node3D
 ## The Phase 5 character: Quaternius's CC0 mannequin (rigs/assets/character/mannequin.glb, trimmed
-## by tools/examples/trim_character.py; 1.83 m, a T-pose bind) with a NedoSkinnedCollider3D on its
+## by tools/examples/trim_character.py; 1.83 m, a T-pose bind), given a feminine figure (bust, waist,
+## hips) by tools/examples/shape_character.py (mannequin_f.glb) with a NedoSkinnedCollider3D on its
 ## mesh, and the dress and short open vest of tools/examples/make_character_garments.py, fitted
 ## to its T-pose, sharing one solver, each attached to the body by its green band (the dress's
 ## top, the vest's collar). The character holds its T-pose for `dress_time` (the garments settle),
@@ -11,6 +12,7 @@ extends Node3D
 ## for tests that step without frames.
 
 const DIR := "res://rigs/assets/character/"
+const MODEL := DIR + "mannequin_f.glb"
 
 var dress_time := 0.5
 var blend_time := 1.0
@@ -28,7 +30,7 @@ var _started := false
 
 ## `with_vest` false: the dress alone.
 func _init(with_vest := true, backend := NedoDeformable3D.BACKEND_GPU) -> void:
-	var model: Node3D = load(DIR + "mannequin.glb").instantiate()
+	var model: Node3D = load(MODEL).instantiate()
 	model.name = "Mannequin"
 	add_child(model)
 	skeleton = model.find_children("*", "Skeleton3D")[0]
