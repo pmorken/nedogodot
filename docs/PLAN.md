@@ -1530,7 +1530,7 @@ recorded.
    *Done:* `addons/nedogodot/vat/`: `vat_baker.gd` (`NedoVatBaker`: start from the bodies'
    starting shapes, a frame per `step()` (`simulate_bodies` with 1 / fps of steps), each frame's
    rendered positions and normals node-local; the topology, UVs and colours from the body's drawn
-   mesh, the materials from before the run, when they are still the user's; `looped()` blends the
+   mesh, the user's materials (`get_source_material` since chunk 4); `looped()` blends the
    `crossfade` frames recorded past the end into the first ones, weights (i + 1) / (crossfade + 1);
    `bake()` packs positions as RGBA half floats and normals as RGBA8 rounded to the nearest step
    (8-bit channels truncate), vertices wrapped over `ceil(n / 4096)` rows of equal width, frames
@@ -1554,6 +1554,37 @@ recorded.
    at 7.5 covers the same pixels as the recorded vertices drawn plainly, 0.1% and 0.0% differing,
    while frames 0 and 19 differ by 17.5%).
 4. Character bake and exit: one dance loop baked, `rigs/vat_playback.tscn`, measurements, the exit.
+   *Done:* the character's dress is baked from a script, not the plugin: its attachment to the
+   body (`attach_to` from `_ready`) and the dance are set up by script, and the plugin's Bake runs
+   the edited scene as it is. `NedoVatBaker` gains `tick` (a callable advancing the scene by one
+   tick, `tick_rate / fps` times a frame, instead of simulating the bodies itself; the frame rate
+   must divide the tick rate) and `warm_up` (frames run, not recorded). A new
+   `NedoDeformable3D.get_source_material(surface)` gives the material the user set (override,
+   surface, body), never the copy the GPU backend draws with: a running dress's drawn mesh already
+   carries that copy, and the bake came out white. `rigs/common/character_bake.gd`
+   (`NedoCharacterBake`) drives a `NedoCharacter` in manual mode (the dress alone) through the
+   T-pose, the blend, `warm_up_loops` loops and one recorded loop plus 6 frames of crossfade, at
+   30 fps over 60 ticks a second; the dance (1 s, keyed at 30 fps) starts on a chosen tick and the
+   warm-up ends where the next frame lands on the dance's start, so recorded frame f is the dance
+   at f / 30 s exactly (`warm_up_frames`). Rig `rigs/vat_playback.tscn` (in the launcher): bakes on
+   its first run (8.7 s, 140 frames on the GPU) into `rigs/character_vat/` (ignored by git), then
+   the simulated character on the left and, on the right, the mannequin dancing in the baked dress
+   (a `NedoVatPlayer` following its `AnimationPlayer`), put in step with the simulated one once its
+   dance moves (its player holds the first tick after `play()` at 0); K bakes again, M measures,
+   V and S hide either dress. In the Compatibility renderer only the baked side runs. Measured
+   (RTX 5070 Ti, Forward+): the baked dress draws in 0.0023 ms of GPU each (100 more copies add
+   0.23 ms to a 0.117 ms frame; one alone is below the timer's resolution; 0.0022 ms in
+   Compatibility) and 0.5 us of CPU per player, against 21-22 ms of GPU per tick and 2.2 ms of CPU
+   to simulate it. Textures: 4,319 vertices on 2 rows of 2,160 over 30 frames, 2160 x 60 texels,
+   0.99 MB of positions and 0.49 MB of normals; the mesh 186 KB. The dress does not settle into a
+   repeating swing: one loop differs from the next by up to 13-20 cm at the hem whatever the
+   warm-up (1, 2 or 3 loops), so the crossfade carries the loop's seam (5-6 cm after blending,
+   under the 12-15 cm a frame moves the hem); one warm-up loop is enough. Tests:
+   `test_vat.gd` (a tick driving the frames after a warm-up, the frame rate dividing the tick rate,
+   the user's material while the GPU draws its copy) and `test_character_bake.gd` with its GPU twin
+   (the warm-up's timing; on the GPU a whole bake: frame f at f / 30 s within 1e-4 s, no crossing
+   of the body in any recorded frame, 2160 x 60 texels, the dress's colour, the loop's seam within
+   a frame's motion).
 
 ## Later: inelastic contact, compression and fracture
 

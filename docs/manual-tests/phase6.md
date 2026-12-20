@@ -56,3 +56,15 @@ Reload the project in the editor first (Project > Reload Current Project): the p
 | 32 | Back in the editor, Bake... the tablecloth again with Seconds 1 and Loop crossfade 10 into Name `tablecloth_loop`, then open its scene. | Status: "Baked 30 frames ...". The loop runs without a hard jump back to flat: the end blends into the start over the first third of a second. | ✅ |
 | 33 | Bake... the tablecloth with Seconds 30 into Name `tablecloth_long` (about 25 s of baking) and press **Stop** (next to Drape) while the status counts frames. | The status says "Bake cancelled", the cloths are back flat and no new files appear. | ✅ |
 | 34 | Run `python tools/check.py` (editor closed). | Every step ok. | ✅ |
+
+## Chunk 4: the character's dress baked, and the exit
+
+| # | Step | Expected | Pass? |
+|---|------|----------|-------|
+| 35 | Delete `project/rigs/character_vat/` if it is there, then open **Vat Playback** from the rig launcher. | A mannequin in a red dress, in a T-pose, then dancing, while the status counts "Baking the dress: frame N of 140"; after about 9 s it says "Baked 30 frames in ... s to res://rigs/character_vat/dress.tscn". Then two mannequins dance in red dresses: the simulated one on the left (it starts with half a second of T-pose), the baked one on the right. | |
+| 36 | Watch several loops, orbiting close round the right one (hips, thighs, under the arms). | The baked dress moves with its mannequin's dance with no lag: it swings with the hips and bounces with the steps, once a second. It may look the same every loop (it is one loop played over). No body part shows through it, except perhaps for a moment as a loop starts (its first fifth of a second is blended from the loop's end). Once the left one dances, the status shows both at the same position in the dance ("baked dress at 0.433 s of the dance, simulated 0.433 s"). | |
+| 37 | Press V, V, then S, S. | V hides the baked dress (the mannequin keeps dancing) and shows it again. S hides the simulated character and pauses it; the frame rate goes up to the monitor's refresh; S again brings it back, carrying on. | |
+| 38 | Press M and wait about 4 s. | For 2 s, 100 more baked dresses (no mannequins) dance in rows behind. Then the status reads about "Baked dress: 0.002 ms GPU to draw each (...), 0.5 us CPU", "Simulated dress: GPU 21 ms per tick, CPU 2 ms" (on the dev GPU) and "Textures: 2160 x 60 texels, positions 0.99 MB, normals 0.49 MB". | |
+| 39 | Press K. | Both characters vanish and the bake runs again as in 35, then both come back. | |
+| 40 | Close the game and run `godot --path project --rendering-method gl_compatibility res://rigs/vat_playback.tscn` (from the repo root). | Only the baked mannequin, centred, dancing in its dress (the label says `gl_compatibility`; brighter lighting). M measures it (no simulated line). | |
+| 41 | Run `python tools/check.py` (editor closed). | Every step ok. | |

@@ -480,6 +480,19 @@ Things to know:
   vertices over 60 frames take 0.8 MB.
 - `NedoVatBaker` does the work without the editor (see its header); the `vat_time` instance
   parameter lets copies of one baked mesh play at different times.
+- Cost: the character's dress (4,319 vertices) draws in about 0.002 ms of GPU and 0.5 us of CPU
+  per copy, against 21 ms of GPU per tick to simulate it (RTX 5070 Ti). Its loop of 30 frames
+  takes 1.5 MB of textures.
+
+**A character's garment.** The plugin's Bake runs the edited scene as it stands, where scripts do
+not run: a garment attached with `attach_to` from `_ready`, on a character an `AnimationPlayer`
+moves, is baked from a script instead. Set the baker's `tick` to a callable that advances the
+animation and then the bodies by one tick (`tick_rate / fps` calls a frame) and `warm_up` to the
+frames to run before recording. `rigs/common/character_bake.gd` does this for the dress over one
+loop of the dance, timing the warm-up so that frame f is the dance at f / fps, which is what a
+`NedoVatPlayer` following the `AnimationPlayer` shows (`rigs/vat_playback.tscn` plays it beside
+the simulated dress). A garment rarely swings the same way twice (the dress's hem differs by up to
+20 cm from one loop to the next), so keep a short crossfade (6 frames, 0.2 s) to hide the seam.
 
 ## Choosing the pretrained weights
 
