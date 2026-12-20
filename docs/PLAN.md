@@ -1572,12 +1572,12 @@ recorded.
    (a `NedoVatPlayer` following its `AnimationPlayer`), put in step with the simulated one once its
    dance moves (its player holds the first tick after `play()` at 0); K bakes again, M measures,
    V and S hide either dress. In the Compatibility renderer only the baked side runs. Measured
-   (RTX 5070 Ti, Forward+; the reshaped figure below): the baked dress draws in 0.0023 ms of GPU
-   each (100 more copies add 0.23 ms to a 0.118 ms frame; one alone is below the timer's
+   (RTX 5070 Ti, Forward+; the reshaped figure below): the baked dress draws in 0.0022 ms of GPU
+   each (100 more copies add 0.22 ms to a 0.119 ms frame; one alone is below the timer's
    resolution; 0.0022 ms in Compatibility) and 0.5 us of CPU per player, against 22 ms of GPU per
-   tick and 2.2 ms of CPU to simulate it. Textures: 4,407 vertices on 2 rows of 2,204 over 30
-   frames, 2204 x 60 texels, 1.01 MB of positions and 0.50 MB of normals; the mesh 190 KB; the bake
-   9.0 s. The dress does not settle into a repeating swing: one loop differs from the next by up to
+   tick and 2.2 ms of CPU to simulate it. Textures: 4,344 vertices on 2 rows of 2,172 over 30
+   frames, 2172 x 60 texels, 0.99 MB of positions and 0.50 MB of normals; the mesh 187 KB; the
+   bake about 9 s. The dress does not settle into a repeating swing: one loop differs from the next by up to
    13-20 cm at the hem whatever the warm-up (1, 2 or 3 loops; on the original figure), so the crossfade carries the loop's seam (5-6 cm after blending,
    under the 12-15 cm a frame moves the hem); one warm-up loop is enough. Tests:
    `test_vat.gd` (a tick driving the frames after a warm-up, the frame rate dividing the tick rate,
@@ -1587,17 +1587,30 @@ recorded.
    a frame's motion).
    The character now has a feminine figure (asked for during the chunk's manual tests):
    `tools/examples/shape_character.py` warps the mannequin's bind pose into
-   `rigs/assets/character/mannequin_f.glb` (a bust, a narrower ribcage and waist, wider hips and a
-   fuller seat; weighted by the torso's and thighs' share of each vertex's skin, so arms, hands,
-   head and lower legs stay; bones, weights and animations unchanged; normals through the warp's
-   inverse transpose), which `NedoCharacter` loads, and `make_character_garments.py` fits the
-   garments to it (the dress 4,407 vertices, the vest 1,271). Every part of the warp on its own
+   `rigs/assets/character/mannequin_f.glb` (a bust, a narrower upper chest, ribcage and waist,
+   hips widened gently from the waist and a fuller seat, weighted by the torso's, collarbones' and
+   thighs' share of each vertex's skin; slimmer shoulders, upper arms and forearms, each arm
+   vertex drawn towards its bone's line by its weight on that bone, so joint rings and joins stay
+   whole; hands, head and lower legs as they were; bones, weights and animations unchanged;
+   normals through the warp's inverse transpose), which `NedoCharacter` loads, and
+   `make_character_garments.py` fits the garments to it (the dress 4,344 vertices, the vest
+   1,124). Much of the chest's front is skinned to the collarbone bones, so a bust shaped from the
+   spine bones alone barely showed. Every part of the warp on its own
    (bust, waist or hips) made the dance's swinging upper arm catch the dress's free top band
    behind it, once a loop (3-21 crossings at the back of the side just below the armpit; the
    original body cleared it only just), and a narrower ribcage moved the spot inward without
    clearing it; the band is now free 70 degrees either side of the arms (was 50), which clears
-   it, as would a top at 1.27 m (a top at 1.33 m to cover more of the bust did not). The Phase 5
+   it, as would a top at 1.27 m (a top at 1.33 m to cover more of the bust did not). With the
+   narrower upper chest the arm swinging back caught the vest's back panel at its armhole edge
+   (up to 67 crossings); the armholes now reach 135 degrees from the front (were 125). The Phase 5
    tests pass on it unchanged.
+   *Known issue (not from the reshaping; the original figure does the same):* dragging the dress
+   with the mouse while the character dances can blow the shared solver up: the grab holds a patch
+   still while the body moves into the cloth around it, and within a few ticks the dress is
+   pulled off its band, the vest torn into strands, speeds jump to 20-40 m/s and ticks take
+   0.2-1.7 s. A grab held without dragging, or a drag on the character standing still, stays
+   stable; a softer (100), wider (8 cm) or force-capped grab still blew up. Not fixed in this
+   phase.
 
 ## Later: inelastic contact, compression and fracture
 

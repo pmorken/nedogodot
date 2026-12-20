@@ -245,7 +245,10 @@ and an open vest (`NedoCharacter` in `rigs/common/character.gd` does the set-up)
 - **Bands attached** with `attach_to` (green vertices: the dress's top, the vest's collar), so the
   garments stay where they were put however the character moves. A band that passes under the
   arm is better left free there, and well round to the back: the arm drags it into the armpit,
-  and a swinging arm catches it behind (the dress's band is free 70 degrees either side of the arm).
+  and a swinging arm catches it behind (the dress's band is free 70 degrees either side of the arm;
+  the vest's armholes reach 135 degrees from the front, for the same reason).
+- **Grabbing a garment on a moving character can blow the solver up** (a known issue): the grab
+  holds the cloth still while the body moves into it. Grab garments on still characters only.
 - **Layers in one solver:** the vest and the dress share it (they collide; `group_bodies` is 2).
   `dress.count_collider_crossings(vest.get_simulated_positions(), vest.get_simulated_faces())`
   counts crossings between them.
@@ -482,7 +485,7 @@ Things to know:
   vertices over 60 frames take 0.8 MB.
 - `NedoVatBaker` does the work without the editor (see its header); the `vat_time` instance
   parameter lets copies of one baked mesh play at different times.
-- Cost: the character's dress (4,407 vertices) draws in about 0.002 ms of GPU and 0.5 us of CPU
+- Cost: the character's dress (4,344 vertices) draws in about 0.002 ms of GPU and 0.5 us of CPU
   per copy, against 22 ms of GPU per tick to simulate it (RTX 5070 Ti). Its loop of 30 frames
   takes 1.5 MB of textures.
 
