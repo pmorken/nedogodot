@@ -1572,19 +1572,32 @@ recorded.
    (a `NedoVatPlayer` following its `AnimationPlayer`), put in step with the simulated one once its
    dance moves (its player holds the first tick after `play()` at 0); K bakes again, M measures,
    V and S hide either dress. In the Compatibility renderer only the baked side runs. Measured
-   (RTX 5070 Ti, Forward+): the baked dress draws in 0.0023 ms of GPU each (100 more copies add
-   0.23 ms to a 0.117 ms frame; one alone is below the timer's resolution; 0.0022 ms in
-   Compatibility) and 0.5 us of CPU per player, against 21-22 ms of GPU per tick and 2.2 ms of CPU
-   to simulate it. Textures: 4,319 vertices on 2 rows of 2,160 over 30 frames, 2160 x 60 texels,
-   0.99 MB of positions and 0.49 MB of normals; the mesh 186 KB. The dress does not settle into a
-   repeating swing: one loop differs from the next by up to 13-20 cm at the hem whatever the
-   warm-up (1, 2 or 3 loops), so the crossfade carries the loop's seam (5-6 cm after blending,
+   (RTX 5070 Ti, Forward+; the reshaped figure below): the baked dress draws in 0.0023 ms of GPU
+   each (100 more copies add 0.23 ms to a 0.118 ms frame; one alone is below the timer's
+   resolution; 0.0022 ms in Compatibility) and 0.5 us of CPU per player, against 22 ms of GPU per
+   tick and 2.2 ms of CPU to simulate it. Textures: 4,407 vertices on 2 rows of 2,204 over 30
+   frames, 2204 x 60 texels, 1.01 MB of positions and 0.50 MB of normals; the mesh 190 KB; the bake
+   9.0 s. The dress does not settle into a repeating swing: one loop differs from the next by up to
+   13-20 cm at the hem whatever the warm-up (1, 2 or 3 loops; on the original figure), so the crossfade carries the loop's seam (5-6 cm after blending,
    under the 12-15 cm a frame moves the hem); one warm-up loop is enough. Tests:
    `test_vat.gd` (a tick driving the frames after a warm-up, the frame rate dividing the tick rate,
    the user's material while the GPU draws its copy) and `test_character_bake.gd` with its GPU twin
    (the warm-up's timing; on the GPU a whole bake: frame f at f / 30 s within 1e-4 s, no crossing
-   of the body in any recorded frame, 2160 x 60 texels, the dress's colour, the loop's seam within
+   of the body in any recorded frame, 2 rows a frame, the dress's colour, the loop's seam within
    a frame's motion).
+   The character now has a feminine figure (asked for during the chunk's manual tests):
+   `tools/examples/shape_character.py` warps the mannequin's bind pose into
+   `rigs/assets/character/mannequin_f.glb` (a bust, a narrower ribcage and waist, wider hips and a
+   fuller seat; weighted by the torso's and thighs' share of each vertex's skin, so arms, hands,
+   head and lower legs stay; bones, weights and animations unchanged; normals through the warp's
+   inverse transpose), which `NedoCharacter` loads, and `make_character_garments.py` fits the
+   garments to it (the dress 4,407 vertices, the vest 1,271). Every part of the warp on its own
+   (bust, waist or hips) made the dance's swinging upper arm catch the dress's free top band
+   behind it, once a loop (3-21 crossings at the back of the side just below the armpit; the
+   original body cleared it only just), and a narrower ribcage moved the spot inward without
+   clearing it; the band is now free 70 degrees either side of the arms (was 50), which clears
+   it, as would a top at 1.27 m (a top at 1.33 m to cover more of the bust did not). The Phase 5
+   tests pass on it unchanged.
 
 ## Later: inelastic contact, compression and fracture
 

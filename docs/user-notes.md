@@ -230,7 +230,8 @@ Two ways to make a garment from a sewing pattern, both on `NedoCloth3D` (group *
 
 ## Dressing a character
 
-The `character_dress` rig puts these together: a CC0 mannequin (`mannequin.glb`) dancing in a dress
+The `character_dress` rig puts these together: a CC0 mannequin (`mannequin.glb`, given a feminine
+figure by `tools/examples/shape_character.py` as `mannequin_f.glb`) dancing in a dress
 and an open vest (`NedoCharacter` in `rigs/common/character.gd` does the set-up). What it took:
 
 - **The collider on the character's own mesh**, hands excluded (`excluded_bones`), the animation
@@ -243,7 +244,8 @@ and an open vest (`NedoCharacter` in `rigs/common/character.gd` does the set-up)
   it (`waiting_colliders` in the stats: it should stay 0).
 - **Bands attached** with `attach_to` (green vertices: the dress's top, the vest's collar), so the
   garments stay where they were put however the character moves. A band that passes under the
-  arm is better left free there: the arm drags it into the armpit.
+  arm is better left free there, and well round to the back: the arm drags it into the armpit,
+  and a swinging arm catches it behind (the dress's band is free 70 degrees either side of the arm).
 - **Layers in one solver:** the vest and the dress share it (they collide; `group_bodies` is 2).
   `dress.count_collider_crossings(vest.get_simulated_positions(), vest.get_simulated_faces())`
   counts crossings between them.
@@ -480,8 +482,8 @@ Things to know:
   vertices over 60 frames take 0.8 MB.
 - `NedoVatBaker` does the work without the editor (see its header); the `vat_time` instance
   parameter lets copies of one baked mesh play at different times.
-- Cost: the character's dress (4,319 vertices) draws in about 0.002 ms of GPU and 0.5 us of CPU
-  per copy, against 21 ms of GPU per tick to simulate it (RTX 5070 Ti). Its loop of 30 frames
+- Cost: the character's dress (4,407 vertices) draws in about 0.002 ms of GPU and 0.5 us of CPU
+  per copy, against 22 ms of GPU per tick to simulate it (RTX 5070 Ti). Its loop of 30 frames
   takes 1.5 MB of textures.
 
 **A character's garment.** The plugin's Bake runs the edited scene as it stands, where scripts do
