@@ -1609,8 +1609,25 @@ recorded.
    still while the body moves into the cloth around it, and within a few ticks the dress is
    pulled off its band, the vest torn into strands, speeds jump to 20-40 m/s and ticks take
    0.2-1.7 s. A grab held without dragging, or a drag on the character standing still, stays
-   stable; a softer (100), wider (8 cm) or force-capped grab still blew up. Not fixed in this
-   phase.
+   stable; a softer (100), wider (8 cm) or force-capped grab still blew up. Pulling the dress
+   away from the dancing figure and letting go does the same (the manual tests). Not fixed in
+   this phase: left for a solver task of its own (a grab against a moving body).
+   *Exit:* met. The skirt's four panels sewn with the seam tool alone, draped onto the dress form
+   and kept (chunk 2: every stitch placed, the widest gap under 3 mm, no self-intersection or
+   crossing of the form; a second of running from the drape moves it under 1 cm). The character's
+   dress baked over one loop of the dance and played back on the dancing mannequin in step with
+   it (frame f at f / 30 s within 1e-4 s), drawn in 0.0022 ms of GPU and 0.5 us of CPU against the
+   target of well under 1 ms (22 ms of GPU a tick to simulate it), its textures 2172 x 60 texels
+   (0.99 MB of positions, 0.50 MB of normals). One deviation from the deliverables: the
+   character's bake runs from a script (`NedoCharacterBake`, run by `rigs/vat_playback.tscn`),
+   not the plugin's Bake, since its attachment and dance are set up by script.
+
+**Status**: complete. Manual checklist signed off 2026-12-20 (`docs/manual-tests/phase6.md`). Exit
+criterion met: the skirt sewn, draped and kept in the editor runs from its drape with its seams
+closed and no intersections, and the character's baked dress plays in step with the dance at
+0.0022 ms of GPU per dress (textures 2172 x 60 texels, 1.5 MB). The character's bake runs from a
+script rather than the plugin, and dragging the dress while the character dances can blow the
+solver up (chunk 4's known issue, left for later).
 
 ## Later: inelastic contact, compression and fracture
 
