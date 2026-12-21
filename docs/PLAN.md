@@ -1629,6 +1629,70 @@ closed and no intersections, and the character's baked dress plays in step with 
 script rather than the plugin, and dragging the dress while the character dances can blow the
 solver up (chunk 4's known issue, left for later).
 
+## Phase 7: Grab stability
+
+Dragging a garment with the mouse can blow the solver up (Phase 6 chunk 4's known issue): the
+cloth tears off its band, crosses the body and never recovers. Make the grab safe to use on any
+body, with the character's dress as the hard case.
+
+**Diagnosis** (a script probe on the dancing character in the dress and vest, the dress grabbed at
+the front of the hips, 0.8 m up, then dragged and released; RTX 5070 Ti):
+- *The grab's pull has no limit.* Each grab spring is linear (`grab_stiffness` 400 per kilogram,
+  shared by the grabbed vertices), so the farther the drag target leads the cloth, the harder it
+  pulls. Pulled 1.5 m sideways at 2 m/s, the dress stretches from 0.3 m round the body to 1.3 m and
+  the solver gives way while still held; a 1 m pull in 3 frames (33 cm a frame) does it within 3
+  ticks. Let go after a 60 cm sideways or upward pull and the stretched cloth snaps back hard enough
+  to do the same 2 ticks after the release. A 50 cm pull straight out, a drag back through the body
+  and a grab held still for 3 s of dance all stay stable.
+- *How it fails:* the learned optimizer's updates outgrow DAT's motion budget on nearly every
+  vertex at once (truncated on every iteration, the step's largest speed pinned at the budget's
+  40.8 m/s, 16 contact refreshes a step), the guarantee against crossings no longer holds, and
+  once the garments cross the body or each other (818-1,137 body crossings) the contact energy
+  keeps pushing them the wrong way: the solver never settles again.
+- *What fixes it in the probe:* a cap on each grab spring's stretch. Attachment springs already
+  have one (`Attachments::reach`: linear up to it, a constant pull of k * reach beyond; the band
+  attachments use it), but the grab passes none. With a 5 cm reach (a pull of at most
+  400 x 0.05 = 20 N per kilogram, about twice the body's weight) every case above stays stable
+  without any other change: the 1.5 m pull, the 1 m pull in 3 frames and the 60 cm pull with its
+  release settle with no crossings and at most 11 m/s. The dress then follows the mouse only as
+  far as the capped pull can stretch it. Limiting the drag target's speed to 2 m/s and easing the
+  stiffness off over half a second before a release also fixed the fast pull and the release
+  snap, but not the slow 1.5 m pull: the cap is the fix, the others are not needed.
+  (Phase 6's attempt at a capped grab, 3-10 cm, was judged on a different probe that has since
+  been lost; this one is kept as a test.)
+
+**Deliverables**
+- A `grab_reach` property on deformables (metres; the grab springs' largest stretch, beyond which
+  they pull with a constant force), on the CPU and GPU backends, with a default that keeps the
+  character's garments stable under any drag and still lets the rigs' free bodies (the curtain of
+  `interactive_pull`, the soft bodies) be lifted and carried with the mouse. 0 keeps today's
+  unlimited pull.
+- The Phase 6 known issue closed in the plan and the user notes; the grab documented as a bounded
+  pull (how far a grabbed garment can be stretched, how fast a free body follows).
+
+**Automated tests**: the capped grab spring's gradient on the CPU against the GPU kernel (already
+covered for attachments; extended to grabs); a grabbed sheet dragged far and fast stays finite,
+its grabbed patch's pull within the cap, and follows a slow drag as before; on the GPU the
+character's drag cases from the probe (1.5 m sideways at 2 m/s, 1 m in 3 frames, 60 cm with a
+release, through the body, held during the dance): afterwards no body or garment crossings, the
+garments on their bands, speeds back under a few m/s.
+
+**Manual tests / rigs**: dragging and releasing the dress and vest on **Character Dress** every way
+(test 35's case); the curtain in **Interactive Pull** and the soft bodies still grabbed, lifted and
+carried as before.
+
+**Exit**: on the dancing character, any drag of either garment with the mouse, released or held,
+leaves the garments on their bands with no crossings, and the solver back to its usual speeds and
+tick times; free bodies are still picked up and carried by the grab.
+
+**Chunks** (one checklist section each in `docs/manual-tests/phase7.md`)
+1. Bounded grab: `grab_reach` (property, CPU and GPU, its default chosen against the character's
+   drag cases and the free bodies' feel), the tests above, the character's drag cases as a GPU
+   test, the user notes.
+2. Exit: every rig's grab checked by hand, measurements (the worst speed and tick time over the
+   drag cases), the known issue closed. If chunk 1's tests show that a release still snaps or a
+   fast drag still strains the solver, an eased release or a speed limit on the drag target here.
+
 ## Later: inelastic contact, compression and fracture
 
 Not scheduled; notes for a future phase. None of it is in upstream's code. Each is a new energy or
