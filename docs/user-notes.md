@@ -107,6 +107,13 @@ per iteration at 5,000 vertices).
   hanging from the grab sags about g / 400 = 2.5 cm, light or heavy), shared by the vertices within
   `grab_radius` (3 cm) of the hit point. Heavy soft bodies stretch at the grabbed spot; a larger
   `grab_radius` spreads the load.
+- **Capping the pull:** `grab_reach` (metres, 0 = no cap by default) is how far each grab spring
+  may stretch; beyond it the spring pulls with a constant force, so dragging the mouse far away
+  pulls no harder than `grab_stiffness` x `grab_reach` per kilogram (400 x 0.01 = 4 N/kg, 0.4 g).
+  Use it on a garment attached to a moving body: there an uncapped drag, or one pulling with more
+  than about the garment's weight, stretches it against its band until the solver gives way (the
+  cloth tears off and through the body). It is not for free bodies: lifting one takes more than
+  its weight (over 2.5 cm at the default stiffness), and a capped grab carries it with a sway.
 - **Springs from script:** `set_attachments(vertices, targets, stiffness)` pulls simulated vertices
   towards world-space targets until `clear_attachments()` (Soft Recover holds bodies flattened this
   way).
@@ -247,9 +254,9 @@ and an open vest (`NedoCharacter` in `rigs/common/character.gd` does the set-up)
   arm is better left free there, and well round to the back: the arm drags it into the armpit,
   and a swinging arm catches it behind (the dress's band is free 70 degrees either side of the arm;
   the vest's armholes reach 135 degrees from the front, for the same reason).
-- **Grabbing a garment on a moving character can blow the solver up** (a known issue): the grab
-  holds the cloth still while the body moves into it, and pulling the garment away and letting go
-  does the same. Grab garments on still characters only.
+- **Grabbing a garment on a moving character:** give the garment a `grab_reach` of about 1 cm
+  (`NedoCharacter` does). Without one, dragging it far or fast, or letting go after pulling it out,
+  tears it off its band and through the body; with it the mouse only tugs at the garment.
 - **Layers in one solver:** the vest and the dress share it (they collide; `group_bodies` is 2).
   `dress.count_collider_crossings(vest.get_simulated_positions(), vest.get_simulated_faces())`
   counts crossings between them.

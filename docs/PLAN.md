@@ -1659,14 +1659,15 @@ the front of the hips, 0.8 m up, then dragged and released; RTX 5070 Ti):
   stiffness off over half a second before a release also fixed the fast pull and the release
   snap, but not the slow 1.5 m pull: the cap is the fix, the others are not needed.
   (Phase 6's attempt at a capped grab, 3-10 cm, was judged on a different probe that has since
-  been lost; this one is kept as a test.)
+  been lost; this one is kept as a test.) Chunk 1 found the 5 cm result was luck: see there.
 
 **Deliverables**
 - A `grab_reach` property on deformables (metres; the grab springs' largest stretch, beyond which
-  they pull with a constant force), on the CPU and GPU backends, with a default that keeps the
-  character's garments stable under any drag and still lets the rigs' free bodies (the curtain of
-  `interactive_pull`, the soft bodies) be lifted and carried with the mouse. 0 keeps today's
-  unlimited pull.
+  they pull with a constant force), on the CPU and GPU backends, set so that the character's
+  garments stay stable under any drag while the rigs' free bodies (the curtain of
+  `interactive_pull`, the soft bodies) are still lifted and carried with the mouse. 0 keeps
+  today's unlimited pull. (Chunk 1: no one value does both; 0 by default, 1 cm on the
+  character's garments.)
 - The Phase 6 known issue closed in the plan and the user notes; the grab documented as a bounded
   pull (how far a grabbed garment can be stretched, how fast a free body follows).
 
@@ -1689,6 +1690,34 @@ tick times; free bodies are still picked up and carried by the grab.
 1. Bounded grab: `grab_reach` (property, CPU and GPU, its default chosen against the character's
    drag cases and the free bodies' feel), the tests above, the character's drag cases as a GPU
    test, the user notes.
+   *Done:* `grab_reach` on `NedoDeformable3D` (0 by default: unlimited), passed to the grab's
+   attachment springs as their reach, so both backends cap them as they already did the bands.
+   Choosing it took a repeatable probe: the first one dragged with the mouse per rendered frame,
+   so the ticks between drag steps varied and the same drag passed or failed from run to run (a
+   5 cm reach passed 5 cases, then failed 4 of 10 at a second grab time). Driven tick by tick (as
+   the tests are), four drags (1.5 m sideways at 2 m/s, 1 m up and out in 3 ticks, 60 cm up in 20
+   ticks, 50 cm back through the body in 40, each held half a second and let go) at four grab
+   times, a drag failing on body or garment crossings, 8 m/s at the end, or a tick over 0.4 s:
+   unlimited 7 of 16 failed, 5 cm 5, 2 cm 2, 1 cm none (none of 16 more at four later times), 1.5
+   cm 1; an 8 cm grab radius (82 vertices held, not 10) barely helped (5 cm 3, 2 cm 2). The total
+   pull decides it: above about 0.4 times the dress's weight it stretches the dress against its
+   band and the dancing body until the solver gives way. Free bodies need the opposite: lifting
+   takes more than their weight (a 1 cm reach pulls with 0.4 of it), and with a 5 cm
+   reach a sheet carried 1 m sways 13-80 cm round the target after 2 s where unlimited settles to
+   2-4 cm; on a pinned sheet dragged 1.5 m the cap stops it stretching to three times its size and
+   whipping at 13-18 m/s. So 0 stays the default and `NedoCharacter` sets its garments to 1 cm
+   (`GRAB_REACH`): a drag tugs at the dress (at most 0.4 g) rather than carrying it. Also tried and
+   dropped: a reach that holds each step's target within the reach of the vertex's start-of-step
+   position, keeping the spring stiff (it lets the cloth be yanked a reach per substep, about
+   15 m/s, and failed the dress's upward pull), a 2 m/s limit on the drag target and an eased
+   release (neither stops a slow pull stretching the dress). A free weightless sheet held by 4 of
+   its 121 vertices and dragged 1 m runs off at DAT's motion budget whatever the reach (the
+   optimizer gains energy while those 4 are yanked; unlimited, it swings about the target at the
+   same speed): grabs work with gravity, as all the rigs have. Tests: `test_grab.gd` and its GPU
+   twin (the far drag on a pinned sheet: unlimited by default, stretched over 0.3 m; with 5 cm,
+   under 3 cm and 3 m/s), `test_character.gd`'s GPU twin (the four drags at tick 100: no
+   crossings, the dress's top on its band, the vest's collar up, under 8 m/s at the end; with the
+   reach at 0 it fails with 1,264 and 685 body crossings).
 2. Exit: every rig's grab checked by hand, measurements (the worst speed and tick time over the
    drag cases), the known issue closed. If chunk 1's tests show that a release still snaps or a
    fast drag still strains the solver, an eased release or a speed limit on the drag target here.
