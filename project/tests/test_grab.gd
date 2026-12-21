@@ -1,6 +1,6 @@
 extends NedoTestCase
 ## Integration tests for attachment springs: compliant pins (pin_stiffness), grabbing
-## (grab / drag_to / release) and NedoGrabber. Headless they run on the CPU backend;
+## (grab / drag_to / release, the pull capped by grab_reach) and NedoGrabber. Headless they run on the CPU backend;
 ## tests/gpu/test_grab_gpu.gd reruns them on the GPU, where a grab's hit arrives a frame or two
 ## late (read back asynchronously).
 
@@ -125,6 +125,41 @@ func test_grab_lifts_a_sheet_and_lets_go() -> void:
 		dropped.y < lifted.y - 0.05,
 		"the sheet did not fall after release (%s, lifted %s)" % [dropped, lifted]
 	)
+
+
+## A weightless 30 cm sheet pinned along one edge, grabbed near the other and dragged 1.5 m away at
+## once: without a reach (the default) the grab stretches it to about three times its size and it
+## whips back and forth at over 10 m/s; with a 5 cm reach the pull is capped and it gives a little.
+func test_a_far_drag_pulls_no_harder_than_the_reach() -> void:
+	for reach in [0.0, 0.05]:
+		var cloth := _sheet(0.3, 11, 0.5)
+		cloth.gravity_scale = 0.0
+		cloth.can_sleep = false
+		cloth.pin_vertices_in_box(AABB(Vector3(-0.2, -0.01, -0.16), Vector3(0.4, 0.02, 0.02)))
+		if reach == 0.0:
+			check_eq(cloth.grab_reach, 0.0, "unlimited by default")
+		cloth.grab_reach = reach
+		add_to_tree(cloth)
+		check(cloth.simulate_steps(10), cloth.get_last_error())
+		cloth.grab(Vector3(0.0, 1.5, 0.12), Vector3.DOWN)
+		_resolve_grab(cloth)
+		check(cloth.is_grabbed(), "the ray from above did not grab the sheet")
+		var held := cloth.get_grabbed_vertices()
+		var start := _mean(cloth.get_simulated_positions(), held)
+		cloth.drag_to(cloth.get_grab_point() + Vector3(0, 0, 1.5))
+		var moved := 0.0
+		var speed := 0.0
+		for i in 120:
+			check(cloth.simulate_steps(1), cloth.get_last_error())
+			speed = maxf(speed, cloth.get_last_step_stats().get("max_speed", 0.0))
+			moved = maxf(moved, _mean(cloth.get_simulated_positions(), held).distance_to(start))
+		if reach == 0.0:
+			check(moved > 0.3, "unlimited, the grab stretches the sheet (%.3f m)" % moved)
+		else:
+			check(moved < 0.03, "the capped pull stretched the sheet %.3f m" % moved)
+			check(speed < 3.0, "capped, the sheet moved at up to %.1f m/s" % speed)
+		check_eq(cloth.count_self_intersections(), 0, "self-intersections (reach %s)" % reach)
+		cloth.free()
 
 
 func test_grab_lifts_a_soft_ball() -> void:

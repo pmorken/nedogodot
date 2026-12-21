@@ -2,7 +2,8 @@ extends NedoTestCase
 ## The Phase 5 character (NedoCharacter: the CC0 mannequin on a NedoSkinnedCollider3D, in a dress
 ## and an open vest fitted to its T-pose, both attached to the body), stepped tick by tick without
 ## frames. Headless on the CPU backend (a short run: about 0.9 s per tick there);
-## tests/gpu/test_character_gpu.gd reruns them on the GPU, through two loops of the dance.
+## tests/gpu/test_character_gpu.gd reruns them on the GPU, through two loops of the dance, and drags
+## the dress with the grab.
 
 const TICK := 1.0 / 60.0
 
@@ -70,6 +71,59 @@ func test_the_dress_and_vest_stay_on_through_the_dance() -> void:
 		"the vest's collar stays at the neck: %.3f (neck %.3f)" % [vest.y, neck_y]
 	)
 	check(vest.x > 0.9, "the vest's hem stays up: %.3f" % vest.x)
+
+
+## The dress grabbed at the front of the hips while the character dances, dragged and let go: far
+## sideways and slowly (1.5 m at 2 m/s), far and at once (1 m up and out in 3 ticks), part way up
+## (60 cm in 20 ticks) and back through the body (50 cm in 40 ticks). Unlimited, such drags tore the
+## dress off its band and through the body, or slowed the solver to a crawl (Phase 6's known issue);
+## with the character's grab_reach the garments stay on and clear of the body, and the solver
+## settles back to the dance's speeds. GPU only (about 260 ticks a case).
+func test_dragging_the_dress_and_letting_go_leaves_it_on() -> void:
+	if not _gpu():
+		return
+	var cases := [
+		[Vector3(1.0, 0.0, 0.0), 1.5, 45],
+		[Vector3(0.7, 0.2, 0.7).normalized(), 1.0, 3],
+		[Vector3(0.0, 0.7, 0.7).normalized(), 0.6, 20],
+		[Vector3(0.0, 0.0, -1.0), 0.5, 40],
+	]
+	for c in cases:
+		var character := _character()
+		var dress := character.dress
+		for i in 100:  # the T-pose, the blend, into the dance
+			check(character.tick(TICK), dress.get_last_error())
+			RenderingServer.force_draw(false)  # drains the GPU's timers
+		dress.grab(Vector3(0.0, 0.8, 2.0), Vector3(0, 0, -1))
+		for i in 20:
+			if not dress.is_grab_pending():
+				break
+			check(character.tick(TICK), dress.get_last_error())
+			RenderingServer.force_draw(false)  # drains the GPU's timers
+		check(dress.is_grabbed(), "the ray did not grab the dress")
+		check(is_equal_approx(dress.grab_reach, NedoCharacter.GRAB_REACH), "the garments' reach")
+		var start := dress.get_grab_point()
+		var ticks: int = c[2]
+		for i in ticks + 30:
+			dress.drag_to(start + c[0] * c[1] * minf(1.0, float(i + 1) / ticks))
+			check(character.tick(TICK), dress.get_last_error())
+			RenderingServer.force_draw(false)  # drains the GPU's timers
+		dress.release()
+		var speed := 0.0
+		for i in 90:
+			check(character.tick(TICK), dress.get_last_error())
+			RenderingServer.force_draw(false)  # drains the GPU's timers
+			if i >= 60:
+				speed = maxf(speed, dress.get_last_step_stats().get("max_speed", 0.0))
+		var label := "dragged %s m in %d ticks" % [c[1], ticks]
+		check_eq(character.body_crossings(), 0, "crossings with the body, " + label)
+		check_eq(character.garment_crossings(), 0, "crossings between the garments, " + label)
+		check(speed < 8.0, "the dress back to the dance's speeds: %.1f m/s, %s" % [speed, label])
+		var top := _height_range(dress).y
+		check(top > 1.15 and top < 1.45, "the dress's top on its band: %.3f, %s" % [top, label])
+		var collar := _height_range(character.vest).y
+		check(collar > 1.4, "the vest's collar up: %.3f, %s" % [collar, label])
+		character.free()
 
 
 ## Lowest and highest simulated height of `cloth` (x, y).

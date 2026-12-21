@@ -1555,7 +1555,7 @@ void BodyGroup::update_pin_targets(double fraction) {
       const auto k = static_cast<float>(member->grab_stiffness_ * mass / static_cast<double>(grab.vertices.size()));
       const nedo::Vec3 drag = grab.drag_previous + f * (grab.drag_current - grab.drag_previous);
       for (size_t i = 0; i < grab.vertices.size(); ++i) {
-        attachments_.add(offset + grab.vertices[i], drag + grab.offsets[i], k);
+        attachments_.add(offset + grab.vertices[i], drag + grab.offsets[i], k, member->grab_reach_);
       }
     }
   }

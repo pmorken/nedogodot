@@ -905,6 +905,8 @@ void NedoDeformable3D::set_grab_stiffness(float v) { grab_stiffness_ = std::max(
 
 void NedoDeformable3D::set_grab_radius(float v) { grab_radius_ = std::max(v, 0.0F); }
 
+void NedoDeformable3D::set_grab_reach(float v) { grab_reach_ = std::max(v, 0.0F); }
+
 // ------------------------------------------------------------------------------------------------
 // Grabbing
 // ------------------------------------------------------------------------------------------------
@@ -1407,6 +1409,8 @@ void NedoDeformable3D::_bind_methods() {
   ClassDB::bind_method(D_METHOD("get_grab_stiffness"), &NedoDeformable3D::get_grab_stiffness);
   ClassDB::bind_method(D_METHOD("set_grab_radius", "value"), &NedoDeformable3D::set_grab_radius);
   ClassDB::bind_method(D_METHOD("get_grab_radius"), &NedoDeformable3D::get_grab_radius);
+  ClassDB::bind_method(D_METHOD("set_grab_reach", "value"), &NedoDeformable3D::set_grab_reach);
+  ClassDB::bind_method(D_METHOD("get_grab_reach"), &NedoDeformable3D::get_grab_reach);
   ClassDB::bind_method(D_METHOD("grab", "ray_origin", "ray_direction"), &NedoDeformable3D::grab);
   ClassDB::bind_method(D_METHOD("drag_to", "point"), &NedoDeformable3D::drag_to);
   ClassDB::bind_method(D_METHOD("release"), &NedoDeformable3D::release);
@@ -1534,6 +1538,8 @@ void NedoDeformable3D::_bind_methods() {
                "set_grab_stiffness", "get_grab_stiffness");
   ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "grab_radius", PROPERTY_HINT_RANGE, "0,0.5,0.001,or_greater,suffix:m"),
                "set_grab_radius", "get_grab_radius");
+  ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "grab_reach", PROPERTY_HINT_RANGE, "0,1,0.001,or_greater,suffix:m"),
+               "set_grab_reach", "get_grab_reach");
 
   ADD_GROUP("Solver", "");
   ADD_PROPERTY(PropertyInfo(Variant::INT, "iterations", PROPERTY_HINT_RANGE, "1,100,1"), "set_iterations",

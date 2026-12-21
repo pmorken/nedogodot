@@ -13,6 +13,10 @@ extends Node3D
 
 const DIR := "res://rigs/assets/character/"
 const MODEL := DIR + "mannequin_f.glb"
+## The garments' grab_reach: a mouse drag pulls a garment with at most 0.4 times its weight. More
+## (or no limit) stretches it against its band and the dancing body until the solver gives way
+## (Phase 7: 7 of 16 drags failed unlimited, 5 at 5 cm, 2 at 2 cm, none at 1 cm).
+const GRAB_REACH := 0.01
 
 var dress_time := 0.5
 var blend_time := 1.0
@@ -57,6 +61,7 @@ func _garment(file: String, color: Color, backend: int) -> NedoCloth3D:
 		NedoGarment.read(file, DIR), NedoRigUtil.cloth_material(color)
 	)
 	cloth.iterations = 8
+	cloth.grab_reach = GRAB_REACH
 	cloth.backend = backend
 	add_child(cloth)
 	return cloth
