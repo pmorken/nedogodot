@@ -1797,6 +1797,92 @@ grab's pull is capped (`grab_reach`: 5 cm by default, 1 cm on the character's ga
 character's collider keeps the hands, which costs about 9 ms of GPU a tick (39.5 ms, 24 fps, from
 30.8 ms and 30 fps): a closed low-poly hand proxy would win most of it back, later if wanted.
 
+## Phase 8: Characters, finished
+
+Phase 5 met its exit for the character's dance only, and Phase 7 added a cost to keep it stable.
+This phase closes what is left: the character's other animations, the dance at speed, the frame
+time target, and the hands' cost, so that a character can wear its garments through ordinary game
+motion.
+
+**Where things stand** (from Phase 5's findings and Phase 7; RTX 5070 Ti):
+- *The hands cost about 9 ms a tick.* Phase 7 chunk 2 had to put them back in the collider
+  (leaving them out opens the arms at the wrists, and cloth that reaches a limb's inside blows the
+  solver up). They are 71% of the mesh's 13,744 triangles: the dance now takes 39.5 ms of GPU a
+  tick (24 fps) where it took 30.8 (30 fps). `NedoSkinnedCollider3D` already takes a proxy mesh
+  skinned to the same skeleton; a proxy must be closed wherever cloth can reach it (a proxy of
+  the segments alone, without the joint rings, let cloth fall into the gaps in Phase 5).
+- *The frame time target is not met:* 30 fps with about 8K cloth vertices; Phase 5 reached 5.6K
+  at 30 fps (about 8K would take about 40 ms). The contacts dominate (100-150K vertex-triangle
+  and 250-390K edge pairs between two layers 2 cm apart and the body); iterations cost little.
+- *The idle, walk and jog failed in Phase 5:* the forearms hang beside the hips and pinch the
+  flared skirt against the thighs; DAT held up to 4 copies of the body parts back, hundreds of
+  crossings followed, and held copies rebuild the contact planes every iteration (260-600 ms a
+  tick). On today's figure (Phase 6's slimmer arms, eased hips; the hands colliding),
+  `measure/character.gd` over 5 s: the walk passes (no crossing, no copy held; 41.5 ms of GPU a
+  tick, max 58.4, 22.7 fps), the idle does not (9 body crossings, 1 copy held; 30.5 / 57.0 ms),
+  and the jog collapses (6,581 body crossings, 54 within the garments, 61 copies held; 2.6 s of
+  GPU a tick, max 5.1 s, 1.6 fps). Five seconds is short: chunk 2 measures minutes. The
+  dance at double speed fails the same way on a smaller scale (a worst of 14 crossings over 6 s,
+  under the arms). Phase 7 chunk 2's lesson applies to any fix: cloth must never be left inside
+  an open or ignored part of the body with contact planes pushing on it.
+- *Characters that move through the world* (a walk or run with root motion, a vehicle) drag their
+  garments at full speed; untried (Phase 5's open question on fast-moving characters).
+- Stale: `NedoSkinnedCollider3D`'s notes still say a fast limb can pass through cloth "not in DAT
+  yet"; Phase 5 chunk 3 put deforming colliders in DAT.
+
+**Deliverables**
+- A closed low-poly proxy for the character's hands (or the whole body), made by a tool script
+  from the mesh and skinned to its skeleton, used by `NedoCharacter`; the user notes on authoring
+  proxies (closed where cloth reaches, how coarse is safe).
+- The character's idle, walk and jog in the dress and vest with no garment crossing the body or
+  each other and the garments staying on, at frame times close to the dance's; the dance likewise
+  at double speed. The means is chosen in chunk 2 from a diagnosis; the candidates: garments cut
+  for the motion (a narrower or split skirt, room between the arms and the body), contact
+  exclusion per pair (a garment region ignoring a bone, without leaving cloth inside a surface
+  that still pushes), and a bound on how long DAT may hold a copy back before the stuck cloth is
+  let go.
+- The frame time measured against the 30 fps target with about 8K cloth vertices (the dress and
+  vest refined, or a third garment), and whatever is needed to meet it from a per-kernel profile
+  (`NedoGpuDiagnostics`), or the gap recorded with its causes.
+- Optional (chunk 4): an inertia scale for characters that move through the world (the solver
+  sees only part of the root's acceleration, as other engines do), with a walking rig.
+
+**Automated tests**: the proxy is closed (no open edge, welded by position) and its parts cover the
+mesh's hands (every hand vertex within a tolerance of the proxy); on the GPU, each animation
+stepped tick by tick for several loops with no body or garment crossing, the garments on their
+bands, and no blow-up (`measure/character_stability.gd`'s criteria); the dance at double speed the
+same; `NedoSkinnedCollider3D` with a proxy against the full mesh (the same cloth stays out of
+both); inertia scale (if built): a garment on a character translated at constant velocity behaves
+as on a still one, and an accelerated one swings by the scaled amount.
+
+**Manual tests / rigs**: **Character Dress** gains an animation switch (Dance, Idle, Walk, Jog) and
+keeps its speed switch; its status line shows the GPU ms and the held copies. A walking rig if
+chunk 4 is done.
+
+**Exit**: the character runs each of its animations (dance at 1x and 2x, idle, walk, jog) in the
+dress and vest for minutes with no cloth crossing the body, between or within the garments, and the
+garments staying on; at 30 fps or better on the dev GPU with the hands' cost won back; the frame
+time with about 8K cloth vertices measured and either at 30 fps or its gap explained.
+
+**Chunks** (one checklist section each in `docs/manual-tests/phase8.md`)
+1. Hand proxy: a tool (in `tools/examples/`, next to `trim_character.py`) that replaces the hands
+   with closed low-poly mittens skinned to the hand bones (the fingers' poses in the five
+   animations bound how coarse they may be) and closes the wrists; `NedoCharacter` collides with
+   the proxy; the closed-collider test on it; `measure/character_stability.gd` and the grab
+   measure rerun (the 1 cm grab cap may loosen); the frame time against Phase 7's 39.5 ms. Fix
+   the stale note.
+2. The other animations: a diagnosis first (per animation, where and when copies are held, the
+   gap between forearm and thigh against the cloth's contact radius), then the fix chosen from
+   the candidates above; the rig's animation switch; the stability measure for every animation and
+   the dance at 2x.
+3. Frame time: a per-kernel profile of the dance; the cheapest wins (contact pairs between the
+   layers, plane rebuilds, the query radius, substeps against crossings); the 8K-vertex
+   measurement and the target.
+4. (Optional) Characters moving through the world: an inertia scale on the predict step, a rig
+   walking the character round a path (root motion), the test above.
+5. Exit: the measurements (`measure/character.gd` per animation, the stability measure), the plan's
+   Phase 5 gaps closed or restated, the user notes.
+
 ## Later: inelastic contact, compression and fracture
 
 Not scheduled; notes for a future phase. None of it is in upstream's code. Each is a new energy or
