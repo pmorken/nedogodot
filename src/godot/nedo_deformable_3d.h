@@ -95,10 +95,12 @@ public:
   // the hit point within which vertices are held (besides the hit face's corners).
   // grab_reach: each grab spring's largest stretch (m); beyond it the spring pulls with a constant
   // force (its stiffness * reach), so a drag that leads the body far pulls no harder than
-  // grab_stiffness * reach per kilogram of the body (400 * 0.01 = 4 N/kg, 0.4 g). 0 (default):
-  // unlimited. A garment attached to a moving body needs one: an unlimited pull, or one of more
-  // than about its weight, stretches it until the solver gives way (NedoCharacter uses 1 cm). A
-  // free body needs more than its weight to be lifted.
+  // grab_stiffness * reach per kilogram of the body (5 cm, the default: 400 * 0.05 = 20 N/kg, 2 g).
+  // 0: unlimited, which lets a fast drag race the grabbed vertices ahead of the rest faster than
+  // the solver passes the tension on, tearing the grabbed patch out to many times its size (a
+  // curtain shaken by the mouse; Phase 7 chunk 3). A free body needs more than its weight (over
+  // 2.5 cm) to be lifted. A garment attached to a moving body needs less: a pull of more than about
+  // its weight stretches it until the solver gives way (NedoCharacter uses 1 cm).
   void set_grab_stiffness(float v);
   [[nodiscard]] float get_grab_stiffness() const { return grab_stiffness_; }
   void set_grab_radius(float v);
@@ -424,7 +426,7 @@ private:
   float pin_stiffness_ = 0.0F;
   float grab_stiffness_ = 400.0F;
   float grab_radius_ = 0.03F;
-  float grab_reach_ = 0.0F;
+  float grab_reach_ = 0.05F;
   GrabState grab_;
   nedo::Attachments script_springs_; // set_attachments (body-local vertex indices)
   struct SurfaceAttachment {
