@@ -107,13 +107,17 @@ per iteration at 5,000 vertices).
   hanging from the grab sags about g / 400 = 2.5 cm, light or heavy), shared by the vertices within
   `grab_radius` (3 cm) of the hit point. Heavy soft bodies stretch at the grabbed spot; a larger
   `grab_radius` spreads the load.
-- **Capping the pull:** `grab_reach` (metres, 0 = no cap by default) is how far each grab spring
-  may stretch; beyond it the spring pulls with a constant force, so dragging the mouse far away
-  pulls no harder than `grab_stiffness` x `grab_reach` per kilogram (400 x 0.01 = 4 N/kg, 0.4 g).
-  Use it on a garment attached to a moving body: there an uncapped drag, or one pulling with more
-  than about the garment's weight, stretches it against its band until the solver gives way (the
-  cloth tears off and through the body). It is not for free bodies: lifting one takes more than
-  its weight (over 2.5 cm at the default stiffness), and a capped grab carries it with a sway.
+- **Capping the pull:** `grab_reach` (metres, 5 cm by default) is how far each grab spring may
+  stretch; beyond it the spring pulls with a constant force, so dragging the mouse far away pulls
+  no harder than `grab_stiffness` x `grab_reach` per kilogram (400 x 0.05 = 20 N/kg, 2 g). With no
+  cap (0) a fast drag tears the grabbed patch out: the grabbed vertices race ahead of the rest
+  faster than the solver passes the tension on (a curtain shaken with the mouse stretches its
+  edges to 4-13 times their length; about 2.5 at 5 cm). A free body needs more than its weight to
+  be lifted (over 2.5 cm at the default stiffness); below about 5 cm it rises slowly, and a capped
+  grab carries a free sheet with a wider swing round the mouse. A garment attached to a moving
+  body needs less: an uncapped drag, or one pulling with more than about the garment's weight,
+  stretches it against its band until the solver gives way (the cloth tears off and through the
+  body).
 - **Springs from script:** `set_attachments(vertices, targets, stiffness)` pulls simulated vertices
   towards world-space targets until `clear_attachments()` (Soft Recover holds bodies flattened this
   way).

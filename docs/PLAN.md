@@ -1666,8 +1666,8 @@ the front of the hips, 0.8 m up, then dragged and released; RTX 5070 Ti):
   they pull with a constant force), on the CPU and GPU backends, set so that the character's
   garments stay stable under any drag while the rigs' free bodies (the curtain of
   `interactive_pull`, the soft bodies) are still lifted and carried with the mouse. 0 keeps
-  today's unlimited pull. (Chunk 1: no one value does both; 0 by default, 1 cm on the
-  character's garments.)
+  today's unlimited pull. (Chunk 1: no one value does both; 1 cm on the character's garments.
+  Chunk 3: 5 cm by default, as an unlimited grab tears a shaken curtain.)
 - The Phase 6 known issue closed in the plan and the user notes; the grab documented as a bounded
   pull (how far a grabbed garment can be stretched, how fast a free body follows).
 
@@ -1756,7 +1756,22 @@ still picked up and carried by the grab.
    holds 310 MB and returns to 36 MB when freed. Tests: `test_character.gd` checks the collider
    excludes nothing and has no open edge (welded by position); `NedoSkinnedCollider3D`'s notes
    and the user notes warn that `excluded_bones` opens the surface.
-3. Exit: every rig's grab checked by hand, measurements (the worst speed and tick time over the
+3. A shaken curtain tearing (found in chunk 1's manual test 4: dragging Interactive Pull's curtain
+   back and forth makes it "diverge"; from Phase 4, its grab being unlimited).
+   *Done:* a probe (`interactive_pull`'s curtain, 55 x 55, grabbed in the middle and dragged
+   along a sine on the GPU, the longest edge against its rest length): nothing flies off (no
+   vertex beyond 1.3 m of the pins), but the grabbed patch tears out, edges stretched 4-13 times
+   (0.3-1 m at 1-4 Hz; 1.2-1.9 for slow drags, 1.08 hanging). Unlimited, the few grabbed vertices
+   race ahead of the rest faster than 6 iterations pass the tension on through the sheet. A reach
+   bounds it: 1 cm 1.3, 2 cm 1.6, 3 cm 1.8, 5 cm 2.4-2.6, 10 cm 3.7-4.2 (0.3-0.5 m at 1-3 Hz).
+   Lifting `interactive_pull`'s gel ball 0.5 m takes its lowest point to 0.55 m above the floor
+   after 2 s unlimited or with 5 cm, 0.30 m with 3 cm. So `grab_reach` is 5 cm by default (a pull
+   of at most 2 g); `NedoCharacter` keeps 1 cm. The cost: a free 40 cm sheet carried 1 m swings
+   further round the mouse (0.1-0.7 m off over 4 s, where unlimited swings 0.07-0.3; neither
+   settles quickly), and a fast drag leads the curtain a little more. Tests: `test_grab.gd` and
+   its GPU twin shake a 60 cm curtain 40 cm side to side at 2 Hz: unlimited, edges over 2.5 times
+   (3.6 measured); with the default, under 2 (1.4); the far-drag test checks the default.
+4. Exit: every rig's grab checked by hand, measurements (the worst speed and tick time over the
    drag cases), the known issue closed. If chunk 1's tests show that a release still snaps or a
    fast drag still strains the solver, an eased release or a speed limit on the drag target here.
 
