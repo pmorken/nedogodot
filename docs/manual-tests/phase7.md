@@ -13,3 +13,15 @@ unexpected.
 | 3 | Open **Interactive Pull**; grab the curtain, drag it far and fast, and let go. | As before this phase: the curtain follows the mouse closely (its grab has no cap), swings and settles. | |
 | 4 | Open **Soft Jelly** (or any soft-body rig); grab a body and lift it, carry it about and drop it. | As before: it is lifted and carried. | |
 | 5 | Run `python tools/check.py` (editor closed). | Every step ok. | |
+
+## Chunk 2: the character's cloth left alone
+
+Chunk 1's tests 1 and 2 could not pass before this chunk (the garments blew up on their own after
+some seconds of dance); run them again on this build, then these.
+
+| # | Step | Expected | Pass? |
+|---|------|----------|-------|
+| 6 | Open **Character Dress** and leave it dancing for two minutes without touching anything. | The dress and vest stay calm: nothing flies apart. The status line keeps body crossings 0 (worst 0), between garments 0, within 0. The frame rate is a little lower than before this chunk (the hands now collide: about 24 fps where it was about 30 on the dev machine). | |
+| 7 | Press **Space** (dress again) and leave it another minute; then press **J** twice (vest off, vest on) and leave it another minute. | As in 6 after each. | |
+| 8 | Watch the hands as they pass the skirt and the vest's hem. | The cloth slides over the hands instead of through them. | |
+| 9 | Run `python tools/check.py` (editor closed). | Every step ok. | |

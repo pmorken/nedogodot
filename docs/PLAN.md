@@ -1684,7 +1684,8 @@ carried as before.
 
 **Exit**: on the dancing character, any drag of either garment with the mouse, released or held,
 leaves the garments on their bands with no crossings, and the solver back to its usual speeds and
-tick times; free bodies are still picked up and carried by the grab.
+tick times; left alone, the garments stay calm through minutes of dance (chunk 2); free bodies are
+still picked up and carried by the grab.
 
 **Chunks** (one checklist section each in `docs/manual-tests/phase7.md`)
 1. Bounded grab: `grab_reach` (property, CPU and GPU, its default chosen against the character's
@@ -1718,7 +1719,44 @@ tick times; free bodies are still picked up and carried by the grab.
    under 3 cm and 3 m/s), `test_character.gd`'s GPU twin (the four drags at tick 100: no
    crossings, the dress's top on its band, the vest's collar up, under 8 m/s at the end; with the
    reach at 0 it fails with 1,264 and 685 body crossings).
-2. Exit: every rig's grab checked by hand, measurements (the worst speed and tick time over the
+2. The character's cloth blowing up by itself (found in chunk 1's manual test: with no grab, the
+   dress and vest flew apart after 17 s of dance). A repeatable measure first, then the fix.
+   *Done:* `measure/character_stability.gd`: the character stepped tick by tick with no grab,
+   four runs of 60 s (the T-pose held 0.5-0.8 s, so the cloth meets the dance in different
+   states), counting blow-ups (the fastest vertex over 8 m/s; the dance itself stays under about
+   5), crossings each second, and runs given up as diverged. Before: every run failed, 20 blow-ups
+   in 240 s, the first after 8-16 s, each starting at the same point of the 1 s dance loop. The
+   chain, traced with temporary readouts on the GPU: in one tick the largest cloth gradient jumps
+   from about 0.01 to 3,200 (the RMS from 0.0005 to 43), at the vest's front hem by the right
+   wrist; the learned optimizer's global step size (one scale for every vertex, carried from step
+   to step as upstream does) goes from about 0.15 mm to 23 mm within that tick's 40 iterations,
+   stays near its cap (DAT's budget, 8.5 mm) for several ticks, and every vertex of both garments
+   moves at up to 40 m/s; some blow-ups recover, some leave the cloth through the body for good.
+   The cause: `NedoCharacter` left the hands out of the collider (as upstream), which leaves the
+   arms' surface open at the wrists (22 open edges); cloth passing a hand reaches the forearm's
+   inside, where the body contact planes it is up to a forearm's thickness behind push it with
+   the cubic penalty's k p^2 / r (signed gap: unbounded). With the hands in (nothing excluded:
+   13,744 triangles, the surface closed) all four runs pass with no blow-up and no crossing
+   (worst 4.6-5.3 m/s). Tried first, each on the measure or a 25-40 s run, none a fix: more
+   substeps (only by slowing the dance against the cloth: `substeps` keeps the step size, so the
+   cloth ran 1.2-2x the body's time), a smaller true step (1/360 and 1/420 s diverge), 16
+   iterations and damping (worse), a lower cap on the step size (2 below it clean over 25 s, 1
+   below spikes, 3 below diverges), restarting the step size (with or without the oversized step)
+   when it reaches the cap, and a bound on the body contact force (penetration at most 2r: half the
+   blow-ups, two runs still through the body). Costs: the hands are 71% of the mesh's triangles;
+   the dance at 8 iterations takes 39.5 ms of GPU per tick (max 61.5), 23.9 fps, where Phase 5
+   measured 30.8 ms and 29.8 fps (`measure/character.gd`); a closed low-poly hand proxy would win
+   most of that back (later, if wanted). Excluding only the fingers keeps 4,236 triangles but opens
+   the palms (32 open edges): not tried. Uncapped grabs still fail on the new collider (4 of the
+   first 8 drags), so chunk 1's 1 cm cap stays; with it, none of the 16 drags fails. Also found:
+   a long stretch of ticks driven inside one `_process` call (as the probes and GPU tests do) never
+   advances `Engine.get_frames_drawn`, so GPU buffers retired when the contact capacity grows are
+   not released until frames are drawn: 2.4 GB held after 60 ticks of the character, and one
+   process building 16 characters reached 6 GB and 8-10 s ticks; with real frames the character
+   holds 310 MB and returns to 36 MB when freed. Tests: `test_character.gd` checks the collider
+   excludes nothing and has no open edge (welded by position); `NedoSkinnedCollider3D`'s notes
+   and the user notes warn that `excluded_bones` opens the surface.
+3. Exit: every rig's grab checked by hand, measurements (the worst speed and tick time over the
    drag cases), the known issue closed. If chunk 1's tests show that a release still snaps or a
    fast drag still strains the solver, an eased release or a speed limit on the drag target here.
 

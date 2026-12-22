@@ -153,7 +153,12 @@ it as with a mesh collider whose vertices move.
   0.3-0.8 ms for 8K cloth vertices near 5K-50K triangles; skinning and uploading the mesh cost
   well under a millisecond on the CPU.
 - **excluded_bones** leaves out the triangles that mostly follow those bones or their children,
-  such as the hands, which often clip into clothes in animations.
+  such as the hands, which often clip into clothes in animations. **But it opens the surface
+  where the part joined** (leaving out the hands opens the forearms at the wrists): cloth that
+  reaches an open part's inside is pushed by contact it is deep behind, with a force growing as
+  the square of the depth, and the solver blows up (the whole garment flies apart for a moment and
+  may end up through the body). Keep the surface closed wherever cloth can reach it: leave a part
+  out only if cloth never comes near it, or give it a closed low-poly stand-in instead.
 - **Creases pinch.** Where a limb bends sharply (an elbow past 90 degrees), linear blend skinning
   folds the mesh into itself and cloth caught in the crease can end up inside one of the two
   surfaces.
@@ -241,10 +246,13 @@ The `character_dress` rig puts these together: a CC0 mannequin (`mannequin.glb`,
 figure by `tools/examples/shape_character.py` as `mannequin_f.glb`) dancing in a dress
 and an open vest (`NedoCharacter` in `rigs/common/character.gd` does the set-up). What it took:
 
-- **The collider on the character's own mesh**, hands excluded (`excluded_bones`), the animation
-  in the physics process. The mannequin is built of separate segments with joint rings between
-  them (61 parts, 13,700 triangles); a proxy of the segments alone (5,700 triangles) let the cloth
-  fall into the gaps at the joints. A proxy must be closed where the cloth touches it.
+- **The collider on the character's whole mesh**, hands included, the animation in the physics
+  process. The mannequin is built of separate segments with joint rings between them (61 parts,
+  13,700 triangles); a proxy of the segments alone (5,700 triangles) let the cloth fall into the
+  gaps at the joints. A proxy must be closed where the cloth touches it. Leaving the hands out
+  (as upstream does) opened the arms at the wrists and blew the solver up every few seconds of
+  dance, where the vest's hem passes the hands; the hands cost about 9 ms of GPU per tick
+  (39.5 ms, 24 fps for the dance with both garments).
 - **Garments modelled around the bind pose, clear of the body.** Hold the bind pose for a moment
   (the garments settle) and blend into the animation (the rig: 0.5 s, then a 1 s blend). A body
   part that crosses a garment when it would join DAT waits outside it and the cloth falls through
