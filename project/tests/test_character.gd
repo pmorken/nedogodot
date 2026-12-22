@@ -32,8 +32,39 @@ func test_the_garments_start_clear_of_the_body_and_share_one_solver() -> void:
 	check_eq(stats.get("waiting_colliders", -1), 0, "no part of the body waits (none crosses)")
 
 
+## The body's collider is closed: every edge of its triangles is shared by two (welded by
+## position: the mannequin's 61 segments are each closed). Leaving the hands out (as upstream) opened
+## it at the wrists (22 open edges); cloth passing a hand met the forearm's inside and the solver blew
+## up every few seconds of dance (Phase 7 chunk 2).
+func test_the_body_s_collider_is_closed() -> void:
+	var character := _character(false)
+	check(character.collider.excluded_bones.is_empty(), "no bone is left out of contact")
+	var vertices := character.collider.get_skinned_vertices()
+	var triangles := character.collider.get_triangles()
+	check(triangles.size() > 0, "the collider has triangles")
+	var welded := {}
+	var ids := PackedInt32Array()
+	for v in vertices:
+		var key := Vector3i((v * 10000.0).round())  # 0.1 mm
+		if not welded.has(key):
+			welded[key] = welded.size()
+		ids.append(welded[key])
+	var uses := {}
+	for t in triangles.size() / 3:
+		for c in 3:
+			var a := ids[triangles[3 * t + c]]
+			var b := ids[triangles[3 * t + (c + 1) % 3]]
+			var edge := Vector2i(mini(a, b), maxi(a, b))
+			uses[edge] = uses.get(edge, 0) + 1
+	var open := 0
+	for edge in uses:
+		if uses[edge] == 1:
+			open += 1
+	check_eq(open, 0, "open edges")
+
+
 ## Through the T-pose, the blend into the dance and (on the GPU) two loops of it: no cloth crosses
-## the body (hands excluded), the garments do not cross each other or themselves, no part of the
+## the body, the garments do not cross each other or themselves, no part of the
 ## body waits outside DAT, and both garments stay where they were put (the dress's top below the
 ## neck and above the waist, the vest's collar at the neck, neither hem fallen).
 func test_the_dress_and_vest_stay_on_through_the_dance() -> void:

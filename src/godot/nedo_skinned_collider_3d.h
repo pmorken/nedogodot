@@ -16,7 +16,11 @@
 // new pose instead of sweeping the cloth across the jump; so does a body that missed a sample (two
 // pose changes between its ticks).
 // Triangles whose corners mostly follow excluded_bones (or their children) are left out of contact,
-// such as the hands (upstream's exclude_hand_contact).
+// such as the hands (upstream's exclude_hand_contact). Leaving a part out opens the surface where it
+// joined (the forearm at the wrist): cloth that reaches the inside of an open part is pushed by
+// contact planes it is deep behind, with a force growing as the square of the depth, and the solver
+// blows up (PLAN, Phase 7 chunk 2). Leave out only parts that cloth cannot reach, or whose
+// neighbours stay closed.
 //
 // Not in DAT yet: a fast limb can still pass through cloth (Phase 5 chunk 3).
 #pragma once

@@ -44,7 +44,10 @@ func _init(with_vest := true, backend := NedoDeformable3D.BACKEND_GPU) -> void:
 
 	collider = NedoSkinnedCollider3D.new()
 	collider.name = "Collider"
-	collider.excluded_bones = PackedStringArray(["DEF-hand.L", "DEF-hand.R"])  # as upstream
+	# Every bone collides, hands too (upstream leaves the hands out). Without the hands the arms'
+	# surface is open at the wrists: cloth passing a hand meets the forearm's inside, whose contact
+	# planes push it with a force growing with the square of the depth, and the optimizer's step runs
+	# away (Phase 7 chunk 2: 20 blow-ups in 4 minutes of dance, none with the hands).
 	add_child(collider)
 	collider.mesh_instance = collider.get_path_to(mesh_instance)
 

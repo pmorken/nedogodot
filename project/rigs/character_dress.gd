@@ -1,7 +1,8 @@
 extends NedoRig
 ## Phase 5 rig: a CC0 character (Quaternius's mannequin, NedoCharacter) looping a dance in a dress
 ## and a short open vest over it: two layers of cloth in one solver, both on a NedoSkinnedCollider3D
-## that follows the character's mesh (hands excluded, as upstream), each attached to the body by a
+## that follows the character's whole mesh (hands included, unlike upstream: see NedoCharacter),
+## each attached to the body by a
 ## band (the dress's top, the vest's collar). The garments are fitted to the T-pose: the character
 ## holds it for half a second, then blends into the animation. The status line counts the cloth's
 ## crossings with the body's skinned surface (garment edges through body faces and body edges
