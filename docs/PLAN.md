@@ -1611,7 +1611,8 @@ recorded.
    0.2-1.7 s. A grab held without dragging, or a drag on the character standing still, stays
    stable; a softer (100), wider (8 cm) or force-capped grab still blew up. Pulling the dress
    away from the dancing figure and letting go does the same (the manual tests). Not fixed in
-   this phase: left for a solver task of its own (a grab against a moving body).
+   this phase: left for a solver task of its own (a grab against a moving body). Closed in
+   Phase 7 (a 1 cm `grab_reach` on the garments).
    *Exit:* met. The skirt's four panels sewn with the seam tool alone, draped onto the dress form
    and kept (chunk 2: every stitch placed, the widest gap under 3 mm, no self-intersection or
    crossing of the form; a second of running from the drape moves it under 1 cm). The character's
@@ -1774,6 +1775,27 @@ still picked up and carried by the grab.
 4. Exit: every rig's grab checked by hand, measurements (the worst speed and tick time over the
    drag cases), the known issue closed. If chunk 1's tests show that a release still snaps or a
    fast drag still strains the solver, an eased release or a speed limit on the drag target here.
+   *Done:* chunk 1-3's manual tests passed (no release snap or strained solver left, so no eased
+   release or speed limit). `measure/grab.gd`, with real frames on the GPU (RTX 5070 Ti): the
+   dancing character, the dress grabbed at the hips and the vest at the back, each dragged the
+   four ways of chunk 1, held half a second, let go and left 1.5 s. Every case: worst 4.2-4.8 m/s
+   from the grab to the end (the dance left alone: 4.7), 3.5-4.8 m/s over the last half second,
+   37.6-38.8 ms of GPU a tick (max 50.0-53.6; left alone 38.1 / 51.2), no body or garment
+   crossing. Interactive Pull's curtain shaken 50 cm at 3 Hz for 4 s with the default 5 cm reach:
+   worst 9.4 m/s, 15.9 ms of GPU a tick (max 27.5), edges up to 2.35 times their length; its gel
+   ball lifted 0.5 m: lowest point 0.40 m above the floor after 2 s, no inverted tet. The Phase 6
+   known issue is closed in the plan and the user notes.
+
+**Exit**: met. Any drag of either garment on the dancing character, held or released, leaves the
+garments on their bands with no crossings, at the dance's speeds (under 5 m/s) and tick times
+(about 38 ms of GPU, as with no grab); left alone, the garments stay calm through minutes of dance
+(chunk 2: no blow-up in 4 x 60 s); free bodies are still lifted and carried (the gel ball 0.4 m off
+the floor 2 s into a 0.5 m lift), and a shaken curtain stays whole (chunk 3).
+
+**Status**: complete. Manual checklist signed off 2026-12-22 (`docs/manual-tests/phase7.md`). The
+grab's pull is capped (`grab_reach`: 5 cm by default, 1 cm on the character's garments), and the
+character's collider keeps the hands, which costs about 9 ms of GPU a tick (39.5 ms, 24 fps, from
+30.8 ms and 30 fps): a closed low-poly hand proxy would win most of it back, later if wanted.
 
 ## Later: inelastic contact, compression and fracture
 

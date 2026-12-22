@@ -36,3 +36,11 @@ character's garments keep 1 cm). Rerun chunk 1's tests 3 and 4 on this build, th
 | 10 | Open **Interactive Pull**; grab the curtain's middle and drag it quickly back and forth, side to side and towards and away from you, for several seconds; let go. | The curtain swings with the mouse and stays whole: the grabbed spot stretches a little but does not tear out into long spikes, and the curtain hangs as before once let go. | ✅ |
 | 11 | Grab the curtain's lower edge and fling it up and around. | As in 10. | ✅ |
 | 12 | Run `python tools/check.py` (editor closed). | Every step ok. | ✅ |
+
+## Chunk 4: exit
+
+| # | Step | Expected | Pass? |
+|---|------|----------|-------|
+| 13 | From the rig launcher, open each rig with simulated bodies in turn (the Cloth, Soft, Character, Collider Sweep, Rotating Sphere Layers, Skinned Arm, Panel Sewing and Stress rigs) and grab, drag and let go of a body in each, quickly as well as slowly. | Every grabbed body follows the mouse and settles after the release; nothing tears out or flies apart; pinned bodies (Soft Jelly's puddings, the hanging cloths) stretch towards the mouse and spring back. | |
+| 14 | Run `godot --path project -s res://measure/grab.gd` (windowed). | Every character row: worst under 8 m/s, end under 8 m/s, body 0, garments 0, GPU ms close to the "left alone" row; the curtain's edges under 3 times; the ball's lowest point above 0.2 m and inverted tets 0. | |
+| 15 | Run `python tools/check.py` (editor closed). | Every step ok. | |
