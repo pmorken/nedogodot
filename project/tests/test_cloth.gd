@@ -75,6 +75,114 @@ func test_pins_follow_the_node() -> void:
 	check(found, "pinned vertex did not follow the node to its new position")
 
 
+## A sheet hanging from its back edge under `frame` (a Node3D in the tree), damped to settle.
+func _hanging_sheet(frame: Node3D) -> NedoCloth3D:
+	var cloth := _make_sheet(0.3, 6)
+	cloth.damping = 3.0
+	cloth.can_sleep = false
+	frame.add_child(cloth)
+	cloth.pin_vertices_in_box(AABB(Vector3(-0.2, -0.1, -0.16), Vector3(0.4, 0.2, 0.02)))
+	cloth.simulate_steps(0)
+	return cloth
+
+
+## The sheet's vertices relative to its frame's origin.
+func _local(cloth: NedoCloth3D, frame: Node3D) -> PackedVector3Array:
+	var out := PackedVector3Array()
+	for p in cloth.get_simulated_positions():
+		out.append(p - frame.global_position)
+	return out
+
+
+func _mean_z(points: PackedVector3Array) -> float:
+	var out := 0.0
+	for p in points:
+		out += p.z
+	return out / points.size()
+
+
+## A frame k metres to the side of the others (so their sheets never meet).
+func _frame(k: int) -> Node3D:
+	var frame := Node3D.new()
+	frame.position = Vector3(k, 0, 0)
+	return add_to_tree(frame) as Node3D
+
+
+## `seconds` of ticks: `move` places each sheet's frame at time t (along z, across the hanging
+## sheet; each at its own x); `twin` hangs still.
+func _run_frames(
+	moving: Array, frames: Array, move: Callable, twin: NedoCloth3D, seconds: float
+) -> void:
+	for tick in roundi(seconds * 60):
+		var t := (tick + 1) / 60.0
+		for frame in frames:
+			frame.position = move.call(t) + Vector3(frame.position.x, 0, 0)
+		for cloth in moving:
+			cloth.simulate_steps(5)
+		twin.simulate_steps(5)
+
+
+## A garment moving with a frame at a steady speed hangs as on a still one: damping acts relative to
+## its motion_frame. Without one, the damping drags the sheet back like wind. (The sheets' mean
+## depth is compared: single vertices of two sheets settling from flat differ by millimetres even
+## both still.)
+func test_a_steadily_moving_frame_drags_nothing() -> void:
+	var still := _frame(0)
+	var framed := _frame(1)
+	var free := _frame(2)
+	var twin := _hanging_sheet(still)
+	var with_frame := _hanging_sheet(framed)
+	with_frame.motion_frame = NodePath("..")
+	var without := _hanging_sheet(free)
+	var move := func(t: float) -> Vector3: return Vector3(0, 0, t)  # 1 m/s
+	_run_frames([with_frame, without], [framed, free], move, twin, 5.0)
+	var rest := _mean_z(_local(twin, still))
+	var lag := rest - _mean_z(_local(without, free))
+	check(lag > 0.01, "without one, dragged back %.4f m" % lag)
+	var off := absf(_mean_z(_local(with_frame, framed)) - rest)
+	check(off < 0.2 * lag, "with a frame, as on a still one: %.4f m off" % off)
+
+
+## A frame accelerating at a sways the sheet as a still one under -inertia_scale x a, and not at all
+## at inertia scale 0. The sways (each sheet's mean depth against one hanging still) are averaged
+## over the run's second half, from 0.75 s to 1.5 s: single ticks jitter by millimetres, and past
+## about 3 m/s (DAT's motion budget, 8.5 mm a substep) a sheet moved with its frame lags whatever
+## the scale.
+func test_an_accelerating_frame_sways_by_the_inertia_scale() -> void:
+	var frames: Array[Node3D] = [_frame(0), _frame(1), _frame(2), _frame(3)]
+	var sheets: Array[NedoCloth3D] = []
+	for frame in frames:
+		sheets.append(_hanging_sheet(frame))
+	sheets[1].external_acceleration = Vector3(0, 0, -1.0)  # the twin: half of 2 m/s²
+	for k in [2, 3]:
+		sheets[k].motion_frame = NodePath("..")
+	sheets[2].inertia_scale = 0.5
+	sheets[3].inertia_scale = 0.0
+	var sway := [0.0, 0.0, 0.0]  # the twin, at 0.5, at 0
+	var samples := 0
+	for tick in 90:
+		var t := (tick + 1) / 60.0
+		for k in [2, 3]:
+			frames[k].position = Vector3(k, 0, t * t)  # 2 m/s²
+		for cloth in sheets:
+			cloth.simulate_steps(5)
+		if tick >= 45:
+			var rest := _mean_z(_local(sheets[0], frames[0]))
+			for k in 3:
+				sway[k] += rest - _mean_z(_local(sheets[k + 1], frames[k + 1]))
+			samples += 1
+	for k in 3:
+		sway[k] /= samples
+	check(sway[0] > 0.005, "the twin swayed %.4f m" % sway[0])
+	check(
+		absf(sway[1] - sway[0]) < 0.25 * sway[0],
+		"at 0.5, as the twin: %.4f m (the twin %.4f)" % [sway[1], sway[0]]
+	)
+	check(
+		absf(sway[2]) < 0.25 * sway[0], "at 0, no sway: %.4f m (the twin %.4f)" % [sway[2], sway[0]]
+	)
+
+
 func test_cloth_drapes_over_sphere_collider() -> void:
 	var sphere := SphereShape3D.new()
 	sphere.radius = 0.15

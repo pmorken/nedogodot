@@ -106,6 +106,8 @@ public:
   void set_positions(const NedoDeformable3D *body, const std::vector<nedo::Vec3> &positions);
 
   [[nodiscard]] GpuSimulation *gpu() const { return gpu_.get(); }
+  // Forgets the motion frame's past ticks (after a teleport).
+  void reset_motion_frame() { frame_samples_ = 0; }
 
 private:
   // Where a collider is this tick: its shape's transform, or a skinned collider's motion serial
@@ -170,7 +172,12 @@ private:
   void run(int substeps);
   // Shifts this tick's member and collider transforms in (the solver's motion interpolates from the
   // last tick's) and gathers the colliders near the group.
-  void begin_tick();
+  void begin_tick(double seconds);
+  // From the lead's motion_frame over the last ticks (`seconds` per tick): the frame's velocity V
+  // and acceleration A, and the extra acceleration of the solver this tick, (1 - inertia_scale) A
+  // (the body sees inertia_scale of A) plus (1 - d) V / dt (damping, d per substep of dt, relative
+  // to the frame: the inertial target moves by dt (d v + (1 - d) V) instead of dt d v).
+  void update_motion_frame(double seconds);
   // Whether something near the group changed since the last tick (see is_sleeping).
   [[nodiscard]] bool disturbed() const;
   // After a run: quiet time and falling asleep.
@@ -248,6 +255,13 @@ private:
   std::vector<uint64_t> previous_near_; // the tick before's
   nedo::Vec3 acceleration_;             // gravity + external acceleration of the last tick
   nedo::Vec3 previous_acceleration_;
+
+  // The lead's motion_frame: its origin over the last three ticks (newest last), how many of those
+  // are known, and the acceleration it adds to the solver this tick (see update_motion_frame).
+  uint64_t frame_id_ = 0;
+  int frame_samples_ = 0;
+  Vector3 frame_origins_[3];
+  nedo::Vec3 frame_acceleration_;
 
   bool on_screen_ = true; // this tick: any member on screen
   bool frozen_ = false;

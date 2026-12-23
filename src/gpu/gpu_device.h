@@ -214,8 +214,12 @@ public:
   // and begins a new list. For profiling: read the times after the work has completed.
   void timestamp(const godot::String &name);
   // Stage marks (GpuClothSolver::read_stage_times): while on, stage() records a timestamp named
-  // "nedo_stage:<sequence>:<name>", ending the stage `name`; off (the default), it does nothing.
-  void set_stage_marks(bool on) { stage_marks_ = on; }
+  // "nedo_stage:<tag>:<sequence>:<name>", ending the stage `name` (`tag`, without colons, tells
+  // whose marks they are); off (the default), it does nothing.
+  void set_stage_marks(bool on, const godot::String &tag) {
+    stage_marks_ = on;
+    stage_tag_ = tag;
+  }
   void stage(const char *name);
 
   // Gated region: until end_gate(), each dispatch is indirect and reads its group counts from the
@@ -238,6 +242,7 @@ private:
   uint32_t gate_first_ = 0;
   uint32_t gate_used_ = 0;
   bool stage_marks_ = false;
+  godot::String stage_tag_;
 };
 
 } // namespace nedo::gpu

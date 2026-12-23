@@ -1305,6 +1305,29 @@ void NedoDeformable3D::set_external_acceleration(const Vector3 &v) {
   settings_changed();
 }
 
+void NedoDeformable3D::set_motion_frame(const NodePath &path) {
+  motion_frame_ = path;
+  settings_changed();
+}
+
+void NedoDeformable3D::set_inertia_scale(float v) {
+  inertia_scale_ = std::clamp(v, 0.0F, 1.0F);
+  settings_changed();
+}
+
+void NedoDeformable3D::reset_motion_frame() {
+  if (group_) {
+    group_->reset_motion_frame();
+  }
+}
+
+Node3D *NedoDeformable3D::motion_frame_node() const {
+  if (motion_frame_.is_empty() || !is_inside_tree()) {
+    return nullptr;
+  }
+  return Object::cast_to<Node3D>(get_node_or_null(motion_frame_));
+}
+
 void NedoDeformable3D::set_collision_mask(uint32_t mask) {
   collision_mask_ = mask;
   settings_changed();
@@ -1363,6 +1386,7 @@ void NedoDeformable3D::copy_solver_settings(NedoDeformable3D *from) {
   substeps_ = from->substeps_;
   gravity_scale_ = from->gravity_scale_;
   external_acceleration_ = from->external_acceleration_;
+  inertia_scale_ = from->inertia_scale_;
   collision_mask_ = from->collision_mask_;
   colliders_in_dat_ = from->colliders_in_dat_;
   if (rebuild) {
@@ -1477,6 +1501,11 @@ void NedoDeformable3D::_bind_methods() {
   ClassDB::bind_method(D_METHOD("get_gravity_scale"), &NedoDeformable3D::get_gravity_scale);
   ClassDB::bind_method(D_METHOD("set_external_acceleration", "value"), &NedoDeformable3D::set_external_acceleration);
   ClassDB::bind_method(D_METHOD("get_external_acceleration"), &NedoDeformable3D::get_external_acceleration);
+  ClassDB::bind_method(D_METHOD("set_motion_frame", "path"), &NedoDeformable3D::set_motion_frame);
+  ClassDB::bind_method(D_METHOD("get_motion_frame"), &NedoDeformable3D::get_motion_frame);
+  ClassDB::bind_method(D_METHOD("set_inertia_scale", "value"), &NedoDeformable3D::set_inertia_scale);
+  ClassDB::bind_method(D_METHOD("get_inertia_scale"), &NedoDeformable3D::get_inertia_scale);
+  ClassDB::bind_method(D_METHOD("reset_motion_frame"), &NedoDeformable3D::reset_motion_frame);
   ClassDB::bind_method(D_METHOD("set_collision_mask", "mask"), &NedoDeformable3D::set_collision_mask);
   ClassDB::bind_method(D_METHOD("get_collision_mask"), &NedoDeformable3D::get_collision_mask);
   ClassDB::bind_method(D_METHOD("set_colliders_in_dat", "enabled"), &NedoDeformable3D::set_colliders_in_dat);
@@ -1564,6 +1593,10 @@ void NedoDeformable3D::_bind_methods() {
                "get_gravity_scale");
   ADD_PROPERTY(PropertyInfo(Variant::VECTOR3, "external_acceleration", PROPERTY_HINT_NONE, "suffix:m/s²"),
                "set_external_acceleration", "get_external_acceleration");
+  ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "motion_frame", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "Node3D"),
+               "set_motion_frame", "get_motion_frame");
+  ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "inertia_scale", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_inertia_scale",
+               "get_inertia_scale");
 
   ADD_GROUP("Contact", "");
   ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "contact_radius", PROPERTY_HINT_RANGE, "0.0001,0.05,0.0001,suffix:m"),

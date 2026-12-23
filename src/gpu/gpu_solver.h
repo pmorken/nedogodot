@@ -110,9 +110,10 @@ public:
   // detect_pairs, detect_incidence), which the enclosing stage's time then leaves out. Read them with
   // read_stage_times() after the work completed.
   void set_profiling(bool enabled) { profiling_ = enabled; }
-  // GPU milliseconds per stage, summed over the profiled steps since the last call (local device:
-  // call after wait()). Empty if the driver reports no timestamps.
-  [[nodiscard]] std::vector<std::pair<std::string, double>> read_stage_times() const;
+  // GPU milliseconds per stage of this solver's profiled steps among the captured timestamps (local
+  // device: call after wait()), and in `steps` how many steps they cover. Empty if the driver
+  // reports no timestamps.
+  [[nodiscard]] std::vector<std::pair<std::string, double>> read_stage_times(int *steps = nullptr) const;
 
   [[nodiscard]] Device &device() const { return *device_; }
   [[nodiscard]] const ClothModel &model() const { return model_; }
@@ -196,6 +197,7 @@ private:
   bool force_detect_ = false;
   bool detect_from_source_ = false;
   bool profiling_ = false;
+  godot::String stage_tag_; // this solver's stage marks (its address in hex)
 
   Network network_;
   std::unique_ptr<NetworkState> network_state_;

@@ -454,7 +454,7 @@ void Commands::timestamp(const godot::String &name) {
 void Commands::stage(const char *name) {
   static uint32_t sequence = 0;
   if (stage_marks_) {
-    timestamp(godot::String("nedo_stage:") + godot::String::num_uint64(sequence++) + ":" + name);
+    timestamp(godot::String("nedo_stage:") + stage_tag_ + ":" + godot::String::num_uint64(sequence++) + ":" + name);
   }
 }
 

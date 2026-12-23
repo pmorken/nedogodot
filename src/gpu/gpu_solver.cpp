@@ -749,23 +749,29 @@ bool GpuClothSolver::gate(Commands &commands, uint32_t mode, godot::String &erro
 }
 
 void GpuClothSolver::mark(Commands &commands, const char *stage) {
-  commands.set_stage_marks(profiling_);
+  if (stage_tag_.is_empty()) {
+    stage_tag_ = godot::String::num_uint64(reinterpret_cast<uintptr_t>(this), 16);
+  }
+  commands.set_stage_marks(profiling_, stage_tag_);
   commands.stage(stage);
 }
 
-std::vector<std::pair<std::string, double>> GpuClothSolver::read_stage_times() const {
+std::vector<std::pair<std::string, double>> GpuClothSolver::read_stage_times(int *steps) const {
   godot::RenderingDevice *rd = device_->rd();
   std::vector<std::pair<std::string, double>> totals;
   bool have_previous = false;
   uint64_t previous = 0;
+  int begun = 0;
+  const godot::String prefix = godot::String("nedo_stage:") + stage_tag_ + ":";
   const uint32_t count = rd->get_captured_timestamps_count();
   for (uint32_t i = 0; i < count; ++i) {
     const godot::String name = rd->get_captured_timestamp_name(i);
-    if (!name.begins_with("nedo_stage:")) {
+    if (stage_tag_.is_empty() || !name.begins_with(prefix)) {
       continue;
     }
     const uint64_t time = rd->get_captured_timestamp_gpu_time(i);
-    const std::string stage = name.get_slice(":", 2).utf8().get_data();
+    const std::string stage = name.get_slice(":", 3).utf8().get_data();
+    begun += stage == "begin" ? 1 : 0;
     if (have_previous && stage != "begin") {
       const double ms = static_cast<double>(time - previous) / 1.0e6; // nanoseconds
       auto found = std::find_if(totals.begin(), totals.end(), [&](const auto &t) { return t.first == stage; });
@@ -777,6 +783,9 @@ std::vector<std::pair<std::string, double>> GpuClothSolver::read_stage_times() c
     }
     previous = time;
     have_previous = true;
+  }
+  if (steps != nullptr) {
+    *steps = begun;
   }
   return totals;
 }

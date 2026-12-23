@@ -45,13 +45,14 @@ public:
   [[nodiscard]] const std::shared_ptr<nedo::gpu::Device> &shared_device() const { return device_; }
 
   // Records one substep (see GpuClothSolver::step); the first one of a tick opens its timestamp
-  // (and, with stage profiling on, is the one profiled).
+  // (and, with stage profiling on, is the one profiled), within the timestamps a frame allows
+  // (ticks past them in one frame go untimed: gpu_ms keeps the last tick timed).
   bool step(const nedo::StepControl &control, String &error);
-  // Stage profiling (every simulation, for measures): the first substep of each tick records a
+  // Stage profiling (every simulation, for measures): the first substep of a tick records a
   // timestamp after each solver stage (GpuClothSolver::set_profiling), and poll() adds gpu_stages:
-  // {stage: GPU ms of one substep, averaged over the newest frame's ticks}. About 40 timestamps a
-  // tick (8 iterations), within Godot's 256 a frame. Stage times of simulations sharing a frame
-  // mix, so profile one at a time.
+  // {stage: GPU ms of one substep, the newest profiled}. One substep a frame across all
+  // simulations (about 80 timestamps at 8 iterations, within Godot's 256 a frame): with several
+  // simulations, or several ticks a frame, the first to step in a frame is the one profiled.
   static void set_stage_profiling(bool enabled);
   [[nodiscard]] static bool stage_profiling();
   // After the tick's substeps and the bodies' render_output: closes the timestamp and requests the
@@ -105,6 +106,7 @@ private:
   String timestamp_end_;
   double gpu_ms_ = -1.0;
   bool timestamps_open_ = false;
+  bool tick_open_ = false;                               // a substep stepped since the last finish_tick
   std::vector<std::pair<std::string, double>> stage_ms_; // per profiled substep, newest frame
 };
 

@@ -175,6 +175,20 @@ public:
   [[nodiscard]] float get_gravity_scale() const { return gravity_scale_; }
   void set_external_acceleration(const Vector3 &v);
   [[nodiscard]] Vector3 get_external_acceleration() const { return external_acceleration_; }
+  // Characters moving through the world: `motion_frame` names the Node3D the body moves with (a
+  // character's root), and the solver sees only `inertia_scale` of that node's acceleration (1, the
+  // default: all of it, as without a frame; 0: none, the body moves with the frame as if it stood
+  // still). With a frame, damping slows the body's velocity relative to the frame rather than to
+  // the world, so a frame moving steadily drags nothing. Only the frame's origin counts (its
+  // turning does not). The frame's motion is estimated from its origin over the last ticks:
+  // reset_motion_frame() after teleporting it, or the jump reads as an acceleration.
+  void set_motion_frame(const NodePath &path);
+  [[nodiscard]] NodePath get_motion_frame() const { return motion_frame_; }
+  void set_inertia_scale(float v);
+  [[nodiscard]] float get_inertia_scale() const { return inertia_scale_; }
+  void reset_motion_frame();
+  // The motion_frame node, or null.
+  [[nodiscard]] Node3D *motion_frame_node() const;
   void set_collision_mask(uint32_t mask);
   void set_colliders_in_dat(bool enabled);
   // Contact signals: the collision objects (StaticBody3D, AnimatableBody3D, ...) whose shapes this
@@ -411,6 +425,8 @@ private:
   int substeps_ = 0; // 0: auto (physics tick / solver dt)
   float gravity_scale_ = 1.0F;
   Vector3 external_acceleration_;
+  NodePath motion_frame_;
+  float inertia_scale_ = 1.0F;
   uint32_t collision_mask_ = 1;
   bool colliders_in_dat_ = true;
   std::vector<uint64_t> contacts_; // object ids of the colliders touched in the last tick

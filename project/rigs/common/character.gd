@@ -175,6 +175,20 @@ func tick(delta := 1.0 / 60.0) -> bool:
 	return dress.simulate_steps(substeps)
 
 
+## For a character moving through the world: the garments move with the character's root (their
+## motion_frame) and see only `scale` of its acceleration (NedoDeformable3D.inertia_scale; 1 sees
+## all of it).
+func set_inertia_scale(scale: float) -> void:
+	for cloth in garments():
+		cloth.motion_frame = NodePath("..")
+		cloth.inertia_scale = scale
+
+
+## Seconds since the character entered the tree or restarted (the T-pose, then the blend).
+func elapsed() -> float:
+	return _time
+
+
 ## The upper arms' spread now, in degrees (ARM_SPREAD, eased).
 func arm_spread() -> float:
 	return _spread

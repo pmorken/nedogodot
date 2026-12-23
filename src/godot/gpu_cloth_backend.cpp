@@ -218,36 +218,68 @@ GpuSimulation::~GpuSimulation() {
   }
 }
 
-void GpuSimulation::read_all_timestamps() {
-  for (GpuSimulation *simulation : timed_simulations()) {
-    simulation->read_timestamps();
-  }
-}
-
 namespace {
 bool &stage_profiling_flag() {
   static bool enabled = false;
   return enabled;
 }
+
+// Godot records at most 256 timestamps a frame (debug/settings/profiler/max_timestamp_query_elements,
+// by default) and reports an error for each past that. Ticks stepped without drawing a frame (tests,
+// measures, bakes) all fall in one; the simulations share this budget, so the timestamps stop
+// rather than overflow.
+constexpr int kTimestampBudget = 240;
+int &timestamps_this_frame() {
+  static int count = 0;
+  return count;
+}
+
+// A substep has been profiled since the last drawn frame (one a frame at most).
+bool &profiled_this_frame() {
+  static bool profiled = false;
+  return profiled;
+}
+
+// The timestamps a profiled substep of `iterations` iterations records (GpuClothSolver::mark and
+// the detections' marks), generously.
+int profile_timestamps(int iterations) { return 16 + 12 * iterations; }
 } // namespace
+
+void GpuSimulation::read_all_timestamps() {
+  for (GpuSimulation *simulation : timed_simulations()) {
+    simulation->read_timestamps();
+  }
+  profiled_this_frame() = false;
+  timestamps_this_frame() = 0;
+}
 
 void GpuSimulation::set_stage_profiling(bool enabled) { stage_profiling_flag() = enabled; }
 
 bool GpuSimulation::stage_profiling() { return stage_profiling_flag(); }
 
 bool GpuSimulation::step(const nedo::StepControl &control, String &error) {
-  const bool first = !timestamps_open_;
-  if (first) {
+  const bool first = !tick_open_;
+  tick_open_ = true;
+  if (first && timestamps_this_frame() + 2 <= kTimestampBudget) {
     device_->rd()->capture_timestamp(timestamp_begin_);
     timestamps_open_ = true;
+    timestamps_this_frame() += 2; // and the end's, at finish_tick
   }
-  solver_->set_profiling(first && stage_profiling());
+  const int marks = profile_timestamps(solver_->config().iterations);
+  const bool profile =
+      first && stage_profiling() && !profiled_this_frame() && timestamps_this_frame() + marks <= kTimestampBudget;
+  if (profile) {
+    profiled_this_frame() = true;
+    timestamps_this_frame() += marks;
+  }
+  solver_->set_profiling(profile);
   const bool ok = solver_->step(control, error);
   solver_->set_profiling(false);
   return ok;
 }
 
 void GpuSimulation::finish_tick() {
+  tick_open_ = false;
   if (timestamps_open_) {
     device_->rd()->capture_timestamp(timestamp_end_);
     timestamps_open_ = false;
@@ -273,17 +305,12 @@ void GpuSimulation::read_timestamps() {
   }
   if (stage_profiling()) {
     int profiled = 0;
-    for (uint32_t i = 0; i < count; ++i) {
-      if (rd->get_captured_timestamp_name(i).begins_with("nedo_stage:") &&
-          rd->get_captured_timestamp_name(i).ends_with(":begin")) {
-        ++profiled;
-      }
-    }
+    std::vector<std::pair<std::string, double>> stages = solver_->read_stage_times(&profiled);
     if (profiled > 0) {
-      stage_ms_ = solver_->read_stage_times();
-      for (auto &stage : stage_ms_) {
+      for (auto &stage : stages) {
         stage.second /= profiled;
       }
+      stage_ms_ = std::move(stages);
     }
   }
 }

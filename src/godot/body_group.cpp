@@ -322,6 +322,11 @@ PackedStringArray BodyGroup::settings_mismatch(const NedoDeformable3D *a, const 
   differ("collider_stiffness", a->physics_.body_contact_stiffness, b->physics_.body_contact_stiffness);
   differ("gravity_scale", a->gravity_scale_, b->gravity_scale_);
   differ("external_acceleration", a->external_acceleration_, b->external_acceleration_);
+  differ("inertia_scale", a->inertia_scale_, b->inertia_scale_);
+  const Node3D *frame_a = a->motion_frame_node();
+  const Node3D *frame_b = b->motion_frame_node();
+  differ("motion_frame", frame_a != nullptr ? String(frame_a->get_path()) : String(),
+         frame_b != nullptr ? String(frame_b->get_path()) : String());
   differ("collision_mask", static_cast<int64_t>(a->collision_mask_), static_cast<int64_t>(b->collision_mask_));
   differ("colliders_in_dat", a->colliders_in_dat_, b->colliders_in_dat_);
   // Not exposed as properties, but checked as well.
@@ -507,7 +512,7 @@ nedo::PhysicsParams BodyGroup::lead_physics() const {
   const NedoDeformable3D *lead = members_[0];
   nedo::PhysicsParams physics = lead->physics_;
   physics.gravity = 9.81F * lead->gravity_scale_;
-  physics.external_acceleration = to_nedo(lead->external_acceleration_);
+  physics.external_acceleration = to_nedo(lead->external_acceleration_) + frame_acceleration_;
   return physics;
 }
 
@@ -754,7 +759,42 @@ void BodyGroup::wake(NedoDeformable3D *body) {
   wake();
 }
 
-void BodyGroup::begin_tick() {
+void BodyGroup::update_motion_frame(double seconds) {
+  const NedoDeformable3D *lead = members_[0];
+  const Node3D *frame = lead->motion_frame_node();
+  frame_acceleration_ = nedo::Vec3{};
+  if (frame == nullptr || seconds <= 0.0) {
+    frame_id_ = 0;
+    frame_samples_ = 0;
+    return;
+  }
+  if (frame->get_instance_id() != frame_id_) {
+    frame_id_ = frame->get_instance_id();
+    frame_samples_ = 0;
+  }
+  frame_origins_[0] = frame_origins_[1];
+  frame_origins_[1] = frame_origins_[2];
+  frame_origins_[2] = frame->get_global_position();
+  frame_samples_ = std::min(frame_samples_ + 1, 3);
+  const auto t = static_cast<real_t>(seconds);
+  Vector3 velocity;
+  Vector3 acceleration;
+  if (frame_samples_ >= 2) {
+    velocity = (frame_origins_[2] - frame_origins_[1]) / t;
+  }
+  if (frame_samples_ >= 3) {
+    acceleration = (frame_origins_[2] - 2.0F * frame_origins_[1] + frame_origins_[0]) / (t * t);
+  }
+  Vector3 extra = acceleration * (1.0F - lead->inertia_scale_);
+  const float dt = lead->physics_.dt;
+  const float rate = lead->config_.damping_rate;
+  if (rate != 0.0F && dt > 0.0F) {
+    extra += velocity * ((1.0F - std::exp(-rate * dt)) / dt);
+  }
+  frame_acceleration_ = to_nedo(extra);
+}
+
+void BodyGroup::begin_tick(double seconds) {
   for (NedoDeformable3D *member : members_) {
     member->node_previous_ = member->node_current_;
     if (member->is_inside_tree()) {
@@ -764,6 +804,7 @@ void BodyGroup::begin_tick() {
   collider_previous_ = collider_current_;
   previous_near_ = std::move(near_shapes_);
   gather_tick_colliders();
+  update_motion_frame(seconds);
   const nedo::PhysicsParams physics = lead_physics();
   previous_acceleration_ = acceleration_;
   acceleration_ = nedo::Vec3{0.0F, -physics.gravity, 0.0F} + physics.external_acceleration;
@@ -808,7 +849,7 @@ void BodyGroup::advance(int substeps) {
   if (!ensure_built(error)) {
     return;
   }
-  begin_tick();
+  begin_tick(substeps * static_cast<double>(members_[0]->physics_.dt));
   if (unpark_disturbed()) {
     if (!ensure_built(error)) {
       return;
