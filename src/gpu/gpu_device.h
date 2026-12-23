@@ -88,7 +88,10 @@ public:
   // Frees what retire() kept once it is safe (also called by wait() and Commands).
   void release_retired();
   // A synchronous read just returned: on the main device RenderingDevice stalls until every frame's
-  // work has run, so everything retired so far is free to go. Without it, ticks stepped without
+  // work has run, so everything retired so far is free to go (Godot 4.7.2: buffer_get_data and
+  // texture_get_data, unless the texture is CPU_READ, call _flush_and_stall_for_all_frames, which
+  // waits on every frame's fence, submits the current frame and waits on its fence too; free_rid
+  // also defers the actual free to that frame's next turn). Without it, ticks stepped without
   // frames (tests, probes) never free what they retire (each change of the colliders in DAT
   // retires the contact buffers: over 3 GB a character, until the GPU runs out; Phase 8 chunk 1).
   void stalled();
