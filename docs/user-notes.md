@@ -163,6 +163,13 @@ it as with a mesh collider whose vertices move.
   the square of the depth, and the solver blows up (the whole garment flies apart for a moment and
   may end up through the body). Keep the surface closed wherever cloth can reach it: leave a part
   out only if cloth never comes near it, or give it a closed low-poly stand-in instead.
+- **A proxy for detailed parts:** hands and other many-triangled parts can be replaced in a proxy
+  by a convex hull per bone, bound to that bone alone (`tools/examples/make_character_proxy.py`
+  does it for the character's hands: the body as it is, each wrist capped, a hull of 24 points
+  per finger segment and 48 for the palm). Neighbouring hulls overlap at the joints, so they follow
+  any finger pose. Keep each hull a separate shell (no vertex shared with another; the tool pushes
+  them out by 1 mm), or the collider welds them into one non-manifold part. The proxy goes under
+  the character's `Skeleton3D` as a hidden `MeshInstance3D` with the mesh's `Skin`.
 - **Creases pinch.** Where a limb bends sharply (an elbow past 90 degrees), linear blend skinning
   folds the mesh into itself and cloth caught in the crease can end up inside one of the two
   surfaces.
@@ -250,13 +257,15 @@ The `character_dress` rig puts these together: a CC0 mannequin (`mannequin.glb`,
 figure by `tools/examples/shape_character.py` as `mannequin_f.glb`) dancing in a dress
 and an open vest (`NedoCharacter` in `rigs/common/character.gd` does the set-up). What it took:
 
-- **The collider on the character's whole mesh**, hands included, the animation in the physics
-  process. The mannequin is built of separate segments with joint rings between them (61 parts,
-  13,700 triangles); a proxy of the segments alone (5,700 triangles) let the cloth fall into the
+- **The collider on a proxy of the character's mesh** (`mannequin_f_collider.glb`: the body as it
+  is, each hand a convex hull per bone; 5,240 triangles in 37 parts where the mesh has 13,744),
+  the animation in the physics process. The mannequin is built of separate segments with joint
+  rings between them; a proxy of the segments alone (5,700 triangles) let the cloth fall into the
   gaps at the joints. A proxy must be closed where the cloth touches it. Leaving the hands out
   (as upstream does) opened the arms at the wrists and blew the solver up every few seconds of
-  dance, where the vest's hem passes the hands; the hands cost about 9 ms of GPU per tick
-  (39.5 ms, 24 fps for the dance with both garments).
+  dance, where the vest's hem passes the hands; the full hands cost about 9 ms of GPU per tick,
+  the hulls about 2 (the dance with both garments: 32.5 ms, 28.5 fps; 39.5 ms and 24 fps on the
+  full mesh). `NedoCharacter.mesh_crossings()` counts the cloth's crossings with the drawn mesh.
 - **Garments modelled around the bind pose, clear of the body.** Hold the bind pose for a moment
   (the garments settle) and blend into the animation (the rig: 0.5 s, then a 1 s blend). A body
   part that crosses a garment when it would join DAT waits outside it and the cloth falls through
@@ -268,7 +277,8 @@ and an open vest (`NedoCharacter` in `rigs/common/character.gd` does the set-up)
   the vest's armholes reach 135 degrees from the front, for the same reason).
 - **Grabbing a garment on a moving character:** give the garment a `grab_reach` of about 1 cm
   (`NedoCharacter` does). Without one, dragging it far or fast, or letting go after pulling it out,
-  tears it off its band and through the body; with it the mouse only tugs at the garment.
+  tears it off its band and through the body; with it the mouse only tugs at the garment. On the
+  proxy, 2 and 5 cm still let a drag back through the body pull the dress into it.
 - **Layers in one solver:** the vest and the dress share it (they collide; `group_bodies` is 2).
   `dress.count_collider_crossings(vest.get_simulated_positions(), vest.get_simulated_faces())`
   counts crossings between them.

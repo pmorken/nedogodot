@@ -1871,6 +1871,38 @@ time with about 8K cloth vertices measured and either at 30 fps or its gap expla
    the proxy; the closed-collider test on it; `measure/character_stability.gd` and the grab
    measure rerun (the 1 cm grab cap may loosen); the frame time against Phase 7's 39.5 ms. Fix
    the stale note.
+   *Done:* the fingers hold one curled pose in all four animations (they move under 2 mm in the
+   hand's frame; 16 cm from the T-pose's open hand), so one rigid mitten would not fit both; the
+   proxy has a convex hull per hand bone instead. `tools/examples/make_character_proxy.py` writes
+   `mannequin_f_collider.glb` (the source's nodes and skin, the proxy as its only mesh): every
+   triangle but the hands' (those whose corners all carry half their weight on a hand bone or its
+   children: 9,782 of 13,744), each wrist capped by a fan skinned as its rim on average, and a
+   convex hull per hand bone (16 a hand) of the vertices carrying 0.3 of their weight on it, at
+   most 24 points (48 for the palm), pushed out 1 mm. Without the push the hulls shared the mesh's
+   vertices and the collider welded 32 hulls and the body into 27 non-manifold parts; with it,
+   37 closed parts (5 of body, 32 hulls). 5,240 triangles (1,256 in the hulls); the hand sticks
+   out of the hulls by 4.3 mm at worst (7.5 with 16 points, 2.8 with 48 for 1.7 times the
+   triangles). `NedoCharacter` puts the proxy's mesh and skin in a hidden `MeshInstance3D` under
+   its skeleton and collides with it (`use_full_mesh()` for comparisons; `mesh_crossings()`
+   counts the cloth's crossings with the drawn mesh). Results (RTX 5070 Ti): the dance at 8
+   iterations 32.5 ms of GPU a tick (max 44.9), 28.5 fps, where the full mesh took 39.5 ms and
+   24 fps (Phase 5's hands-out collider 30.8 and 30); `measure/character_stability.gd` 4 x 60 s,
+   no blow-up, no failed run (worst 4.7-5.3 m/s); 10 s of dance without a crossing of the proxy
+   or the drawn mesh. Grabs: stepped tick by tick, none of 16 drags failed unlimited or at 2 cm,
+   none of 32 at 5 cm (the full mesh: 4 of the first 8 unlimited); but `measure/grab.gd` with
+   real frames had the dress dragged back through the body cross it at 5 cm (27 crossings) and
+   2 cm (20), not at 1 cm, so the garments keep 1 cm (with it every drag stays at the dance's
+   4.1-4.8 m/s and 31-34 ms). Found on the way: the GPU character tests took 828 s (the whole GPU
+   suite 165 s before), then ran out the clock. Ticks stepped without drawn frames never released
+   retired GPU buffers (Phase 7's harness artifact), and each change of the colliders in DAT (19
+   in a character's first second, as the arms come down) retires the 133 MB contact buffers: 3.3
+   GB a character, until the 16 GB card paged (8 s ticks by the fourth). `Device::stalled()` now
+   frees them after any synchronous read (RenderingDevice stalls until all work has run): 403 MB
+   after the same run, the character tests 50 s. The step stats gain `dat_set_changes`. The
+   stale note in `NedoSkinnedCollider3D` is fixed. Tests: `test_character.gd` (the collider
+   follows the proxy, 37 parts, under 6,000 triangles, closed; the dance with no crossing of the
+   drawn mesh at the end); the tool asserts no open edge and at most 5 mm of hand outside the
+   hulls.
 2. The other animations: a diagnosis first (per animation, where and when copies are held, the
    gap between forearm and thigh against the cloth's contact radius), then the fix chosen from
    the candidates above; the rig's animation switch; the stability measure for every animation and
