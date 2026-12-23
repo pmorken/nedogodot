@@ -1907,6 +1907,42 @@ time with about 8K cloth vertices measured and either at 30 fps or its gap expla
    gap between forearm and thigh against the cloth's contact radius), then the fix chosen from
    the candidates above; the rig's animation switch; the stability measure for every animation and
    the dance at 2x.
+   *Done (the jog open):* the diagnosis (a probe splitting the crossings by the body region
+   crossed, then by the crossed triangles' nearest other surface) found two causes, neither the
+   forearm-thigh pinch Phase 5 suspected. (1) The dress's cut: fitted to the hips (0.90 m) with
+   its hem above the knees (0.50 m), the jog's rising thigh (its knee to 0.83 m, 0.44 m forward,
+   at up to 8 m/s) caught it in the hip crease and the heel kicking up caught the hem behind the
+   knee; at a quarter speed it still crossed, so the shape, not the speed. Slits to 0.78 m, a hem
+   of 0.50 m radius or a shorter fitted skirt did not help; flaring from the waist (1.06 m) did.
+   With the user's choice, the dress now flares from the waist to a hem at mid-thigh (0.74 m,
+   0.30 m radius; 2,761 vertices where it had 4,344), in `make_character_garments.py` (which also
+   writes LF and pins its profile grid, so the vest is unchanged). (2) The idle swings the right
+   hand into the right thigh twice a loop (its hull 1.5 mm in): the skirt between them must cross
+   one; a 1 mm contact radius changed nothing. `NedoCharacter.ARM_SPREAD` turns the upper arms
+   out 3 degrees in the idle only, after the animation each tick (the character now advances its
+   AnimationPlayer itself in the physics process, in manual mode; a paused player is not
+   advanced, and the spread is not stacked on a pose the animation did not rewrite), eased in over
+   the blend. Not for the jog: there it made things worse. Results (RTX 5070 Ti, dress and vest,
+   3,885 cloth vertices, 8 iterations), `measure/character.gd` over 5 s with real frames: the idle
+   17.8 ms of GPU a tick (45 fps), the walk 25.4 (36), the dance 22.4 (39), all without a crossing
+   or a held copy; `measure/character_stability.gd` (now taking an animation and a speed) 4 x
+   60 s: the dance, idle and walk no failed run and no blow-up (worst 4.7, 0.7, 2.2 m/s); the
+   dance at 2x one second with crossings in 240 (none at the end, no blow-up, worst 6.5 m/s).
+   `measure/grab.gd`: every drag worst under 4 m/s, GPU 22-24 ms, no crossing except 4 body
+   crossings in one sample of the dress dragged back through the body. *The jog is not met:* with
+   real frames over 5 s it keeps 125 body crossings at worst and 3 held copies (42.8 ms, 23 fps),
+   a few ticks each stride as the thighs rise into the skirt faster than the solver moves the cloth
+   (the CPU backend the same, with the copies held); stepped for a minute it diverges in every run
+   (7-36 s; 52 blow-ups). More substeps (10: 93 crossings at 61 ms), stiffer body contact, more
+   iterations or a 1 cm margin on the legs (a `bone_margins` tried and removed) did no better,
+   and the last three made it collapse. Found on the way: the skinned mannequin crosses itself
+   (210 crossings in the T-pose: its torso, legs and arms are separate closed pieces overlapping at
+   the joints); the GPU's `held_colliders` reads only the last substep, the CPU's showed a held
+   copy where the GPU's showed none; probes that await a frame per tick() also let the garments
+   step themselves meanwhile (the measures and tests do not). The rig gains an animation switch
+   (A) and shows the GPU ms and held copies. Tests: the idle, the walk and the dance at 2x through
+   two loops (GPU), the spread in the idle only, eased in; the bake test no longer assumes two
+   texture rows.
 3. Frame time: a per-kernel profile of the dance; the cheapest wins (contact pairs between the
    layers, plane rebuilds, the query radius, substeps against crossings); the 8K-vertex
    measurement and the target.

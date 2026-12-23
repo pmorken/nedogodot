@@ -254,8 +254,9 @@ Two ways to make a garment from a sewing pattern, both on `NedoCloth3D` (group *
 ## Dressing a character
 
 The `character_dress` rig puts these together: a CC0 mannequin (`mannequin.glb`, given a feminine
-figure by `tools/examples/shape_character.py` as `mannequin_f.glb`) dancing in a dress
-and an open vest (`NedoCharacter` in `rigs/common/character.gd` does the set-up). What it took:
+figure by `tools/examples/shape_character.py` as `mannequin_f.glb`) dancing, idling, walking or
+jogging in a dress and an open vest (`NedoCharacter` in `rigs/common/character.gd` does the
+set-up). What it took:
 
 - **The collider on a proxy of the character's mesh** (`mannequin_f_collider.glb`: the body as it
   is, each hand a convex hull per bone; 5,240 triangles in 37 parts where the mesh has 13,744),
@@ -264,8 +265,9 @@ and an open vest (`NedoCharacter` in `rigs/common/character.gd` does the set-up)
   gaps at the joints. A proxy must be closed where the cloth touches it. Leaving the hands out
   (as upstream does) opened the arms at the wrists and blew the solver up every few seconds of
   dance, where the vest's hem passes the hands; the full hands cost about 9 ms of GPU per tick,
-  the hulls about 2 (the dance with both garments: 32.5 ms, 28.5 fps; 39.5 ms and 24 fps on the
-  full mesh). `NedoCharacter.mesh_crossings()` counts the cloth's crossings with the drawn mesh.
+  the hulls about 2 (the dance with the earlier, longer dress and the vest: 32.5 ms, 28.5 fps;
+  39.5 ms and 24 fps on the full mesh). `NedoCharacter.mesh_crossings()` counts the cloth's
+  crossings with the drawn mesh.
 - **Garments modelled around the bind pose, clear of the body.** Hold the bind pose for a moment
   (the garments settle) and blend into the animation (the rig: 0.5 s, then a 1 s blend). A body
   part that crosses a garment when it would join DAT waits outside it and the cloth falls through
@@ -284,15 +286,24 @@ and an open vest (`NedoCharacter` in `rigs/common/character.gd` does the set-up)
   counts crossings between them.
 - **Room between the limbs and the body.** Cloth caught between two body parts that come together
   (an arm against the side, a hand against the thigh) holds their DAT copies back: the body visibly
-  passes through it, and each held copy costs: the dance's tick takes about 30 ms on the GPU, the
-  same garments with the mannequin's arms hanging (its idle, walk and jog) 300-600 ms. The
-  mannequin's upper arms come within 1.2 cm of its sides in the dance, so the dress fits within
-  6 mm there and the vest has no side panels or sleeves; a flared skirt with the arms hanging at
-  the sides is pinched between the forearms and thighs. Garments for such animations need sleeves
-  and cuts that move with the limbs (or per-bone exclusions, not available yet).
-- **Cost:** about 30 ms of GPU time per tick for the 5,585 cloth vertices at 8 iterations (30 fps
-  on an RTX 5070 Ti), 25 ms at 6 (36 fps); without the collider 22 ms, so the skinned body costs
-  about a quarter.
+  passes through it, and each held copy costs (a tick of hundreds of milliseconds once several
+  are held). The mannequin's upper arms come within 1.2 cm of its sides in the dance, so the dress
+  fits within 6 mm there and the vest has no side panels or sleeves. Where the animation itself
+  brings two parts together, no garment fits between them: the idle swings the right hand into the
+  thigh (its proxy 1.5 mm in), so `NedoCharacter` turns the upper arms out 3 degrees in the idle
+  (`ARM_SPREAD`, after the animation each tick; eased in). Find such contacts by measuring the
+  proxy's parts against each other over a loop.
+- **Cut for the motion.** A skirt fitted over the hips is caught in the hip crease when the thigh
+  rises, and a hem near the knee is caught behind it as the heel kicks up: the jog crossed the
+  body thousands of times and slowed the solver to a second a tick. The dress flares from the
+  waist to a hem at mid-thigh instead. Slits, a fuller hem or a shorter skirt fitted to the hips
+  did not help.
+- **The jog is at the limit.** Its thighs rise into the skirt at 6-8 m/s, faster than the solver
+  moves cloth out of their way (4-5 m/s), so for a few ticks each stride the drawn legs pass
+  through the hem (up to about 125 crossings) while their copies catch up. More substeps, stiffer
+  contact, more iterations or a margin on the legs did not fix it, and several made it collapse.
+- **Cost** (RTX 5070 Ti, the dress and vest, 3,885 cloth vertices, 8 iterations): the dance about
+  22 ms of GPU per tick (40 fps), the idle 18 (45), the walk 25 (36), the jog 43 (23).
 
 ## Thin and fast colliders: colliders_in_dat
 
@@ -515,9 +526,9 @@ Things to know:
   vertices over 60 frames take 0.8 MB.
 - `NedoVatBaker` does the work without the editor (see its header); the `vat_time` instance
   parameter lets copies of one baked mesh play at different times.
-- Cost: the character's dress (4,344 vertices) draws in about 0.002 ms of GPU and 0.5 us of CPU
-  per copy, against 22 ms of GPU per tick to simulate it (RTX 5070 Ti). Its loop of 30 frames
-  takes 1.5 MB of textures.
+- Cost: the character's earlier dress (4,344 vertices) draws in about 0.002 ms of GPU and 0.5 us
+  of CPU per copy, against 22 ms of GPU per tick to simulate it (RTX 5070 Ti). Its loop of 30
+  frames takes 1.5 MB of textures.
 
 **A character's garment.** The plugin's Bake runs the edited scene as it stands, where scripts do
 not run: a garment attached with `attach_to` from `_ready`, on a character an `AnimationPlayer`
