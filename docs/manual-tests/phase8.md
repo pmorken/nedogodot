@@ -26,12 +26,12 @@ line also shows the GPU ms a tick and the body parts held back. The jog is not f
 
 | # | Step | Expected | Pass? |
 |---|------|----------|-------|
-| 1 | Open **Character Dress** and leave it dancing for two minutes. | A shorter dress, flaring from the waist to mid-thigh. Body crossings 0 (worst 0), between garments 0, within 0, held 0; GPU about 22 ms, about 40 fps. | |
-| 2 | Press **A** (Idle) and watch for two minutes; orbit to the right hand as it swings by the hip. | The character blends into the idle; its arms open slightly over a second. The hand passes close to the skirt without going through it; counts and held stay 0; GPU about 18 ms. | |
-| 3 | Press **P** to pause for a few seconds, then **P** again. | The character freezes (arms not drifting out), then carries on. | |
-| 4 | Press **A** (Walk) and watch for two minutes. | The arms come back in as it blends into the walk; counts and held stay 0; GPU about 25 ms. | |
-| 5 | Press **A** (Jog) and watch for half a minute. | The known limit: each stride the thighs push into the hem and for a moment pass through it; body crossings flicker (worst up to a few hundred), held up to a few; GPU about 40 ms or more. It may get worse over time (stepped for a minute it blows up). | |
-| 6 | Press **A** (Dance), then **S** twice (double speed) for a minute, then **S** (normal). | Counts stay 0 (at most a moment's crossings). | |
-| 7 | Grab the dress and vest and drag them about, back through the body, and let go. | As in Phase 7: the garments tug and stay on; at most a moment's few crossings as the dress goes through the body. | |
-| 8 | Open **VAT Playback** and press **K** (bake again). | After the bake the baked dress on the right is the new short dress, in step with the simulated one. | |
-| 9 | Run `python tools/check.py` (editor closed). | Every step ok. | |
+| 1 | Open **Character Dress** and leave it dancing for two minutes. | A shorter dress, flaring from the waist to mid-thigh. Body crossings 0 (worst 0), between garments 0, within 0, held 0; GPU about 22 ms, about 40 fps. || ✅ |
+| 2 | Press **A** (Idle) and watch for two minutes; orbit to the right hand as it swings by the hip. | The character blends into the idle; its arms open slightly over a second. The hand passes close to the skirt without going through it; counts and held stay 0; GPU about 18 ms. || ✅ |
+| 3 | Press **P** to pause for a few seconds, then **P** again. | The character freezes (arms not drifting out), then carries on. || ✅ |
+| 4 | Press **A** (Walk) and watch for two minutes. | The arms come back in as it blends into the walk; counts and held stay 0; GPU about 25 ms. || ✅ |
+| 5 | Press **A** (Jog) and watch for half a minute. | The known limit: each stride the thighs push into the hem and for a moment pass through it; body crossings flicker (worst up to a few hundred), held up to a few; GPU about 40 ms or more. It may get worse over time (stepped for a minute it blows up). || ✅ |
+| 6 | Press **A** (Dance), then **S** twice (double speed) for a minute, then **S** (normal). | Counts stay 0 (at most a moment's crossings). || ✅ |
+| 7 | Grab the dress and vest and drag them about, back through the body, and let go. | As in Phase 7: the garments tug and stay on; at most a moment's few crossings as the dress goes through the body. || ✅ |
+| 8 | Open **VAT Playback** and press **K** (bake again). | After the bake the baked dress on the right is the new short dress, in step with the simulated one. || ✅ |
+| 9 | Run `python tools/check.py` (editor closed). | Every step ok. || ✅ |
