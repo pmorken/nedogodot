@@ -6,6 +6,7 @@
 #include <godot_cpp/variant/array.hpp>
 
 #include "godot_parallel.h"
+#include "gpu_cloth_backend.h"
 #include "gpu_device.h"
 #include "kernel_benchmark.h"
 #include "kernel_checks.h"
@@ -44,6 +45,10 @@ Dictionary results_to_dictionary(const std::vector<nedo::gpu::CheckResult> &resu
 
 void NedoGpuDiagnostics::_bind_methods() {
   ClassDB::bind_static_method("NedoGpuDiagnostics", D_METHOD("get_device_info"), &NedoGpuDiagnostics::get_device_info);
+  ClassDB::bind_static_method("NedoGpuDiagnostics", D_METHOD("set_stage_profiling", "enabled"),
+                              &NedoGpuDiagnostics::set_stage_profiling);
+  ClassDB::bind_static_method("NedoGpuDiagnostics", D_METHOD("get_stage_profiling"),
+                              &NedoGpuDiagnostics::get_stage_profiling);
   ClassDB::bind_static_method("NedoGpuDiagnostics", D_METHOD("check_kernels", "vertex_count", "seed", "weights_path"),
                               &NedoGpuDiagnostics::check_kernels, DEFVAL(4096), DEFVAL(1),
                               DEFVAL(String(kDefaultWeights)));
@@ -102,6 +107,10 @@ Dictionary NedoGpuDiagnostics::benchmark_deforming_collider(int triangles, int c
   out["rigid_planes_ms"] = r.rigid_planes_ms;
   return out;
 }
+
+void NedoGpuDiagnostics::set_stage_profiling(bool enabled) { GpuSimulation::set_stage_profiling(enabled); }
+
+bool NedoGpuDiagnostics::get_stage_profiling() { return GpuSimulation::stage_profiling(); }
 
 Dictionary NedoGpuDiagnostics::get_device_info() {
   Dictionary info;

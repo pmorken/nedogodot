@@ -224,12 +224,27 @@ void GpuSimulation::read_all_timestamps() {
   }
 }
 
+namespace {
+bool &stage_profiling_flag() {
+  static bool enabled = false;
+  return enabled;
+}
+} // namespace
+
+void GpuSimulation::set_stage_profiling(bool enabled) { stage_profiling_flag() = enabled; }
+
+bool GpuSimulation::stage_profiling() { return stage_profiling_flag(); }
+
 bool GpuSimulation::step(const nedo::StepControl &control, String &error) {
-  if (!timestamps_open_) {
+  const bool first = !timestamps_open_;
+  if (first) {
     device_->rd()->capture_timestamp(timestamp_begin_);
     timestamps_open_ = true;
   }
-  return solver_->step(control, error);
+  solver_->set_profiling(first && stage_profiling());
+  const bool ok = solver_->step(control, error);
+  solver_->set_profiling(false);
+  return ok;
 }
 
 void GpuSimulation::finish_tick() {
@@ -255,6 +270,21 @@ void GpuSimulation::read_timestamps() {
   }
   if (begin >= 0 && end >= begin) {
     gpu_ms_ = static_cast<double>(end - begin) / 1.0e6; // nanoseconds
+  }
+  if (stage_profiling()) {
+    int profiled = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+      if (rd->get_captured_timestamp_name(i).begins_with("nedo_stage:") &&
+          rd->get_captured_timestamp_name(i).ends_with(":begin")) {
+        ++profiled;
+      }
+    }
+    if (profiled > 0) {
+      stage_ms_ = solver_->read_stage_times();
+      for (auto &stage : stage_ms_) {
+        stage.second /= profiled;
+      }
+    }
   }
 }
 
@@ -320,6 +350,13 @@ bool GpuSimulation::poll_contacts(std::vector<uint32_t> &words) {
 bool GpuSimulation::poll(Dictionary &stats, String &warning) {
   if (gpu_ms_ >= 0.0) {
     stats["gpu_ms"] = gpu_ms_;
+  }
+  if (!stage_ms_.empty()) {
+    Dictionary stages;
+    for (const auto &[name, ms] : stage_ms_) {
+      stages[String(name.c_str())] = ms;
+    }
+    stats["gpu_stages"] = stages;
   }
   bool ok = true;
   if (stats_box_->fresh) {

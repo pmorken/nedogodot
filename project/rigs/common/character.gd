@@ -47,8 +47,9 @@ var _arm_poses := {}  # upper arm bone: [its pose as animated, as spread]
 var _mesh_surface: NedoSkinnedCollider3D  # the drawn mesh, skinned for mesh_crossings() only
 
 
-## `with_vest` false: the dress alone.
-func _init(with_vest := true, backend := NedoDeformable3D.BACKEND_GPU) -> void:
+## `with_vest` false: the dress alone. `garments`: the directory of dress.json and vest.json (finer
+## ones written elsewhere by make_character_garments.py, for measures).
+func _init(with_vest := true, backend := NedoDeformable3D.BACKEND_GPU, garments := DIR) -> void:
 	var model: Node3D = load(MODEL).instantiate()
 	model.name = "Mannequin"
 	add_child(model)
@@ -79,17 +80,18 @@ func _init(with_vest := true, backend := NedoDeformable3D.BACKEND_GPU) -> void:
 	add_child(collider)
 	collider.mesh_instance = collider.get_path_to(proxy)
 
-	dress = _garment("dress.json", Color(0.72, 0.22, 0.3), backend)
+	dress = _garment(garments + "dress.json", Color(0.72, 0.22, 0.3), backend)
 	dress.name = "Dress"
 	if with_vest:
-		vest = _garment("vest.json", Color(0.22, 0.36, 0.6), backend)
+		vest = _garment(garments + "vest.json", Color(0.22, 0.36, 0.6), backend)
 		vest.name = "Vest"
 
 
-func _garment(file: String, color: Color, backend: int) -> NedoCloth3D:
+func _garment(path: String, color: Color, backend: int) -> NedoCloth3D:
 	var cloth := NedoCloth3D.new()
 	cloth.cloth_mesh = NedoGarment.mesh(
-		NedoGarment.read(file, DIR), NedoRigUtil.cloth_material(color)
+		NedoGarment.read(path.get_file(), path.get_base_dir() + "/"),
+		NedoRigUtil.cloth_material(color)
 	)
 	cloth.iterations = 8
 	cloth.grab_reach = GRAB_REACH

@@ -23,6 +23,34 @@ func test_gpu_backend_is_active() -> void:
 	check_eq(cloth.get_last_step_stats().get("backend", ""), "GPU", "backend in stats")
 
 
+## NedoGpuDiagnostics' stage profiling: with real frames each tick's first substep times its stages
+## (gpu_stages in the stats, together about a fifth of the tick's 5 substeps); off, the stats carry
+## no stages and the step records no marks.
+func test_stage_profiling_times_each_stage() -> void:
+	var cloth := _make_sheet(0.4, 10)
+	add_to_tree(cloth)
+	NedoGpuDiagnostics.set_stage_profiling(true)
+	check(NedoGpuDiagnostics.get_stage_profiling(), "profiling on")
+	var stages := {}
+	var tick_ms := 0.0
+	for i in 30:
+		await tree.physics_frame
+		var stats := cloth.get_last_step_stats()
+		if stats.has("gpu_stages") and stats.has("gpu_ms"):
+			stages = stats["gpu_stages"]
+			tick_ms = stats["gpu_ms"]
+	NedoGpuDiagnostics.set_stage_profiling(false)
+	for stage in ["predict", "gradient", "network", "propose", "finish"]:
+		check(stages.get(stage, 0.0) > 0.0, "stage %s timed: %s" % [stage, stages])
+	var total := 0.0
+	for stage in stages:
+		total += stages[stage]
+	check(
+		total > 0.0 and total < tick_ms,
+		"one substep %.3f ms within the tick's %.3f" % [total, tick_ms]
+	)
+
+
 func test_gpu_matches_cpu_backend() -> void:
 	# Free-running from rest for a few steps: the backends differ only by float rounding.
 	var gpu := _make_sheet(0.4, 10)

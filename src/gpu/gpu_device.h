@@ -213,6 +213,10 @@ public:
   // Ends the compute list, records a GPU timestamp named `name` (RenderingDevice::capture_timestamp)
   // and begins a new list. For profiling: read the times after the work has completed.
   void timestamp(const godot::String &name);
+  // Stage marks (GpuClothSolver::read_stage_times): while on, stage() records a timestamp named
+  // "nedo_stage:<sequence>:<name>", ending the stage `name`; off (the default), it does nothing.
+  void set_stage_marks(bool on) { stage_marks_ = on; }
+  void stage(const char *name);
 
   // Gated region: until end_gate(), each dispatch is indirect and reads its group counts from the
   // next slot of `args` (an indirect-arguments buffer), starting at slot `first_slot`. A kernel
@@ -233,6 +237,7 @@ private:
   const Buffer *gate_args_ = nullptr;
   uint32_t gate_first_ = 0;
   uint32_t gate_used_ = 0;
+  bool stage_marks_ = false;
 };
 
 } // namespace nedo::gpu

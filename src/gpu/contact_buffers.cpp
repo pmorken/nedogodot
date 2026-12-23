@@ -335,6 +335,8 @@ bool detect_contacts(Device &device, Commands &commands, const ClothBuffers &clo
   commands.dispatch(*grid, edge_grid_buffers, &edge_grid, sizeof(edge_grid), c.edge_count);
   commands.barrier();
 
+  commands.stage("detect_grid");
+
   // Pair rows: count, scan (with overflow check), fill + sort.
   const uint32_t filter = c.use_filter ? 1U : 0U;
   const uint32_t query = c.use_query ? 2U : 0U;
@@ -409,7 +411,11 @@ bool detect_contacts(Device &device, Commands &commands, const ClothBuffers &clo
   commands.dispatch_groups(*pairs, vt_buffers, &vt, sizeof(vt), c.vertex_count); // a workgroup per row
   commands.dispatch_groups(*pairs, ee_buffers, &ee, sizeof(ee), c.edge_count);
   commands.barrier();
-  return build_contact_incidence(device, commands, cloth, c, error);
+  commands.stage("detect_pairs");
+  const bool ok = build_contact_incidence(device, commands, cloth, c, error);
+  commands.barrier();
+  commands.stage("detect_incidence");
+  return ok;
 }
 
 } // namespace nedo::gpu

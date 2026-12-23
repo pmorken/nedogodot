@@ -59,6 +59,11 @@ public:
   // planes_ms, rigid_planes_ms}
   static Dictionary benchmark_deforming_collider(int triangles, int cloth_vertices, int ticks);
 
+  // Stage profiling of every GPU body group in the scene (GpuSimulation::set_stage_profiling): their
+  // step statistics gain gpu_stages {stage: GPU ms of one substep}. For measures; slows the step.
+  static void set_stage_profiling(bool enabled);
+  static bool get_stage_profiling();
+
   // Compiles GLSL compute source on a local device. {ok: bool, error: String}
   static Dictionary compile_glsl(const String &source);
 };

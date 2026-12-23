@@ -451,6 +451,13 @@ void Commands::timestamp(const godot::String &name) {
   list_ = rd->compute_list_begin();
 }
 
+void Commands::stage(const char *name) {
+  static uint32_t sequence = 0;
+  if (stage_marks_) {
+    timestamp(godot::String("nedo_stage:") + godot::String::num_uint64(sequence++) + ":" + name);
+  }
+}
+
 void Commands::begin_gate(const Buffer &args, uint32_t first_slot) {
   gate_args_ = &args;
   gate_first_ = first_slot;

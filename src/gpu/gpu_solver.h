@@ -101,9 +101,14 @@ public:
   [[nodiscard]] GpuStepStats read_stats() const;
   void set_state(const SolverState &state);
 
-  // Profiling: when on, step() records a GPU timestamp after each stage, named
-  // "nedo_stage:<sequence>:<stage>" (stages: predict, detect, start_projection, gradient, network,
-  // propose, dat, refresh, finish). Read them with read_stage_times() after the work completed.
+  // Profiling: when on, step() records a GPU timestamp after each stage (Commands::stage), each ending the stage it
+  // names: bodies (the body copies' new poses and bounds), predict, detect (a forced detection), project and redetect
+  // (each initial projection attempt and the detection it gates; up to 8 attempts with a separate target), planes (the
+  // rest of the start: the body copies' contact planes), then per iteration gradient, network, propose, dat (the
+  // projection), iteration_detect (the detection it gates) and refresh (the copies' contact planes rebuilt when one
+  // moved), and finish. A contact detection inside a stage marks its own parts (detect_contacts: detect_grid,
+  // detect_pairs, detect_incidence), which the enclosing stage's time then leaves out. Read them with
+  // read_stage_times() after the work completed.
   void set_profiling(bool enabled) { profiling_ = enabled; }
   // GPU milliseconds per stage, summed over the profiled steps since the last call (local device:
   // call after wait()). Empty if the driver reports no timestamps.
@@ -191,7 +196,6 @@ private:
   bool force_detect_ = false;
   bool detect_from_source_ = false;
   bool profiling_ = false;
-  uint32_t mark_sequence_ = 0;
 
   Network network_;
   std::unique_ptr<NetworkState> network_state_;

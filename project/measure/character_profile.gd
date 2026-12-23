@@ -1,0 +1,118 @@
+extends SceneTree
+## Phase 8 chunk 3: where the character's GPU time goes. With real frames on the GPU backend, after
+## the T-pose and the blend, over 5 s: GPU ms a tick (with profiling off, then on), and with
+## NedoGpuDiagnostics' stage profiling the GPU ms of each solver stage in one substep (a tick runs 5
+## at the default time step), the contact pairs and detections a tick.
+##   godot --path project -s res://measure/character_profile.gd [-- <animation> [iterations [query radius
+##   [garment directory [substeps]]]]] (0 or "" keeps the default: a 2 cm query radius,
+##   the character's garments, 5 substeps a 60 Hz tick; a directory of finer garments ends in /)
+##   (windowed: GPU)
+
+const WAIT := 1.5  # the T-pose (0.5 s) and the blend (1 s)
+const MEASURE := 5.0
+
+var _started := false
+
+
+func _process(_delta: float) -> bool:
+	if not _started:
+		_started = true
+		_run()
+	return false
+
+
+func _run() -> void:
+	var args := OS.get_cmdline_user_args()
+	var animation: String = args[0] if args.size() > 0 else "Dance"
+	var iterations := int(args[1]) if args.size() > 1 else 8
+	var query := float(args[2]) if args.size() > 2 else 0.0
+	var garments: String = args[3] if args.size() > 3 and args[3] != "" else NedoCharacter.DIR
+	var substeps := int(args[4]) if args.size() > 4 else 0
+	var camera := Camera3D.new()
+	camera.position = Vector3(0, 1.0, 2.6)
+	root.add_child(camera)
+	var character := NedoCharacter.new(true, NedoDeformable3D.BACKEND_GPU, garments)
+	character.animation = animation
+	for cloth in character.garments():
+		cloth.iterations = iterations
+		if query > 0.0:
+			cloth.query_radius = query
+		if substeps > 0:
+			cloth.time_step = 1.0 / (60.0 * substeps)
+	root.add_child(character)
+	for i in int(WAIT * 60):
+		await physics_frame
+	var plain := await _sample(character, false)
+	var profiled := await _sample(character, true)
+	print(
+		(
+			(
+				"%s, %d iterations, query radius %.3f m, time step 1/%d s, %d cloth vertices: "
+				+ "GPU %.1f ms a tick (profiled %.1f), fps %.1f"
+			)
+			% [
+				animation,
+				iterations,
+				character.dress.query_radius,
+				roundi(1.0 / character.dress.time_step),
+				character.dress.get_last_step_stats().get("group_vertices", 0),
+				plain["gpu_ms"],
+				profiled["gpu_ms"],
+				plain["fps"],
+			]
+		)
+	)
+	print(
+		(
+			"pairs: vertex-triangle %d, edge-edge %d; detections %.1f a tick; iterations run %.1f"
+			% [plain["vt_pairs"], plain["ee_pairs"], plain["detections"], plain["iterations"]]
+		)
+	)
+	var stages: Dictionary = profiled["stages"]
+	var total := 0.0
+	for stage in stages:
+		total += stages[stage]
+	print("stage              ms a substep   share")
+	for stage in stages:
+		print("%-17s  %12.3f  %5.1f%%" % [stage, stages[stage], 100.0 * stages[stage] / total])
+	print("%-17s  %12.3f" % ["total", total])
+	NedoGpuDiagnostics.set_stage_profiling(false)
+	quit()
+
+
+func _sample(character: NedoCharacter, profile: bool) -> Dictionary:
+	NedoGpuDiagnostics.set_stage_profiling(profile)
+	for i in 10:
+		await physics_frame
+	var out := {
+		"gpu_ms": 0.0,
+		"fps": 0.0,
+		"vt_pairs": 0,
+		"ee_pairs": 0,
+		"detections": 0.0,
+		"iterations": 0.0,
+		"stages": {}
+	}
+	var samples := 0
+	var stage_samples := 0
+	var ticks := int(MEASURE * 60)
+	for i in ticks:
+		await physics_frame
+		var stats := character.dress.get_last_step_stats()
+		if stats.has("gpu_ms"):
+			out["gpu_ms"] += stats["gpu_ms"]
+			samples += 1
+		out["fps"] += Engine.get_frames_per_second() / ticks
+		out["vt_pairs"] = maxi(out["vt_pairs"], stats.get("vt_pairs", 0))
+		out["ee_pairs"] = maxi(out["ee_pairs"], stats.get("ee_pairs", 0))
+		out["detections"] += float(stats.get("detections", 0)) / ticks
+		out["iterations"] += float(stats.get("iterations_run", 0)) / ticks
+		if stats.has("gpu_stages"):
+			stage_samples += 1
+			var stages: Dictionary = stats["gpu_stages"]
+			for stage in stages:
+				out["stages"][stage] = out["stages"].get(stage, 0.0) + stages[stage]
+	out["gpu_ms"] /= maxi(samples, 1)
+	for stage in out["stages"]:
+		out["stages"][stage] /= stage_samples
+	return out

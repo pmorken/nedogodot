@@ -749,9 +749,8 @@ bool GpuClothSolver::gate(Commands &commands, uint32_t mode, godot::String &erro
 }
 
 void GpuClothSolver::mark(Commands &commands, const char *stage) {
-  if (profiling_) {
-    commands.timestamp(godot::String("nedo_stage:") + godot::String::num_uint64(mark_sequence_++) + ":" + stage);
-  }
+  commands.set_stage_marks(profiling_);
+  commands.stage(stage);
 }
 
 std::vector<std::pair<std::string, double>> GpuClothSolver::read_stage_times() const {
@@ -1061,6 +1060,7 @@ bool GpuClothSolver::record_step(Commands &commands, bool separate_target, const
       return false;
     }
     commands.barrier();
+    mark(commands, "bodies");
   } else if (body.shapes > 0 && !body_planes(d, commands, n_, positions_, colliders_, body, error, &mesh_data_)) {
     return false;
   }
@@ -1110,10 +1110,12 @@ bool GpuClothSolver::record_step(Commands &commands, bool separate_target, const
           return false;
         }
         commands.barrier();
+        mark(commands, "project");
         if (!detect_gated(commands, candidate_, error)) {
           return false;
         }
         commands.barrier();
+        mark(commands, "redetect");
       }
     } else {
       if (!project_from(commands, inertial_, positions_, error)) {
@@ -1123,10 +1125,12 @@ bool GpuClothSolver::record_step(Commands &commands, bool separate_target, const
         return false;
       }
       commands.barrier();
+      mark(commands, "project");
       if (!detect_gated(commands, candidate_, error)) {
         return false;
       }
       commands.barrier();
+      mark(commands, "redetect");
     }
   } else {
     const CountPush simulated_copy{3 * n_, 0, {0, 0}};
@@ -1141,7 +1145,7 @@ bool GpuClothSolver::record_step(Commands &commands, bool separate_target, const
     }
     commands.barrier();
   }
-  mark(commands, "start_projection");
+  mark(commands, "planes");
 
   // --- iterate -----------------------------------------------------------------------------------
   const GradientInputs inputs = gradient_inputs(body, has_attachments);
@@ -1183,6 +1187,8 @@ bool GpuClothSolver::record_step(Commands &commands, bool separate_target, const
       if (!detect_gated(commands, candidate_, error)) {
         return false;
       }
+      commands.barrier();
+      mark(commands, "iteration_detect");
       if (planes_slots_ > 0) {
         // Again, after an iteration in which a copy moved (gated on DAT's result[2]).
         commands.barrier();
