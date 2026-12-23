@@ -53,10 +53,10 @@ The garments can move with a node (`motion_frame`) and feel only part of its acc
 
 | # | Step | Expected | Pass? |
 |---|------|----------|-------|
-| 1 | Open **Character Walk** and watch for a minute. | The character holds its T-pose, then walks off round a circle as it blends into the walk; the camera follows. The dress and vest stay on and swing a little; counts 0, held 0; GPU about 27 ms. | |
-| 2 | Press **P** (stop), wait, then **P** again; repeat with **I** at 0.5 and at 0 (the status line shows the scale). | Stopping and setting off swing the skirt forward and back at scale 1, about half as far at 0.5, and hardly at all at 0. Counts stay 0. | |
-| 3 | Press **S** for 1.5 times the speed and watch for a minute. | A faster walk round the circle; counts 0 (held at most 1 for a moment); GPU about 33 ms. | |
-| 4 | Press **Space** (dress again) while walking. | The character stops, returns to the T-pose where it stands with the garments as modelled, and walks on. | |
-| 5 | Run `godot --path project -s res://measure/character_walk.gd` (windowed). | Five rows; body, garments and self 0 in each; GPU about 27 ms at 1.06 m/s, about 33 at 1.59. | |
-| 6 | Run `python tools/check.py` (editor closed). | Every step ok. | |
+| 1 | Open **Character Walk** and watch for a minute. | The character holds its T-pose, then walks off round a circle as it blends into the walk; the camera follows. The dress and vest stay on and swing a little; counts 0, held 0; GPU about 27 ms. || ✅ |
+| 2 | Press **P** (stop), wait, then **P** again; repeat with **I** at 0.5 and at 0 (the status line shows the scale). | Stopping and setting off swing the skirt forward and back at scale 1, about half as far at 0.5, and hardly at all at 0. Counts stay 0. || ✅ |
+| 3 | Press **S** for 1.5 times the speed and watch for a minute. | A faster walk round the circle; counts 0 (held at most 1 for a moment); GPU about 33 ms. || ✅ |
+| 4 | Press **Space** (dress again) while walking. | The character stops, returns to the T-pose where it stands with the garments as modelled, and walks on. || ✅ |
+| 5 | Run `godot --path project -s res://measure/character_walk.gd` (windowed). | Five rows; body, garments and self 0 in each; GPU about 27 ms at 1.06 m/s, about 33 at 1.59. || ✅ |
+| 6 | Run `python tools/check.py` (editor closed). | Every step ok. || ✅ |
 
