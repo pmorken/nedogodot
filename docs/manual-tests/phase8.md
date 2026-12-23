@@ -35,3 +35,14 @@ line also shows the GPU ms a tick and the body parts held back. The jog is not f
 | 7 | Grab the dress and vest and drag them about, back through the body, and let go. | As in Phase 7: the garments tug and stay on; at most a moment's few crossings as the dress goes through the body. || ✅ |
 | 8 | Open **VAT Playback** and press **K** (bake again). | After the bake the baked dress on the right is the new short dress, in step with the simulated one. || ✅ |
 | 9 | Run `python tools/check.py` (editor closed). | Every step ok. || ✅ |
+
+## Chunk 3: frame time
+
+The GPU time of a tick can now be split by solver stage. Nothing in the rigs changes.
+
+| # | Step | Expected | Pass? |
+|---|------|----------|-------|
+| 1 | Run `godot --path project -s res://measure/character_profile.gd` (windowed). | The dance with 3,885 cloth vertices: GPU about 22 ms a tick (profiled about the same), about 40 fps; a table of stages whose shares put the network first (about 29%), then detect_pairs (about 19%) and gradient (about 15%); the stages add up to about 4.8 ms, a fifth of the tick. | |
+| 2 | Open **Character Dress** and watch it dance for a minute. | As in chunk 2: counts 0, GPU about 22 ms (the profiling is off unless a measure turns it on). | |
+| 3 | Run `python tools/check.py` (editor closed). | Every step ok. | |
+

@@ -1946,6 +1946,36 @@ time with about 8K cloth vertices measured and either at 30 fps or its gap expla
 3. Frame time: a per-kernel profile of the dance; the cheapest wins (contact pairs between the
    layers, plane rebuilds, the query radius, substeps against crossings); the 8K-vertex
    measurement and the target.
+   *Measured (the target not met at 8K):* `NedoGpuDiagnostics.set_stage_profiling()` turns on
+   `GpuClothSolver`'s stage timestamps in the game path: the first substep of each tick (about 40
+   timestamps; Godot allows 256 a frame, and a whole tick takes about 190), averaged into
+   `gpu_stages` in the step stats. The stages are finer than before: `bodies` (the copies' new
+   poses and bounds), `project` and `redetect` per initial attempt, `planes`, `iteration_detect`,
+   and the detection's own `detect_grid`, `detect_pairs` and `detect_incidence`
+   (`Commands::stage`, so any code given the commands can mark its parts). `NedoCharacter` takes a
+   garment directory, and `measure/character_profile.gd` profiles it with real frames (animation,
+   iterations, query radius, garments, substeps). The dance (RTX 5070 Ti, 8 iterations, 5
+   substeps, a substep's GPU ms): at 3,885 vertices 4.8 (22.4 ms a tick, 40 fps): the network
+   1.39, finding the contact pairs 0.91, the contact gradient 0.70, the body's copies 0.82 (new
+   pose 0.37, planes 0.27, refresh 0.18), DAT 0.46, detection's grid and incidence 0.48. All 8
+   iterations run (the convergence gate never ends a step early in the dance), and the snapshot is
+   rebuilt in most substeps (0.8 a tick read from the last substep). The same garments at an
+   1.1 cm edge (`make_character_garments.py` with `EDGE` = 0.011: 5,860 + 2,279 = 8,139 vertices)
+   take 9.4 ms a substep, 48.8 ms a tick (20.5 fps; the target 33.3): the network 2.68, the pairs
+   2.48, the gradient 1.78 (270K vertex-triangle and 680K edge-edge pairs, four times as many),
+   the copies 1.12. What did not help: the query radius (1.2-4 cm: 51.3, 49.8, 48.8 ms at 1.2, 1.5
+   and 2 cm; at 3.9K 22.2-22.4 ms at 1.5-2 cm and 24.4 and 30.9 at 3 and 4 cm: smaller radii
+   detect more often, larger find more pairs); 6 iterations (43.4 ms) and 4 or 3 substeps (43.0,
+   36.5), which save less than their share as detection runs more often (and the jog needs more
+   substeps, not fewer). The pair search's cells are sized by the largest primitive in the grid,
+   and the proxy's triangles reach 15 cm (none counts as large: the limit is 4 x the cloth's
+   largest face or 8 cm), which makes the edge grid's cells 17 cm; but testing up to 4,096
+   collider primitives over 4 cm directly cut the pair search only from 2.39 to 1.83 ms a substep
+   at 8K, and a proxy split to 4 cm edges (12,480 triangles) cost more in all (50.9 ms: its copies
+   0.84 ms, more pairs). With the sort skipped, the count pass costs the same: the time is in
+   testing the candidates. To reach 30 fps at 8K needs about a third off: a cheaper pair search
+   (fewer candidates per row, or a broad phase that does not rescan the whole snapshot every
+   substep), a cheaper network per iteration, or both.
 4. (Optional) Characters moving through the world: an inertia scale on the predict step, a rig
    walking the character round a path (root motion), the test above.
 5. Exit: the measurements (`measure/character.gd` per animation, the stability measure), the plan's

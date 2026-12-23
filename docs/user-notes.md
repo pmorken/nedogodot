@@ -44,6 +44,30 @@ What you can adjust:
 The HUD in the test rigs shows the detections per step and the GPU time per tick, which makes the
 effect of these settings visible.
 
+**Where the GPU time goes:** `NedoGpuDiagnostics.set_stage_profiling(true)` makes every GPU body
+group time the stages of the first substep of each tick, and `get_last_step_stats()` then carries
+`gpu_stages` (stage name to GPU ms) next to `gpu_ms`. It needs drawn frames, slows the step a
+little, and mixes the stages of solvers that step in the same frame, so profile one at a time.
+`measure/character_profile.gd` prints the character's profile (any animation; iterations, query
+radius, garments and substeps as arguments). The character's dance, one substep of five (RTX 5070
+Ti):
+
+| Stage | 3,885 vertices (ms) | 8,139 vertices (ms) |
+|-------|---------------------|---------------------|
+| The network (8 iterations) | 1.39 | 2.68 |
+| Contact detection: finding the pairs | 0.91 | 2.48 |
+| Contact forces (`gradient`, 8 iterations) | 0.70 | 1.78 |
+| The body's copies: new pose and bounds, contact planes, refresh | 0.82 | 1.12 |
+| DAT projections | 0.46 | 0.62 |
+| Contact detection: grid, incidence | 0.48 | 0.70 |
+| A substep in all | 4.8 | 9.4 |
+| A tick (5 substeps) | 22.4 (40 fps) | 48.8 (20 fps) |
+
+Detection runs in most substeps of the dance (the cloth moves past its motion budget), and finding
+the pairs is the testing of every candidate in the grid's cells, not sorting them. A 1.5-2 cm
+`query_radius` costs the same (smaller ones detect more often, larger ones find more pairs);
+6 iterations, or 4 or 3 substeps a tick, save less than their share, as detection runs more often.
+
 ## Bodies share one solver (and only then collide)
 
 On the GPU, a body's step costs about the same whatever its size (about 7-8 ms per tick on an
@@ -304,6 +328,9 @@ set-up). What it took:
   contact, more iterations or a margin on the legs did not fix it, and several made it collapse.
 - **Cost** (RTX 5070 Ti, the dress and vest, 3,885 cloth vertices, 8 iterations): the dance about
   22 ms of GPU per tick (40 fps), the idle 18 (45), the walk 25 (36), the jog 43 (23).
+  The same garments twice as fine (8,139 vertices) dance at 49 ms (20 fps); see "Where the GPU time
+  goes" above. Smaller collider triangles do not make detection cheaper: a proxy split to 4 cm
+  edges (12,480 triangles) cost more in all (the body's copies and contact pairs).
 
 ## Thin and fast colliders: colliders_in_dat
 
