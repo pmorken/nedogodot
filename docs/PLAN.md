@@ -1975,9 +1975,46 @@ time with about 8K cloth vertices measured and either at 30 fps or its gap expla
    0.84 ms, more pairs). With the sort skipped, the count pass costs the same: the time is in
    testing the candidates. To reach 30 fps at 8K needs about a third off: a cheaper pair search
    (fewer candidates per row, or a broad phase that does not rescan the whole snapshot every
-   substep), a cheaper network per iteration, or both.
+   substep), a cheaper network per iteration, or both. *The gap is recorded* (the user's choice):
+   the shipped character (3,885 vertices) runs at 40 fps; 8K stays at 20 fps until a later phase
+   takes up the pair search or the network.
 4. (Optional) Characters moving through the world: an inertia scale on the predict step, a rig
    walking the character round a path (root motion), the test above.
+   *Done:* `NedoDeformable3D.motion_frame` (a Node3D the body moves with) and `inertia_scale`
+   (0-1, default 1). Each tick the body group estimates the lead's frame velocity V and
+   acceleration A from its origin over the last three ticks (`seconds` = the tick's substeps x
+   dt) and adds (1 - inertia_scale) A to the solver's external acceleration, plus (1 - d) V / dt
+   (d the damping factor of a substep): the inertial target then moves by dt (d v + (1 - d) V), so
+   damping acts relative to the frame. Not on the predict kernel: the energy's uniform
+   acceleration term does it on both backends with no kernel change. Only the origin counts (the
+   frame's turning is felt in full); `reset_motion_frame()` forgets the history after a teleport;
+   bodies with different frames or scales do not share a solver. Tests (`test_cloth.gd`, so CPU
+   and GPU): sheets hanging from frames 1 m apart over 5 s, compared by their mean depth (single
+   vertices of two still sheets settling from flat differ by up to 4 mm): a frame at a steady 1
+   m/s hangs as a still one (with damping 3: 0.1 mm off on the GPU, 2.6 on the CPU; without a
+   frame it is dragged back 1.9 cm); a frame accelerating at 2 m/s² sways, averaged from 0.75 to
+   1.5 s, at scale 0.5 as a still sheet under -1 m/s² (GPU 17.8 against 15.8 mm, CPU 14.6 against
+   16.0) and at scale 0 hardly (1.1 and 0.2 mm). Found: past about 3 m/s the cloth lags and jitters
+   whatever the scale (DAT's budget, 8.5 mm a substep: a sheet carried at scale 0 jumped by over
+   a centimetre from 3.5 m/s, 2.5 cm behind at 10 m/s; single ticks jitter by millimetres below
+   that, the GPU's more: hence the averages). A first version accelerating to 6 m/s passed on the
+   CPU and failed on the GPU. The rig
+   **Character Walk** walks the character round a 1.5 m circle at the walk's stride (1.06 m/s,
+   from the planted foot sliding back in place: the animations have no root motion), up to speed
+   over the blend, facing its way; I switches the scale (1, 0.5, 0), S the speed, P stops it (into
+   the idle). Placed after it entered the tree, the character's garments were left in the T-pose
+   spot (about 1,000 crossings, the solver stuck): the rig places it first. `NedoCharacter` gains
+   `set_inertia_scale()` and `elapsed()`. `measure/character_walk.gd` (real frames, 20 s): at
+   1.06 m/s, scales 1, 0.5 and 0: 26.8, 27.2, 26.8 ms of GPU a tick, no crossing, no held copy,
+   fastest vertex 2.8-2.9 m/s; at 1.59 m/s (scales 1 and 0.5) 33 ms, no crossing, one held copy
+   at most. Found on the way: chunk 3's stage profiling overflowed Godot's 256 timestamps a frame
+   in the GPU suite (every group in the scene profiled, about 80 marks a substep with the
+   detection's own), and its marks were not told apart by solver; now one substep a frame is
+   profiled across all simulations, and each solver tags its marks ("nedo_stage:<tag>:...") and
+   reads only its own. The tick timestamps behind `gpu_ms` overflowed too once the new tests
+   stepped four GPU sheets 300 ticks without a frame (two a tick each: 1,656 errors, the GPU step
+   failed with every test passed): the simulations now share a budget of 240 timestamps a frame,
+   and ticks past it go untimed.
 5. Exit: the measurements (`measure/character.gd` per animation, the stability measure), the plan's
    Phase 5 gaps closed or restated, the user notes.
 

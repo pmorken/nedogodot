@@ -44,10 +44,11 @@ What you can adjust:
 The HUD in the test rigs shows the detections per step and the GPU time per tick, which makes the
 effect of these settings visible.
 
-**Where the GPU time goes:** `NedoGpuDiagnostics.set_stage_profiling(true)` makes every GPU body
-group time the stages of the first substep of each tick, and `get_last_step_stats()` then carries
-`gpu_stages` (stage name to GPU ms) next to `gpu_ms`. It needs drawn frames, slows the step a
-little, and mixes the stages of solvers that step in the same frame, so profile one at a time.
+**Where the GPU time goes:** `NedoGpuDiagnostics.set_stage_profiling(true)` makes the GPU body
+groups time the stages of one substep a frame (Godot records at most 256 timestamps a frame), and
+`get_last_step_stats()` then carries `gpu_stages` (stage name to GPU ms) next to `gpu_ms`. It needs
+drawn frames and slows the step a little. With several groups, the first to step in a frame is the
+one timed, so profile one at a time for a steady reading.
 `measure/character_profile.gd` prints the character's profile (any animation; iterations, query
 radius, garments and substeps as arguments). The character's dance, one substep of five (RTX 5070
 Ti):
@@ -331,6 +332,39 @@ set-up). What it took:
   The same garments twice as fine (8,139 vertices) dance at 49 ms (20 fps); see "Where the GPU time
   goes" above. Smaller collider triangles do not make detection cheaper: a proxy split to 4 cm
   edges (12,480 triangles) cost more in all (the body's copies and contact pairs).
+
+## Characters moving through the world: motion_frame and inertia_scale
+
+A garment on a character that walks, runs or rides through the world is dragged at the
+character's full speed. Two properties of the garment change what it feels:
+
+- `motion_frame`: the Node3D it moves with, usually the character's root (for a garment that is
+  the character's child, `NodePath("..")`; `NedoCharacter.set_inertia_scale()` sets both).
+- `inertia_scale`: how much of that node's acceleration the garment feels. 1 (the default) is all
+  of it, as without a frame; 0.5 swings it half as far when the character starts, stops or turns;
+  0 moves it with the character as if it stood still. Other engines offer the same setting for
+  the same reason: real-time characters accelerate far harder than people do.
+- With a frame, `damping` slows the garment relative to the frame, not to the world, so a
+  character moving steadily drags nothing back (without one, damping acts like a head wind).
+- Only the frame's origin counts: its turning on the spot is felt in full.
+- The frame's motion is estimated from its origin over the last ticks, so a teleport reads as a
+  huge acceleration: call `reset_motion_frame()` after moving the character in one jump.
+- Bodies sharing a solver must have the same frame and scale (otherwise they get separate solvers
+  and do not collide).
+- Place a character, and turn it, before it enters the tree, where its garments are attached.
+  Moving it afterwards in one jump leaves the garments where they were (about 1,000 crossings in
+  the walking rig before this was fixed).
+- **Speed limit:** cloth moving faster than about 3 m/s outruns DAT's motion budget (8.5 mm a
+  substep at the default `query_radius` and time step) and lags and jitters whatever the scale:
+  a sheet carried rigidly (inertia scale 0) by a frame accelerating at 2 m/s² stays put up to
+  3 m/s, then jumps about by over a centimetre (2.5 cm behind at 10 m/s). The scale does not
+  change that: it changes how the garment swings relative to the character, not how fast it moves
+  through the world.
+
+The Character Walk rig walks the character round a circle at its walk's stride (1.06 m/s; I
+switches the inertia scale). Measured with real frames (RTX 5070 Ti, 20 s per row,
+`measure/character_walk.gd`): no crossing at any scale; 27 ms of GPU a tick at 1.06 m/s, 33 at
+1.6 m/s. At walking pace on a 1.5 m circle (0.75 m/s² towards its middle) the scale changes little.
 
 ## Thin and fast colliders: colliders_in_dat
 
