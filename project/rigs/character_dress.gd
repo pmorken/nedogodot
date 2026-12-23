@@ -1,21 +1,21 @@
 extends NedoRig
-## Phase 5 rig: a CC0 character (Quaternius's mannequin, NedoCharacter) looping a dance in a dress
-## and a short open vest over it: two layers of cloth in one solver, both on a NedoSkinnedCollider3D
-## that follows the character's whole mesh (hands included, unlike upstream: see NedoCharacter),
-## each attached to the body by a
-## band (the dress's top, the vest's collar). The garments are fitted to the T-pose: the character
-## holds it for half a second, then blends into the animation. The status line counts the cloth's
-## crossings with the body's skinned surface (garment edges through body faces and body edges
-## through the garments), between the garments and within them; all should stay 0. Only the dance:
-## in the character's other animations (idle, walk, jog) the hanging forearms pinch the flared skirt
-## against the thighs (see the plan's findings).
-## Garments from tools/examples/make_character_garments.py.
+## Phase 5 rig: a CC0 character (Quaternius's mannequin, NedoCharacter) in a dress and a short open
+## vest over it: two layers of cloth in one solver, both on a NedoSkinnedCollider3D that follows a
+## proxy of the character's mesh (hands included, unlike upstream: see NedoCharacter), each attached
+## to the body by a band (the dress's top, the vest's collar). The garments are fitted to the T-pose:
+## the character holds it for half a second, then blends into its animation (A switches between the
+## dance, idle, walk and jog). The status line counts the cloth's crossings with the body's skinned
+## surface (garment edges through body faces and body edges through the garments), between the
+## garments and within them, all of which should stay 0, and shows the GPU time a tick and the body
+## parts held back by the cloth. Garments from tools/examples/make_character_garments.py.
 
-const HELP := "S: speed | P: pause | Space: dress again (T-pose) | J: vest on / off"
+const HELP := "A: animation | S: speed | P: pause | Space: dress again (T-pose) | J: vest on / off"
 const SPEEDS := [1.0, 0.5, 2.0]
+const ANIMATIONS := ["Dance", "Idle", "Walk", "Jog_Fwd"]
 
 var _character: NedoCharacter
 var _speed_index := 0
+var _animation_index := 0
 var _status := Label.new()
 var _frame := 0
 var _worst := 0
@@ -43,6 +43,7 @@ func _dress(with_vest: bool) -> void:
 		_character.free()
 	_character = NedoCharacter.new(with_vest)
 	_character.name = "Character"
+	_character.animation = ANIMATIONS[_animation_index]
 	_character.player.speed_scale = SPEEDS[_speed_index]
 	add_child(_character)
 	_worst = 0
@@ -54,14 +55,21 @@ func _process(_delta: float) -> void:
 		return  # the counts read the positions back from the GPU
 	var body := _character.body_crossings()
 	_worst = maxi(_worst, body)
+	var stats := _character.dress.get_last_step_stats()
 	_status.text = (
-		"%s, %d cloth vertices\nCrossings: body %d (worst %d), between garments %d, within %d"
+		(
+			"%s x%.1f, %d cloth vertices, GPU %.1f ms a tick, body parts held %d"
+			+ "\nCrossings: body %d (worst %d), between garments %d, within %d"
+		)
 		% [
 			_character.animation,
+			SPEEDS[_speed_index],
 			(
 				_character.dress.get_simulated_vertex_count()
 				+ (_character.vest.get_simulated_vertex_count() if _character.vest else 0)
 			),
+			stats.get("gpu_ms", 0.0),
+			stats.get("held_colliders", 0),
 			body,
 			_worst,
 			_character.garment_crossings(),
@@ -75,6 +83,10 @@ func _unhandled_input(event: InputEvent) -> void:
 	if not (event is InputEventKey and event.pressed and not event.echo):
 		return
 	match event.keycode:
+		KEY_A:
+			_animation_index = (_animation_index + 1) % ANIMATIONS.size()
+			_character.play(ANIMATIONS[_animation_index])
+			_worst = 0
 		KEY_S:
 			_speed_index = (_speed_index + 1) % SPEEDS.size()
 			_character.player.speed_scale = SPEEDS[_speed_index]

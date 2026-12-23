@@ -8,9 +8,11 @@ extends Node3D
 ## tools/examples/make_character_garments.py, fitted to its T-pose, sharing one solver, each
 ## attached to the body by its green band (the dress's top, the vest's collar). The character holds
 ## its T-pose for `dress_time` (the garments settle), then blends into its animation over
-## `blend_time` and loops it. Animations run in the physics process, so that the collider's pose
-## matches the tick; with `manual` (set before it enters the tree) nothing runs by itself: tick()
-## advances the animation and the cloth by one physics tick, for tests that step without frames.
+## `blend_time` and loops it. The character advances its animation in the physics process (its
+## AnimationPlayer in manual mode), then turns the upper arms out by ARM_SPREAD, before the garments
+## (its children) step, so that the collider's pose matches the tick; with `manual` (set before it
+## enters the tree) nothing runs by itself: tick() advances the animation and the cloth by one physics
+## tick, for tests that step without frames.
 
 const DIR := "res://rigs/assets/character/"
 const MODEL := DIR + "mannequin_f.glb"
@@ -21,10 +23,15 @@ const PROXY := DIR + "mannequin_f_collider.glb"
 ## drags stepped tick by tick pass unlimited, but with real frames the dress dragged back through
 ## the body crosses it at 2 and 5 cm (20 and 27 crossings), not at 1 cm (PLAN, Phase 8 chunk 1).
 const GRAB_REACH := 0.01
+## Degrees each upper arm is turned out (about the body's forward axis) per animation, eased in over
+## the blend. In the idle the right hand swings against the thigh (its proxy 1.5 mm in) twice a loop,
+## and the skirt between them must cross one or the other; 3 degrees keep it clear. Not the jog,
+## which ran worse with it (PLAN, Phase 8 chunk 2).
+const ARM_SPREAD := {"Idle": 3.0}
 
 var dress_time := 0.5
 var blend_time := 1.0
-var animation := "Dance"  # also in mannequin.glb: Idle, Walk, Jog_Fwd (see the plan's findings)
+var animation := "Dance"  # also in mannequin.glb: Idle, Walk, Jog_Fwd
 var manual := false
 var skeleton: Skeleton3D
 var mesh_instance: MeshInstance3D
@@ -35,6 +42,8 @@ var dress: NedoCloth3D
 var vest: NedoCloth3D
 var _time := 0.0
 var _started := false
+var _spread := 0.0  # degrees, now
+var _arm_poses := {}  # upper arm bone: [its pose as animated, as spread]
 var _mesh_surface: NedoSkinnedCollider3D  # the drawn mesh, skinned for mesh_crossings() only
 
 
@@ -46,7 +55,7 @@ func _init(with_vest := true, backend := NedoDeformable3D.BACKEND_GPU) -> void:
 	skeleton = model.find_children("*", "Skeleton3D")[0]
 	mesh_instance = model.find_children("*", "MeshInstance3D")[0]
 	player = model.get_node("AnimationPlayer")
-	player.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_PHYSICS
+	player.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL
 
 	# The proxy's mesh and skin under the character's skeleton, so the same pose drives it.
 	var proxy_model: Node3D = load(PROXY).instantiate()
@@ -106,14 +115,13 @@ func garments() -> Array[NedoCloth3D]:
 func _ready() -> void:
 	if manual:
 		set_physics_process(false)
-		player.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL
 	# Attach each garment's green vertices to the body where they are now (the T-pose).
 	for cloth in garments():
 		cloth.attach_to(collider)
 
 
 func _physics_process(delta: float) -> void:
-	_animate(delta)
+	_advance(delta)
 
 
 func _animate(delta: float) -> void:
@@ -125,14 +133,56 @@ func _animate(delta: float) -> void:
 		player.play(animation, blend_time)
 
 
+# The animation by one tick (advance() moves a paused player too), then the arms' spread.
+func _advance(delta: float) -> void:
+	_animate(delta)
+	if player.is_playing():
+		player.advance(delta)
+	_spread_arms(delta)
+
+
+# Turns the upper arms out by ARM_SPREAD[animation] degrees, eased towards it at 3 degrees per
+# `blend_time` (none in the T-pose). A pose the animation did not write this tick (paused) is still
+# the spread one: the spread then applies to the pose it was made from, not on top of itself.
+func _spread_arms(delta: float) -> void:
+	var target: float = ARM_SPREAD.get(animation, 0.0) if _started else 0.0
+	_spread = move_toward(_spread, target, 3.0 * delta / maxf(blend_time, 1e-6))
+	for side in [["DEF-upper_arm.L", 1.0], ["DEF-upper_arm.R", -1.0]]:
+		var bone := skeleton.find_bone(side[0])
+		var pose := skeleton.get_bone_pose_rotation(bone)
+		if _arm_poses.has(bone) and pose.is_equal_approx(_arm_poses[bone][1]):
+			pose = _arm_poses[bone][0]
+		if _spread == 0.0:
+			skeleton.set_bone_pose_rotation(bone, pose)
+			_arm_poses.erase(bone)
+			continue
+		var parent := skeleton.get_bone_global_pose(skeleton.get_bone_parent(bone)).basis
+		var to_parent := parent.get_rotation_quaternion()
+		var turn := Quaternion(Vector3.BACK, deg_to_rad(_spread) * side[1])
+		var spread := to_parent.inverse() * turn * to_parent * pose
+		skeleton.set_bone_pose_rotation(bone, spread)
+		_arm_poses[bone] = [pose, spread]
+
+
 ## In `manual` mode: one physics tick of `delta` seconds (the animation, then the garments' solver).
 func tick(delta := 1.0 / 60.0) -> bool:
-	_animate(delta)
-	player.advance(delta)
+	_advance(delta)
 	var substeps := (
 		dress.substeps if dress.substeps > 0 else maxi(1, roundi(delta / dress.time_step))
 	)
 	return dress.simulate_steps(substeps)
+
+
+## The upper arms' spread now, in degrees (ARM_SPREAD, eased).
+func arm_spread() -> float:
+	return _spread
+
+
+## Blends into another animation over `blend_time` (or sets the one to start after the T-pose).
+func play(next: String) -> void:
+	animation = next
+	if _started:
+		player.play(animation, blend_time)
 
 
 ## Back to the T-pose, the garments as modelled; the animation starts again after `dress_time`.
@@ -141,6 +191,8 @@ func restart() -> void:
 	skeleton.reset_bone_poses()
 	_time = 0.0
 	_started = false
+	_spread = 0.0
+	_arm_poses.clear()
 	collider.reset()
 	for cloth in garments():
 		cloth.reset_simulation()

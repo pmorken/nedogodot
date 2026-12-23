@@ -72,17 +72,73 @@ func test_the_body_s_collider_is_closed() -> void:
 	check_eq(open, 0, "open edges")
 
 
-## Through the T-pose, the blend into the dance and (on the GPU) two loops of it: no cloth crosses
+## Through the T-pose, the blend into the dance and (on the GPU) two loops of it: the garments stay
+## on and clear (see _check_wears).
+func test_the_dress_and_vest_stay_on_through_the_dance() -> void:
+	if _gpu():
+		_check_wears("Dance", 1.0, 3.5)
+	else:
+		_check_wears("Dance", 1.0, 0.5, 0.1, 0.3)
+
+
+## The dance at double speed, two loops (GPU only). Fitted to the hips with its hem near the knees,
+## the dress crossed the body under the arms at this speed.
+func test_the_dress_and_vest_stay_on_through_the_dance_at_double_speed() -> void:
+	if _gpu():
+		_check_wears("Dance", 2.0, 2.5)
+
+
+## Two loops of the idle (GPU only), its arms turned out (NedoCharacter.ARM_SPREAD): the right hand
+## swings against the thigh, and without the spread the skirt between them crossed one or the other.
+func test_the_dress_and_vest_stay_on_through_the_idle() -> void:
+	if _gpu():
+		_check_wears("Idle", 1.0, 6.5)
+
+
+## Two loops of the walk (GPU only).
+func test_the_dress_and_vest_stay_on_through_the_walk() -> void:
+	if _gpu():
+		_check_wears("Walk", 1.0, 4.2)
+
+
+## The arms turn out in the idle only, eased in over the blend, and not in the T-pose.
+func test_the_idle_turns_the_arms_out() -> void:
+	for animation in ["Idle", "Dance"]:
+		var character := NedoCharacter.new(false, NedoDeformable3D.BACKEND_CPU)
+		character.manual = true
+		character.animation = animation
+		character.dress.simulating = false
+		add_to_tree(character)
+		var expected: float = NedoCharacter.ARM_SPREAD.get(animation, 0.0)
+		var during := []
+		for i in int((character.dress_time + character.blend_time + 0.2) / TICK):
+			character._advance(TICK)
+			during.append(character.arm_spread())
+		check_eq(during[0], 0.0, "%s: none in the T-pose" % animation)
+		var halfway: float = during[int((character.dress_time + character.blend_time / 2) / TICK)]
+		check(
+			halfway > 0.0 and halfway < expected if expected > 0.0 else halfway == 0.0,
+			"%s: eased in (%.2f halfway through the blend)" % [animation, halfway]
+		)
+		check_eq(during[-1], expected, "%s: the spread after the blend" % animation)
+
+
+## Through the T-pose, the blend into `animation` at `speed` and `seconds` in all: no cloth crosses
 ## the body (the collider's proxy, sampled; the drawn mesh at the end), the garments do not cross
 ## each other or themselves, no part of the body waits outside DAT, and both garments stay where
 ## they were put (the dress's top below the neck and above the waist, the vest's collar at the neck,
 ## neither hem fallen).
-func test_the_dress_and_vest_stay_on_through_the_dance() -> void:
-	var character := _character()
-	var seconds := 3.5 if _gpu() else 0.5
-	if not _gpu():
-		character.dress_time = 0.1
-		character.blend_time = 0.3
+func _check_wears(
+	animation: String, speed: float, seconds: float, dress_time := -1.0, blend_time := -1.0
+) -> void:
+	var character := NedoCharacter.new()
+	character.manual = true
+	character.animation = animation
+	character.player.speed_scale = speed
+	if dress_time >= 0.0:
+		character.dress_time = dress_time
+		character.blend_time = blend_time
+	add_to_tree(character)
 	var ticks := int(seconds / TICK)
 	var worst := [0, 0, 0]
 	var waiting := 0
@@ -93,11 +149,12 @@ func test_the_dress_and_vest_stay_on_through_the_dance() -> void:
 			worst[0] = maxi(worst[0], character.body_crossings())
 			worst[1] = maxi(worst[1], character.garment_crossings())
 			worst[2] = maxi(worst[2], character.self_intersections())
-	check_eq(worst[0], 0, "worst crossings with the body")
-	check_eq(character.mesh_crossings(), 0, "crossings with the drawn mesh at the end")
-	check_eq(worst[1], 0, "worst crossings between the garments")
-	check_eq(worst[2], 0, "worst self-intersections")
-	check_eq(waiting, 0, "most body parts waiting outside DAT")
+	var what := "%s x%.0f: " % [animation, speed]
+	check_eq(worst[0], 0, what + "worst crossings with the body")
+	check_eq(character.mesh_crossings(), 0, what + "crossings with the drawn mesh at the end")
+	check_eq(worst[1], 0, what + "worst crossings between the garments")
+	check_eq(worst[2], 0, what + "worst self-intersections")
+	check_eq(waiting, 0, what + "most body parts waiting outside DAT")
 	var neck := character.skeleton.find_bone("DEF-neck")
 	var neck_y := (
 		(character.skeleton.global_transform * character.skeleton.get_bone_global_pose(neck))

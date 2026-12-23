@@ -9,8 +9,8 @@ plus "attached": one 0/1 per vertex, the vertices to attach to the body (NedoGar
 them green, the colour NedoDeformable3D.attach_to takes by default).
 
   dress.json    a strapless dress: a close bodice from below the armpits (its top band attached
-                at the front and back, free under the arms) over the hips, then a skirt flaring
-                out to a hem just above the knees
+                at the front and back, free under the arms) to the waist, then a skirt flaring
+                out to a hem at mid-thigh
   vest.json     a short vest over it, open at the front and at the sides (the armholes reach its
                 hem): two fronts and a back joined over the shoulders by straps and a collar round
                 the base of the neck (attached)
@@ -18,7 +18,10 @@ them green, the colour NedoDeformable3D.attach_to takes by default).
 The mannequin's upper arms come within 1.2 cm of its sides in the dance, so nothing may lie between
 them for long: the dress fits close (6 mm), its band is free under the arms, and the vest has no
 side panels (with them, or with sleeves, the arm pinched the cloth against the body and pushed
-through it).
+through it). In the jog the thighs rise to level and the heels kick up to the thighs: a skirt fitted
+over the hips is caught in the hip crease, and a hem near the knee behind it, so the skirt flares
+from the waist and ends at mid-thigh (Phase 8 chunk 2; fitted to the hips with its hem just above
+the knees, the jog's crossings ran to thousands and the solver to a second a tick).
 
 Each garment is a stack of rows round the body, each row a set of angular intervals (seen from
 above, about the body's own centre at that height), neighbouring rows joined by triangles. A row's
@@ -44,15 +47,16 @@ CHARACTER = ROOT / "project" / "rigs" / "assets" / "character"
 DTYPES = {5121: np.uint8, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}
 
 EDGE = 0.016  # target edge length (metres)
+PROFILE_BOTTOM = 0.46  # the body's profile rows from here up (the vest's depend on the grid)
 ANGLES = 256  # rays per row for the body's profile
 TORSO_HALF_WIDTH = 0.16  # body vertices nearer the middle than this give a row's centre
 
 DRESS_TOP = 1.30  # under the bust and armpits (1.36, 1.38), where a lowered arm comes within 1-3 cm of the side
 DRESS_FREE_SIDE = math.radians(70.0)  # the top band is attached except this far either side of the arms
 # (50 degrees on the original figure; the shaped one's swinging upper arm caught the band behind it)
-DRESS_HIPS = 0.90  # the skirt flares from here
-DRESS_HEM = 0.50  # just above the knees
-DRESS_HEM_RADIUS = 0.34
+DRESS_FLARE = 1.06  # the skirt flares from here (the waist, 1.08)
+DRESS_HEM = 0.74  # mid-thigh
+DRESS_HEM_RADIUS = 0.30
 DRESS_GAP = 0.006  # the upper arms come within 1.2 cm of the sides: room for the dress and contact radii
 
 VEST_BOTTOM = 1.12  # above the waist (1.08)
@@ -280,16 +284,16 @@ def under_arm(angle: float) -> bool:
 def dress(profile: Profile) -> dict:
     radii = profile.dilated(DRESS_GAP, 0.30)
     garment = Garment()
-    hips = profile.row_index(DRESS_HIPS)
+    flare_row = profile.row_index(DRESS_FLARE)
     full = [(0.0, 2.0 * math.pi, True)]
     for y in rows_between(DRESS_TOP, DRESS_HEM):
         i = profile.row_index(y)
-        if y >= DRESS_HIPS:
+        if y >= DRESS_FLARE:
             row, centre = radii[i], profile.centres[i]
-        else:  # flaring from the hips' row to a round hem, never inside the legs
-            t = (DRESS_HIPS - y) / (DRESS_HIPS - DRESS_HEM)
-            flare = (1.0 - t) * radii[hips] + t * DRESS_HEM_RADIUS
-            row, centre = np.maximum(flare, radii[i]), profile.centres[hips]
+        else:  # flaring from the waist's row to a round hem, never inside the hips or legs
+            t = (DRESS_FLARE - y) / (DRESS_FLARE - DRESS_HEM)
+            flare = (1.0 - t) * radii[flare_row] + t * DRESS_HEM_RADIUS
+            row, centre = np.maximum(flare, radii[i]), profile.centres[flare_row]
         band = abs(y - DRESS_TOP) < 1e-9
         garment.add_row(row, centre, y, full, attached=lambda a, band=band: band and not under_arm(a))
     return garment.data()
@@ -322,13 +326,13 @@ def write(name: str, data: dict) -> None:
         "attached": [int(a) for a in data["attached"]],
     }
     path = CHARACTER / name
-    path.write_text(json.dumps(out, separators=(",", ":")) + "\n", encoding="utf-8")
+    path.write_text(json.dumps(out, separators=(",", ":")) + "\n", encoding="utf-8", newline="\n")
     print(f"{path.relative_to(ROOT)}: {len(out['vertices'])} vertices, {len(out['triangles'])} triangles")
 
 
 def main() -> None:
     points, triangles = body()
-    ys = np.arange(DRESS_HEM - 0.04, VEST_COLLAR + 0.06, 0.004)
+    ys = np.arange(PROFILE_BOTTOM, VEST_COLLAR + 0.06, 0.004)
     write("dress.json", dress(Profile(points, triangles, ys)))
     centres = points[triangles].mean(axis=1)
     torso = triangles[np.abs(centres[:, 0]) < ARM_X]

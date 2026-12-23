@@ -57,9 +57,10 @@ func test_the_dress_bakes_in_step_with_the_dance() -> void:
 	check(baked != null, bake.baker.error)
 	check_eq(baked.frames, 30, "one loop of 1 s")
 	var layout := NedoVatBaker.layout(bake.character.dress.get_rendered_positions().size())
-	check_eq(layout.y, 2, "the dress's vertices on 2 rows")
 	check_eq(
-		Vector2i(baked.positions.get_size()), Vector2i(layout.x, 2 * 30), "2 rows for 30 frames"
+		Vector2i(baked.positions.get_size()),
+		Vector2i(layout.x, layout.y * 30),
+		"%d row(s) of the dress's vertices for each of 30 frames" % layout.y
 	)
 	var material := baked.mesh.surface_get_material(0) as ShaderMaterial
 	var source := bake.character.dress.get_source_material(0) as BaseMaterial3D
