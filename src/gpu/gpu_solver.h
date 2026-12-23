@@ -126,6 +126,8 @@ public:
                             godot::String &error);
   // DAT colliders kept out at the last step because they cross the cloth (admit_dat_bodies).
   [[nodiscard]] size_t waiting_bodies() const { return waiting_bodies_; }
+  // How many times the set of colliders in DAT changed (each change rebuilds the contact buffers).
+  [[nodiscard]] uint64_t body_set_changes() const { return body_set_changes_; }
 
 private:
   GpuClothSolver(std::shared_ptr<Device> device, const ClothModel &model, const PhysicsParams &physics,
@@ -261,6 +263,7 @@ private:
   std::vector<const DatBody *> admitted_; // this step's admitted bodies (StepControl::dat_bodies entries)
   std::vector<int> body_slots_;           // per StepControl::dat_bodies entry: its index in bodies_, or -1
   size_t waiting_bodies_ = 0;
+  uint64_t body_set_changes_ = 0;
   uint32_t admission_countdown_ = 0; // steps until waiting colliders are checked again
   uint32_t body_vertices_ = 0;
   uint32_t vertex_capacity_ = 0; // size of the DAT / detection position buffers

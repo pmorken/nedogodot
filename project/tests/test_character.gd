@@ -33,15 +33,24 @@ func test_the_garments_start_clear_of_the_body_and_share_one_solver() -> void:
 
 
 ## The body's collider is closed: every edge of its triangles is shared by two (welded by
-## position: the mannequin's 61 segments are each closed). Leaving the hands out (as upstream) opened
-## it at the wrists (22 open edges); cloth passing a hand met the forearm's inside and the solver blew
-## up every few seconds of dance (Phase 7 chunk 2).
+## position: the proxy's 37 parts, the body's segments and a hull per hand bone, are each closed).
+## Leaving the hands out (as upstream) opened it at the wrists (22 open edges); cloth passing a hand
+## met the forearm's inside and the solver blew up every few seconds of dance (Phase 7 chunk 2). The
+## proxy has fewer than half the mesh's triangles (5,240 of 13,744).
 func test_the_body_s_collider_is_closed() -> void:
 	var character := _character(false)
 	check(character.collider.excluded_bones.is_empty(), "no bone is left out of contact")
+	check(
+		character.collider.mesh_instance == character.collider.get_path_to(character.proxy),
+		"the collider follows the proxy"
+	)
+	check_eq(character.collider.get_part_count(), 37, "the proxy's parts")
 	var vertices := character.collider.get_skinned_vertices()
 	var triangles := character.collider.get_triangles()
-	check(triangles.size() > 0, "the collider has triangles")
+	check(
+		triangles.size() > 0 and triangles.size() < 3 * 6000,
+		"the proxy's triangles: %d" % (triangles.size() / 3)
+	)
 	var welded := {}
 	var ids := PackedInt32Array()
 	for v in vertices:
@@ -64,9 +73,10 @@ func test_the_body_s_collider_is_closed() -> void:
 
 
 ## Through the T-pose, the blend into the dance and (on the GPU) two loops of it: no cloth crosses
-## the body, the garments do not cross each other or themselves, no part of the
-## body waits outside DAT, and both garments stay where they were put (the dress's top below the
-## neck and above the waist, the vest's collar at the neck, neither hem fallen).
+## the body (the collider's proxy, sampled; the drawn mesh at the end), the garments do not cross
+## each other or themselves, no part of the body waits outside DAT, and both garments stay where
+## they were put (the dress's top below the neck and above the waist, the vest's collar at the neck,
+## neither hem fallen).
 func test_the_dress_and_vest_stay_on_through_the_dance() -> void:
 	var character := _character()
 	var seconds := 3.5 if _gpu() else 0.5
@@ -84,6 +94,7 @@ func test_the_dress_and_vest_stay_on_through_the_dance() -> void:
 			worst[1] = maxi(worst[1], character.garment_crossings())
 			worst[2] = maxi(worst[2], character.self_intersections())
 	check_eq(worst[0], 0, "worst crossings with the body")
+	check_eq(character.mesh_crossings(), 0, "crossings with the drawn mesh at the end")
 	check_eq(worst[1], 0, "worst crossings between the garments")
 	check_eq(worst[2], 0, "worst self-intersections")
 	check_eq(waiting, 0, "most body parts waiting outside DAT")
@@ -107,9 +118,10 @@ func test_the_dress_and_vest_stay_on_through_the_dance() -> void:
 ## The dress grabbed at the front of the hips while the character dances, dragged and let go: far
 ## sideways and slowly (1.5 m at 2 m/s), far and at once (1 m up and out in 3 ticks), part way up
 ## (60 cm in 20 ticks) and back through the body (50 cm in 40 ticks). Unlimited, such drags tore the
-## dress off its band and through the body, or slowed the solver to a crawl (Phase 6's known issue);
-## with the character's grab_reach the garments stay on and clear of the body, and the solver
-## settles back to the dance's speeds. GPU only (about 260 ticks a case).
+## dress off its band and through the body, or slowed the solver to a crawl (Phase 6's known issue;
+## on the collider before its proxy); with the character's grab_reach the garments stay on and
+## clear of the body, and the solver settles back to the dance's speeds. GPU only (about 260 ticks a
+## case).
 func test_dragging_the_dress_and_letting_go_leaves_it_on() -> void:
 	if not _gpu():
 		return

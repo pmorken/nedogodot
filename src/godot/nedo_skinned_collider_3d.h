@@ -20,9 +20,12 @@
 // joined (the forearm at the wrist): cloth that reaches the inside of an open part is pushed by
 // contact planes it is deep behind, with a force growing as the square of the depth, and the solver
 // blows up (PLAN, Phase 7 chunk 2). Leave out only parts that cloth cannot reach, or whose
-// neighbours stay closed.
+// neighbours stay closed. A lower-resolution proxy (the mesh_instance a hidden MeshInstance3D skinned
+// to the same skeleton) is cheaper: its contact planes cost per triangle; it too must be closed
+// wherever cloth can reach (NedoCharacter's replaces each hand by a convex hull per bone).
 //
-// Not in DAT yet: a fast limb can still pass through cloth (Phase 5 chunk 3).
+// Each part is in DAT like a rigid collider (its copy truncated per vertex), so a fast limb cannot
+// pass through cloth; where cloth is pinched between two parts the copies are held back.
 #pragma once
 
 #include <array>

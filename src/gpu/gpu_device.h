@@ -87,6 +87,11 @@ public:
   void retire_any(std::shared_ptr<void> resource);
   // Frees what retire() kept once it is safe (also called by wait() and Commands).
   void release_retired();
+  // A synchronous read just returned: on the main device RenderingDevice stalls until every frame's
+  // work has run, so everything retired so far is free to go. Without it, ticks stepped without
+  // frames (tests, probes) never free what they retire (each change of the colliders in DAT
+  // retires the contact buffers: over 3 GB a character, until the GPU runs out; Phase 8 chunk 1).
+  void stalled();
 
   // Dispatches recorded so far (including gated ones), for benchmarks.
   [[nodiscard]] uint64_t dispatch_count() const { return dispatch_count_; }

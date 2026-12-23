@@ -3,7 +3,8 @@ extends Node3D
 ## The Phase 5 character: Quaternius's CC0 mannequin (rigs/assets/character/mannequin.glb, trimmed
 ## by tools/examples/trim_character.py; 1.83 m, a T-pose bind), given a feminine figure (bust,
 ## slimmer shoulders and arms, waist, hips) by tools/examples/shape_character.py (mannequin_f.glb),
-## with a NedoSkinnedCollider3D on its mesh, and the dress and short open vest of
+## with a NedoSkinnedCollider3D on a proxy of its mesh (`proxy`: the body with each hand as a convex
+## hull per bone, tools/examples/make_character_proxy.py), and the dress and short open vest of
 ## tools/examples/make_character_garments.py, fitted to its T-pose, sharing one solver, each
 ## attached to the body by its green band (the dress's top, the vest's collar). The character holds
 ## its T-pose for `dress_time` (the garments settle), then blends into its animation over
@@ -13,9 +14,12 @@ extends Node3D
 
 const DIR := "res://rigs/assets/character/"
 const MODEL := DIR + "mannequin_f.glb"
+const PROXY := DIR + "mannequin_f_collider.glb"
 ## The garments' grab_reach: a mouse drag pulls a garment with at most 0.4 times its weight. More
 ## (or no limit) stretches it against its band and the dancing body until the solver gives way
-## (Phase 7: 7 of 16 drags failed unlimited, 5 at 5 cm, 2 at 2 cm, none at 1 cm).
+## (Phase 7: 7 of 16 drags failed unlimited, 5 at 5 cm, 2 at 2 cm, none at 1 cm). On the proxy,
+## drags stepped tick by tick pass unlimited, but with real frames the dress dragged back through
+## the body crosses it at 2 and 5 cm (20 and 27 crossings), not at 1 cm (PLAN, Phase 8 chunk 1).
 const GRAB_REACH := 0.01
 
 var dress_time := 0.5
@@ -24,12 +28,14 @@ var animation := "Dance"  # also in mannequin.glb: Idle, Walk, Jog_Fwd (see the 
 var manual := false
 var skeleton: Skeleton3D
 var mesh_instance: MeshInstance3D
+var proxy: MeshInstance3D  # hidden, under `skeleton`
 var player: AnimationPlayer
 var collider: NedoSkinnedCollider3D
 var dress: NedoCloth3D
 var vest: NedoCloth3D
 var _time := 0.0
 var _started := false
+var _mesh_surface: NedoSkinnedCollider3D  # the drawn mesh, skinned for mesh_crossings() only
 
 
 ## `with_vest` false: the dress alone.
@@ -42,14 +48,27 @@ func _init(with_vest := true, backend := NedoDeformable3D.BACKEND_GPU) -> void:
 	player = model.get_node("AnimationPlayer")
 	player.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_PHYSICS
 
+	# The proxy's mesh and skin under the character's skeleton, so the same pose drives it.
+	var proxy_model: Node3D = load(PROXY).instantiate()
+	var source: MeshInstance3D = proxy_model.find_children("*", "MeshInstance3D")[0]
+	proxy = MeshInstance3D.new()
+	proxy.name = "ColliderProxy"
+	proxy.mesh = source.mesh
+	proxy.skin = source.skin
+	proxy.visible = false
+	proxy_model.free()
+	skeleton.add_child(proxy)
+	proxy.skeleton = proxy.get_path_to(skeleton)
+
 	collider = NedoSkinnedCollider3D.new()
 	collider.name = "Collider"
 	# Every bone collides, hands too (upstream leaves the hands out). Without the hands the arms'
 	# surface is open at the wrists: cloth passing a hand meets the forearm's inside, whose contact
 	# planes push it with a force growing with the square of the depth, and the optimizer's step runs
-	# away (Phase 7 chunk 2: 20 blow-ups in 4 minutes of dance, none with the hands).
+	# away (Phase 7 chunk 2: 20 blow-ups in 4 minutes of dance, none with the hands). The proxy keeps
+	# the surface closed with an eighth of the hands' triangles (PLAN, Phase 8 chunk 1).
 	add_child(collider)
-	collider.mesh_instance = collider.get_path_to(mesh_instance)
+	collider.mesh_instance = collider.get_path_to(proxy)
 
 	dress = _garment("dress.json", Color(0.72, 0.22, 0.3), backend)
 	dress.name = "Dress"
@@ -68,6 +87,12 @@ func _garment(file: String, color: Color, backend: int) -> NedoCloth3D:
 	cloth.backend = backend
 	add_child(cloth)
 	return cloth
+
+
+## Collides with the character's own mesh instead of the proxy (for comparisons; before the first
+## tick).
+func use_full_mesh() -> void:
+	collider.mesh_instance = collider.get_path_to(mesh_instance)
 
 
 ## The garments (the dress, then the vest if any).
@@ -125,6 +150,24 @@ func restart() -> void:
 func body_crossings() -> int:
 	var vertices := collider.get_skinned_vertices()
 	var triangles := collider.get_triangles()
+	var out := 0
+	for cloth in garments():
+		out += cloth.count_collider_crossings(vertices, triangles)
+	return out
+
+
+## As body_crossings(), against the drawn mesh instead of the collider's proxy (the cloth lies on the
+## proxy, whose hands stand up to 1 mm off the drawn ones and leave fingers up to 4.3 mm outside).
+func mesh_crossings() -> int:
+	if _mesh_surface == null:
+		_mesh_surface = NedoSkinnedCollider3D.new()
+		_mesh_surface.name = "MeshSurface"
+		_mesh_surface.enabled = false
+		_mesh_surface.collision_layer = 0
+		add_child(_mesh_surface)
+		_mesh_surface.mesh_instance = _mesh_surface.get_path_to(mesh_instance)
+	var vertices := _mesh_surface.get_skinned_vertices()
+	var triangles := _mesh_surface.get_triangles()
 	var out := 0
 	for cloth in garments():
 		out += cloth.count_collider_crossings(vertices, triangles)

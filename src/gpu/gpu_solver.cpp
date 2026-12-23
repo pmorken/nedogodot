@@ -499,6 +499,7 @@ bool GpuClothSolver::sync_bodies(const std::vector<DatBody> *bodies, godot::Stri
     same = admitted_[b]->key == bodies_[b].key && admitted_[b]->mesh == bodies_[b].mesh;
   }
   if (!same) {
+    ++body_set_changes_;
     // Where each remaining copy is (a stall: the set changes rarely). A deforming copy's vertices:
     // where it is (candidate) and its last target (proposal).
     std::vector<float> old_state;

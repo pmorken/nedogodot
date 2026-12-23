@@ -345,6 +345,7 @@ bool GpuSimulation::poll(Dictionary &stats, String &warning) {
     }
   }
   stats["contact_capacity_mb"] = static_cast<double>(solver_->contact_bytes()) / (1024.0 * 1024.0);
+  stats["dat_set_changes"] = static_cast<int64_t>(solver_->body_set_changes());
   return ok;
 }
 

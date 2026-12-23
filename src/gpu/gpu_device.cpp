@@ -176,6 +176,12 @@ void Device::retire_any(std::shared_ptr<void> resource) {
   retired_.push_back({frames_drawn(), std::move(resource)});
 }
 
+void Device::stalled() {
+  if (!owned_) {
+    retired_.clear();
+  }
+}
+
 void Device::release_retired() {
   if (owned_ || retired_.empty()) {
     return; // a local device releases in wait()
@@ -291,6 +297,7 @@ void Buffer::upload(const void *data, uint32_t bytes, uint32_t offset) {
 
 void Buffer::download(void *out, uint32_t bytes, uint32_t offset) const {
   const PackedByteArray data = device_->rd()->buffer_get_data(rid_, offset, bytes);
+  device_->stalled();
   std::memcpy(out, data.ptr(), std::min<size_t>(bytes, static_cast<size_t>(data.size())));
 }
 
@@ -323,6 +330,7 @@ Texture::Texture(Device &device, uint32_t width, uint32_t height)
 
 std::vector<Vec3> Texture::download_xyz(size_t count) const {
   const PackedByteArray data = device_->rd()->texture_get_data(rid_, 0);
+  device_->stalled();
   const size_t texels = std::min(count, static_cast<size_t>(data.size()) / (4 * sizeof(float)));
   std::vector<Vec3> out(texels);
   const auto *floats = reinterpret_cast<const float *>(data.ptr());

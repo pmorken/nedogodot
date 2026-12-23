@@ -36,5 +36,6 @@
 - Used for: the character mannequin and its animations, trimmed by
   `tools/examples/trim_character.py` to `project/rigs/assets/character/mannequin.glb` (the mesh,
   skin and five of the animations), and reshaped by `tools/examples/shape_character.py` into
-  `mannequin_f.glb` (a feminine figure). The garments fitted to it are generated
+  `mannequin_f.glb` (a feminine figure), from which `tools/examples/make_character_proxy.py` makes
+  its collision proxy, `mannequin_f_collider.glb`. The garments fitted to it are generated
   (`tools/examples/make_character_garments.py`).
