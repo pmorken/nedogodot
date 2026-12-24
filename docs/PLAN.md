@@ -2047,6 +2047,60 @@ time with about 8K cloth vertices measured and either at 30 fps or its gap expla
    (2.3); every grab clean (GPU 25-27 ms); the walking rig clean (29-36 ms).
 5. Exit: the measurements (`measure/character.gd` per animation, the stability measure), the plan's
    Phase 5 gaps closed or restated, the user notes.
+   *Done (the jog recorded as the limit, the user's choice):* after the figure's adjustments the
+   jog was worse than in chunk 2, and a diagnosis (a per-tick probe of the fastest vertices, the
+   held copies and the crossings; the dress alone; garment variants) found two causes. (1) The
+   thigh against the hem, with the dress alone as well: each stride the thigh rises faster than the
+   cloth can move, its DAT copy is held behind the hem while the drawn leg passes through (70-90
+   crossings for 0.3 s in one failing run), and when the copy is let go it catches up at once and
+   sweeps the hem at 25-40 m/s (the leg moves at 6-8 m/s; the hips at most 1.8 m/s, with no jump
+   at the loop). Sometimes it settles, sometimes the dress blows off. (2) The open vest, hanging
+   from its collar alone: the forearms and the stride's bounce fling its front panels over the
+   shoulders. The stability measure, 2 x 60 s of jog: the shipped garments diverged at 5 s
+   (stopped there); the dress alone at 29 and 3 s (19 blow-ups); the vest's hem tied to the body
+   all round (67 attached vertices, a belted look) one run at 21 s, the other survived 17
+   blow-ups; the front panels' hems alone worse; the jog at 0.6 times the speed one run at 47 s,
+   the other survived. Tried and reverted: a 10 m/s cap on the stored velocity (no better), and a
+   limit on how fast a held copy catches up (its target half a refresh radius behind the drawn
+   surface each substep: blown off by 1.6 s, the dress's band attached to the drawn body squeezing
+   cloth against the lagging copy). Making a held copy let go gently without fighting the
+   attachments is left for a later phase. `Character Dress` labels the jog as beyond the solver's
+   limit; the user notes gain the jog's diagnosis and a section on garments that blow up (expect
+   it past about 3-5 m/s, with loose panels or pinches; nothing warns; what helps).
+   Results (RTX 5070 Ti, the dress and vest, 3,857 cloth vertices), `measure/character.gd` over 5 s
+   with real frames, GPU ms a tick (mean / max):
+
+   | Run | GPU ms | fps | Body | Garments | Self | Held |
+   |-----|-------:|----:|-----:|---------:|-----:|-----:|
+   | dance, 8 iterations | 25.8 / 35.3 | 35.6 | 0 | 0 | 0 | 0 |
+   | dance, 6 iterations | 21.6 / 28.3 | 40.6 | 0 | 0 | 0 | 0 |
+   | dance, collider off | 14.8 / 19.5 | 49.6 | 0 | 0 | 0 | 0 |
+   | idle | 19.5 / 22.3 | 42.6 | 0 | 0 | 0 | 0 |
+   | walk | 26.7 / 38.5 | 34.0 | 0 | 0 | 0 | 0 |
+   | jog | 347.2 / 761.8 | 10.3 | 3,503 | 0 | 18 | 37 |
+
+   The stability measure, 4 x 60 s each (chunk 4's last run, on the same code): no failed run and
+   no blow-up for the dance (worst 4.0 m/s), the dance at 2x (6.3), the idle (0.7) and the walk
+   (2.3); the dance in the dress alone (2,759 vertices, a scratch probe on the same measure) no
+   failed run and no blow-up either (worst 3.9 m/s, no second with a crossing, 18.5 ms a tick). Phase 5's gaps: the dance at double speed and the idle and walk are closed;
+   the dress alone (a worst of 3 crossings then) as well; the 8K target is restated (chunk 3: 20 fps at 8,139 vertices, the
+   pair search and the network); the skinned arm's elbow at 130 degrees stays open (linear blend
+   skinning folds the crease; no character animation bends that far). Phase 5's open questions:
+   fast-moving characters answered by chunk 4 (`inertia_scale`; past about 3 m/s the cloth lags
+   whatever the scale), proxy or render mesh by chunk 1 (a closed proxy, the hands as hulls),
+   penetrating poses by chunk 2 (cut the garments for the motion, keep limbs apart; per-bone
+   exclusions not built).
+
+**Exit**: met except for the jog, which is recorded as beyond the solver's limit (the user's
+choice). The character dances (at 1x and 2x), idles and walks in the dress and vest for minutes
+with no cloth crossing the body, between or within the garments, and the garments staying on (4 x
+60 s each with no blow-up; 5 s with real frames with no crossing or held copy); the dance at 25.8
+ms of GPU a tick (35.6 fps) with the hands colliding as hulls, where the full hands took 39.5 ms
+(24 fps); the frame time with 8,139 cloth vertices measured at 48.8 ms (20.5 fps) and its gap
+explained (chunk 3). The jog crosses the body each stride and blows the garments off within
+seconds to a minute.
+
+**Status**: awaiting the manual checklist (`docs/manual-tests/phase8.md`, chunk 5).
 
 ## Later: inelastic contact, compression and fracture
 
