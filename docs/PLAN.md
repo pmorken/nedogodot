@@ -2100,7 +2100,9 @@ ms of GPU a tick (35.6 fps) with the hands colliding as hulls, where the full ha
 explained (chunk 3). The jog crosses the body each stride and blows the garments off within
 seconds to a minute.
 
-**Status**: awaiting the manual checklist (`docs/manual-tests/phase8.md`, chunk 5).
+**Status**: complete. Manual checklist signed off 2026-12-24 (`docs/manual-tests/phase8.md`). Exit
+met for the dance (1x and 2x), idle and walk; the jog is recorded as beyond the solver's limit (a
+held DAT copy that lets go gently is left for a later phase); 8K cloth vertices run at 20 fps.
 
 ## Later: inelastic contact, compression and fracture
 
