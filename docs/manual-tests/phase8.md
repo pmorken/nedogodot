@@ -83,8 +83,8 @@ explain why and what helps with garments that blow up. Nothing else changes.
 
 | # | Step | Expected | Pass? |
 |---|------|----------|-------|
-| 1 | Open **Character Dress** and watch each animation (**A**) for two minutes; the dance also at double speed (**S**). | Dance, idle and walk: counts 0 and held 0 throughout (the dance at 2x at most a moment's crossings); GPU about 26, 20 and 27 ms. | |
-| 2 | Press **A** until the jog. | The status line reads "Jog_Fwd (beyond the solver's limit)"; the legs pass through the hem each stride, the counts climb and the garments may blow off within seconds. **Space** (dress again) recovers. | |
-| 3 | Run `godot --path project -s res://measure/character.gd` (windowed), then with `-- Idle` and `-- Walk`. | Dance rows about 26, 22 and 15 ms (8 iterations, 6, collider off), idle about 20, walk about 27; body, garments, self, held and waiting 0 in each. | |
-| 4 | Read "When garments blow up" in `docs/user-notes.md`. | It reads as guidance a user could act on. | |
-| 5 | Run `python tools/check.py` (editor closed). | Every step ok. | |
+| 1 | Open **Character Dress** and watch each animation (**A**) for two minutes; the dance also at double speed (**S**). | Dance, idle and walk: counts 0 and held 0 throughout (the dance at 2x at most a moment's crossings); GPU about 26, 20 and 27 ms. | ✅ |
+| 2 | Press **A** until the jog. | The status line reads "Jog_Fwd (beyond the solver's limit)"; the legs pass through the hem each stride, the counts climb and the garments may blow off within seconds. **Space** (dress again) recovers. | ✅ |
+| 3 | Run `godot --path project -s res://measure/character.gd` (windowed), then with `-- Idle` and `-- Walk`. | Dance rows about 26, 22 and 15 ms (8 iterations, 6, collider off), idle about 20, walk about 27; body, garments, self, held and waiting 0 in each. | ✅ |
+| 4 | Read "When garments blow up" in `docs/user-notes.md`. | It reads as guidance a user could act on. | ✅ |
+| 5 | Run `python tools/check.py` (editor closed). | Every step ok. | ✅ |
