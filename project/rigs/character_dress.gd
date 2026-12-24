@@ -67,6 +67,7 @@ func _process(_delta: float) -> void:
 		)
 		% [
 			_character.animation,
+			" (beyond the solver's limit)" if _character.animation in BEYOND_LIMIT else "",
 			SPEEDS[_speed_index],
 			(
 				_character.dress.get_simulated_vertex_count()
