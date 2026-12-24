@@ -245,6 +245,9 @@ then on holds each to that point as the body moves.
   spot, and hard-attached vertices are dragged across by DAT a budget at a time.
 - Targets are the collider's surface at the end of each substep (upstream takes them from the DAT
   copy, which differs only while the copy is held back).
+- **The first `attach_to` also turns on recovery** against that collider: a body that stays crossed
+  with it is put back at its start state (see "When garments blow up" under "Dressing a
+  character"). Set `recover_crossings = false` on bodies meant to pass through it.
 
 ## Garments: rest_from_uv and stitches
 
@@ -347,6 +350,14 @@ set-up). What it took:
   substeps, stiffer contact, more iterations, a margin on the legs, a cap on the cloth's speed and
   a limit on how fast a held copy catches up did not fix it, and several made it worse.
 
+- **Cost** (RTX 5070 Ti, the dress and vest, 3,857 cloth vertices, 8 iterations): the dance about
+  26 ms of GPU per tick (36 fps), the idle 20 (43), the walk 27 (34); the jog, once it crosses
+  the body, several hundred (before the figure's subdivided chest added 1,200 triangles to the
+  proxy: dance 22, idle 18, walk 25).
+  The same garments twice as fine (8,139 vertices) dance at 49 ms (20 fps); see "Where the GPU time
+  goes" above. Smaller collider triangles do not make detection cheaper: a proxy split to 4 cm
+  edges (12,480 triangles) cost more in all (the body's copies and contact pairs).
+
 ### When garments blow up
 
 Expect to meet this with your own characters and animations. The solver moves each vertex at most
@@ -364,13 +375,28 @@ animation (`measure/character_stability.gd` is a template). The usual causes and
   thigh): give the garment room or move the limbs apart (`NedoCharacter.ARM_SPREAD`).
 - *Grabs*: give the garment a `grab_reach` (1 cm on a character).
 - More substeps, iterations or contact stiffness seldom help a fast limb and can make it worse.
-- **Cost** (RTX 5070 Ti, the dress and vest, 3,857 cloth vertices, 8 iterations): the dance about
-  26 ms of GPU per tick (36 fps), the idle 20 (43), the walk 27 (34); the jog, once it crosses
-  the body, several hundred (before the figure's subdivided chest added 1,200 triangles to the
-  proxy: dance 22, idle 18, walk 25).
-  The same garments twice as fine (8,139 vertices) dance at 49 ms (20 fps); see "Where the GPU time
-  goes" above. Smaller collider triangles do not make detection cheaper: a proxy split to 4 cm
-  edges (12,480 triangles) cost more in all (the body's copies and contact pairs).
+
+**Recovery** (`recover_crossings`, on by default). Cloth thrown inside the body never comes back
+by itself: contact pushes it further in, and it jitters there, holding the body's DAT copies back,
+long after the motion that put it there. So a body attached to a `NedoSkinnedCollider3D` (its
+first `attach_to` makes that the recovery collider) is checked about every 0.25 s for crossings
+with that collider's surface (a read back from the GPU), and once it has crossed at every check
+for `recover_time` (1 s) it is re-placed: every body on that collider in its solver goes back to
+its start state (`initial_positions`, else its rest shape) at rest, and the collider's pose blends
+from the skeleton's rest pose to the live one over `recover_blend_time` (1 s), so DAT fits the
+cloth back onto the body as it did at the start, while the character keeps moving. A grab is
+let go. Each body emits `recovered()` (`get_recovery_count()` counts them; `recover()` does it
+on demand).
+- It relies on the garments starting clear of the collider's rest pose, as garments modelled on
+  the T-pose do; attach them in that state.
+- Re-placing from where the cloth was bound on the moving surface does not work: loose cloth sits
+  up to 20 cm from the nearest body triangle, and that offset turns with the triangle, so a hem
+  bound to one thigh swings through the other leg (hundreds of crossings after every re-place).
+- The garment visibly jumps and re-fits over the blend. Turn it off where that is worse than a
+  crossing (`recover_crossings = false`), or hide the moment with the signal.
+- During the blend, everything that collides with that collider sees it blending from the rest
+  pose, not only the re-placed garments.
+- A body crossing itself or another garment, but not the body, is not re-placed.
 
 ## Characters moving through the world: motion_frame and inertia_scale
 

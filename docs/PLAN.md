@@ -2136,7 +2136,7 @@ on by default), and the held copy is let go without the sweep, so the jog can pa
   bound, on the bind pose); when it has stayed crossed it is re-placed at those targets on the
   current pose, its velocity zeroed, and left to settle. Without a skinned collider, from its rest
   shape in its node's frame. The check runs about once a second (a read back), or on the GPU if
-  the read back costs too much.
+  the read back costs too much. (Built differently: see chunk 1.)
 - *A held copy let go gently:* the cause of the sweep diagnosed from the copies' lag and the
   cloth's speed per substep, then a fix chosen: candidates are the attachments following the copy
   while it is held (so band and copy agree), a release eased over several substeps, a motion budget
@@ -2162,6 +2162,46 @@ If the held copy cannot be let go gently, the exit is met by recovery alone and 
 1. Recovery: the binding of a whole garment to a skinned collider, the check, the re-place, the
    property, the signal and the tests; the cost of the check; the rig's count and switch. The jog
    measured with it (how often it re-places, what it looks like).
+   *Done (re-placed from the start state, not a binding):* the planned re-place failed. Every
+   vertex bound to the collider's surface at its start (as the bands are) and put back at its
+   targets on the current pose left the garments crossing the body (a probe calling `recover()`
+   eight times per animation, crossings 0.1 s later: dance 920-937 with 23-49 self-intersections,
+   idle 0-300, walk 0-346, jog 294-1,470): loose cloth sits up to 20 cm from its nearest triangle,
+   and that offset turns with the triangle (a hem bound to one thigh swings through the other leg;
+   neighbours bound to different limbs fold through each other). A rewind to the last clean
+   state was rejected too: the DAT copies restart at the drawn pose (restoring them would need
+   new solver state on both backends), and a copy catching up a second's motion is the sweep
+   itself. What works is what every character start does: the garments go back to their start
+   state (`initial_positions`, else the rest shape, in the node's frame now) at rest, and the
+   collider's pose blends in bone space from the skeleton's rest pose to the live one
+   (`NedoSkinnedCollider3D.begin_rest_blend` / `set_rest_blend`: each bone's local pose
+   interpolated from its rest, down the hierarchy, eased in and out), so DAT fits the cloth on
+   while the drawn character keeps moving. The same probe: dance, idle and walk 0 crossings at
+   every sample through and after the 1 s blend (worst 1.7-3.1 m/s); the jog clean through the
+   blend, its own crossings back within a second after. `NedoDeformable3D` gains
+   `recover_crossings` (on), `recover_time` (1 s), `recover_blend_time` (1 s), `recover()`,
+   `get_recovery_count()`, `get_recovery_collider()` and `recovered()`; the first `attach_to`
+   sets the recovery collider. `BodyGroup` counts each member's crossings with its recovery
+   collider every 0.25 s of simulated time (a read back of the positions, `count_crossings` on
+   the CPU against the welded surface; skipped while blending) and, when one has crossed at every
+   check for its `recover_time`, re-places every member on that collider in one state (the DAT
+   copies start over, a grab is let go). The dress pushed 12 cm into the dancing body: re-placed
+   once, 1.0 s later, clean after (5 crossings at one sample); with recovery off, 700-1,360
+   crossings to the end. No false recovery: the stability measure (recovery on), 60 s each, the
+   dance (2 runs), the dance at 2x, the idle and the walk no re-place and no blow-up (worst 4.4,
+   6.6, 0.6, 2.3 m/s). The jog still fails (2 x 60 s: one run's seconds slowed past 15 s of wall
+   time by 3 s, at 125 ms a tick; the other crossed again by 8 s; one recovery each): recovery
+   does its part, the held copy is chunk 2's. The check costs nothing measurable:
+   `measure/character.gd` (now taking `norecover`), the dance twice each way, 25.2 and 25.2 ms of
+   GPU a tick and 33.8 and 33.1 fps with recovery on, 25.8 and 25.8 ms and 33.2 and 33.5 fps off. Found on the way: the attachment test of a
+   sleeve hanging from a shaking arm had built its sleeve before turning it, so the sleeve lay
+   across the arm (30 crossings throughout; the test checked only the ring): recovery re-placed
+   it, and the test now rebuilds the sleeve where it hangs and checks it starts clear. The rig
+   shows the re-place count and switches recovery (R). Tests (`test_surface_attachments.gd`, CPU
+   and GPU): a sleeve pushed into a bent arm is re-placed once within recover_time and a check and
+   is clear after the blend, and left in the arm with recovery off; `recover()` puts the body at
+   its start state, lets go of a grab, blends the collider from rest to live, and detaching
+   forgets the collider; the character's animations through two loops with no re-place.
 2. The held copy: diagnosis (per substep, each held copy's lag, the cloth's speed near it, the
    attachments' pull), then the fix; the jog's stability measure with and without recovery.
 3. Exit: the measurements, the user notes.
