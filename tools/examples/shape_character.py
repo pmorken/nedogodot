@@ -6,21 +6,25 @@ Usage: python tools/examples/shape_character.py
 A smooth warp of the bind pose (a T-pose, y up, facing +z), weighted per vertex by how much of it
 the torso, collarbones and thighs carry (much of the chest's front is skinned to the collarbones),
 and the arms drawn in (hands and lower legs keep their shape):
-  - a bust: two rounded bumps on the chest's front,
+  - a bust: the chest's front subdivided (its edges are about 3.8 cm, too coarse to round), the
+    pectoral plate flattened (the mannequin's chest juts forward to a ledge at its lower edge),
+    and two rounded bumps on it,
   - a narrower upper chest, ribcage and waist,
   - hips widened gently from the waist and a fuller seat, fading out down the thighs,
   - slimmer shoulders, upper arms and forearms: each arm vertex drawn towards its bone's line (by
-    its weight on that bone), so the joint rings and the join to the torso stay whole,
+    its weight on that bone), so the joint rings and the join to the torso stay whole; the top of
+    the upper arm (the shoulder muscle) more,
   - narrower shoulders: each arm moved SHOULDER_IN towards the middle, its joints with it,
   - smaller feet: shorter and narrower about the ankle (the sole stays on the floor), the toe
     joint with them,
   - a rounder head: shorter, a little wider and shallower about its joint.
-The bones, weights and animations are kept; a moved joint (the upper arms, the toes) gets its new
-bind-pose position in the skin's inverse binds, its node's rest translation and the animations'
-translation keys (the animations key every bone's translation, at its rest), so every animation
-plays as before with the joint where it now is. Normals are turned by the warp's inverse
-transpose. The garments (make_character_garments.py) and the collision proxy
-(make_character_proxy.py) are made from the result.
+The bones and animations are kept (and the weights, interpolated where the chest is subdivided);
+a moved joint (the upper arms, the toes) gets its new bind-pose position in the skin's inverse
+binds, its node's rest translation and the animations' translation keys (the animations key
+every bone's translation, at its rest), so every animation plays as before with the joint where
+it now is. Normals are turned by the warp's inverse transpose. The garments
+(make_character_garments.py) and the collision proxy (make_character_proxy.py) are made from the
+result.
 """
 
 from __future__ import annotations
@@ -53,9 +57,13 @@ SHAPED = (
 )
 
 BUST_Y = 1.36  # the bust's centre height (armpits about 1.38)
-BUST_X = 0.072  # either side of the middle
-BUST_SIZE = (0.040, 0.048)  # gaussian widths across and up
-BUST_DEPTH = 0.052  # forward at the centre of each bump
+BUST_X = 0.078  # either side of the middle
+BUST_SIZE = (0.042, 0.042)  # gaussian widths across and up
+BUST_DEPTH = 0.058  # forward at the centre of each bump
+CHEST_EDGE = 0.025  # metres: the chest's front is subdivided to edges at most this long
+PLATE = (1.29, 1.45, 0.03)  # the pectoral plate's heights (from, to, easing out over)
+PLATE_Z = 0.07  # the chest's front stands out from z = PLATE_Z ...
+PLATE_FLATTEN = 0.7  # ... this much less
 CHEST_Y, CHEST_REACH = 1.48, 0.12
 CHEST_SCALE = 0.86  # x: a narrower upper chest, so the shoulders read narrower
 RIBS_Y, RIBS_REACH = 1.24, 0.12
@@ -64,12 +72,18 @@ WAIST_Y, WAIST_REACH = 1.07, 0.13
 WAIST_SCALE = (0.86, 0.92)  # x, z about the torso's middle
 HIPS_Y, HIPS_REACH = 0.88, 0.20  # a long reach: the waist eases into the hips
 HIPS_SCALE = (1.09, 1.04, 1.14)  # x, z in front, z behind (the seat)
-# Arm bones drawn in towards their lines: (bone, the bone its line runs to, scale across the line).
+# Arm bones drawn in towards their lines: (bone, the bone its line runs to, scale across the line,
+# the scale at the bone's top, easing to `scale` over the first TOP_REACH of the line).
 LIMBS = [
-    (f"DEF-{bone}.{side}", f"DEF-{to}.{side}", scale)
+    (f"DEF-{bone}.{side}", f"DEF-{to}.{side}", scale, top)
     for side in ("L", "R")
-    for bone, to, scale in (("shoulder", "upper_arm", 0.72), ("upper_arm", "forearm", 0.76), ("forearm", "hand", 0.80))
+    for bone, to, scale, top in (
+        ("shoulder", "upper_arm", 0.72, 0.72),
+        ("upper_arm", "forearm", 0.76, 0.64),  # the shoulder muscle where it meets the arm
+        ("forearm", "hand", 0.80, 0.80),
+    )
 ]
+TOP_REACH = 0.45
 SHOULDER_IN = 0.02  # metres each arm (the upper arm's joint and all below it) moves towards the middle
 FOOT_SCALE = 0.8  # across and along, about the ankle (DEF-foot's joint)
 HEAD_SCALE = (1.07, 0.88, 0.96)  # x, y, z about the head's joint (DEF-head)
@@ -78,6 +92,12 @@ HEAD_SCALE = (1.07, 0.88, 0.96)  # x, y, z about the head's joint (DEF-head)
 def bump(y: np.ndarray, centre: float, reach: float) -> np.ndarray:
     """1 at `centre`, falling smoothly (cosine squared) to 0 at `reach` away."""
     t = np.clip(np.abs(y - centre) / reach, 0.0, 1.0)
+    return np.cos(0.5 * np.pi * t) ** 2
+
+
+def band(y: np.ndarray, low: float, high: float, ease: float) -> np.ndarray:
+    """1 from `low` to `high`, easing (cosine squared) to 0 over `ease` beyond either end."""
+    t = np.clip(np.maximum(low - y, y - high) / ease, 0.0, 1.0)
     return np.cos(0.5 * np.pi * t) ** 2
 
 
@@ -103,28 +123,31 @@ def warp(p: np.ndarray) -> np.ndarray:
     z_scale = HIPS_SCALE[1] + (HIPS_SCALE[2] - HIPS_SCALE[1]) * behind
     out[:, 2] += (z - c) * (z_scale - 1.0) * h
     front = 0.5 + 0.5 * np.tanh((z - c - 0.04) / 0.015)
+    across = bump(x, 0.0, 0.17)
+    plate = band(y, *PLATE) * front * across
+    out[:, 2] -= PLATE_FLATTEN * np.maximum(z - PLATE_Z, 0.0) * plate
     for side in (-1.0, 1.0):
         d = ((x - side * BUST_X) / BUST_SIZE[0]) ** 2 + ((y - BUST_Y) / BUST_SIZE[1]) ** 2
-        lift = BUST_DEPTH * np.exp(-0.5 * d) * front
-        out[:, 2] += lift
-        out[:, 1] -= 0.25 * lift  # a little weight: the fullness sits low
+        out[:, 2] += BUST_DEPTH * np.exp(-0.5 * d) * front
     return out
 
 
-def towards_line(p: np.ndarray, a: np.ndarray, b: np.ndarray, scale: float) -> np.ndarray:
+def towards_line(p: np.ndarray, a: np.ndarray, b: np.ndarray, scale: float, top: float) -> np.ndarray:
     """The displacement scaling points `p` across the segment a-b (towards their nearest points on
-    it; round its ends, towards the end)."""
+    it; round its ends, towards the end), by `top` at a easing to `scale` over TOP_REACH."""
     ab = b - a
     t = np.clip(((p - a) @ ab) / (ab @ ab), 0.0, 1.0)
-    return (scale - 1.0) * (p - (a + t[:, None] * ab))
+    u = np.clip(t / TOP_REACH, 0.0, 1.0)
+    s = top + (scale - top) * u * u * (3.0 - 2.0 * u)
+    return (s - 1.0)[:, None] * (p - (a + t[:, None] * ab))
 
 
 def shaped(points: np.ndarray, weight: np.ndarray, limbs: list, parts: list) -> np.ndarray:
-    """`weight`: each vertex's share of the torso warp; `limbs`: (weights, a, b, scale) per limb;
+    """`weight`: each vertex's share of the torso warp; `limbs`: (weights, a, b, scale, top) per limb;
     `parts`: (weights, centre, scale per axis, offset) per part scaled about a centre and moved."""
     out = points + weight[:, None] * warp(points)
-    for w, a, b, scale in limbs:
-        out += w[:, None] * towards_line(points, a, b, scale)
+    for w, a, b, scale, top in limbs:
+        out += w[:, None] * towards_line(points, a, b, scale, top)
     for w, centre, scale, offset in parts:
         out += w[:, None] * ((points - centre) * (np.asarray(scale) - 1.0) + offset)
     return out
@@ -161,6 +184,182 @@ def write(gltf: dict, binary: bytearray, index: int, values: np.ndarray) -> None
     if "min" in accessor:
         accessor["min"] = [float(m) for m in values.min(axis=0)]
         accessor["max"] = [float(m) for m in values.max(axis=0)]
+
+
+def in_chest(p: np.ndarray) -> np.ndarray:
+    """Points on the chest's front (the bind pose), where it is subdivided."""
+    return (p[..., 1] > 1.25) & (p[..., 1] < 1.50) & (p[..., 2] > 0.0) & (np.abs(p[..., 0]) < 0.17)
+
+
+def merged_weights(joints: np.ndarray, weights: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Two vertices' skin weights averaged: the four largest, renormalised."""
+    total: dict[int, float] = {}
+    for j, w in zip(joints.ravel(), weights.ravel(), strict=True):
+        total[int(j)] = total.get(int(j), 0.0) + 0.5 * float(w)
+    best = sorted(total.items(), key=lambda item: -item[1])[:4]
+    best += [(0, 0.0)] * (4 - len(best))
+    values = np.array([w for _, w in best])
+    return np.array([j for j, _ in best]), values / values.sum()
+
+
+def add_middle(attributes: dict, a: int, b: int) -> None:
+    """Appends the middle of vertices a and b to every attribute list: positions and UVs averaged,
+    the normal renormalised, the skin weights merged."""
+    joints, weights = merged_weights(
+        np.array([attributes["JOINTS_0"][a], attributes["JOINTS_0"][b]]),
+        np.array([attributes["WEIGHTS_0"][a], attributes["WEIGHTS_0"][b]]),
+    )
+    attributes["JOINTS_0"].append(joints)
+    attributes["WEIGHTS_0"].append(weights)
+    for name, values in attributes.items():
+        if name not in ("JOINTS_0", "WEIGHTS_0"):
+            mid = (np.asarray(values[a], dtype=np.float64) + np.asarray(values[b], dtype=np.float64)) * 0.5
+            if name == "NORMAL":
+                mid /= max(np.linalg.norm(mid), 1e-9)
+            values.append(mid)
+
+
+def subdivide_chest(attributes: dict, faces: np.ndarray) -> tuple[dict, np.ndarray]:
+    """Splits every edge on the chest's front longer than CHEST_EDGE at its middle, repeatedly,
+    re-triangulating each face by which of its edges split (one: two faces; two: three; three:
+    four). An edge splits or not by its ends' positions, so both sides of a seam (vertices doubled
+    for their UVs) split alike and the surface stays closed. A middle takes its ends' attributes
+    on average (normals renormalised, skin weights merged)."""
+    attributes = {name: list(values) for name, values in attributes.items()}
+    while True:
+        p = np.array(attributes["POSITION"])
+        keys = [tuple(k) for k in np.round(p / 1e-5).astype(np.int64)]
+        split = set()
+        for face in faces:
+            for a, b in ((face[0], face[1]), (face[1], face[2]), (face[2], face[0])):
+                if np.linalg.norm(p[a] - p[b]) > CHEST_EDGE and in_chest((p[a] + p[b]) * 0.5):
+                    split.add(frozenset((keys[a], keys[b])))
+        if not split:
+            return {name: np.array(values) for name, values in attributes.items()}, faces
+        middles: dict[tuple[int, int], int] = {}
+
+        def middle(a: int, b: int, middles: dict = middles) -> int:
+            key = (min(a, b), max(a, b))
+            if key not in middles:
+                add_middle(attributes, a, b)
+                middles[key] = len(attributes["POSITION"]) - 1
+            return middles[key]
+
+        out = []
+        for face in faces:
+            v = [int(i) for i in face]
+            cut = [frozenset((keys[v[k]], keys[v[(k + 1) % 3]])) in split for k in range(3)]
+            n = sum(cut)
+            if n == 0:
+                out.append(v)
+                continue
+            for _ in range(3):  # rotate: edge a-b cut, and with two cuts b-c the other
+                if cut[0] and (n != 2 or cut[1]):
+                    break
+                v, cut = v[1:] + v[:1], cut[1:] + cut[:1]
+            a, b, c = v
+            mab = middle(a, b)
+            if n == 1:
+                out += [[a, mab, c], [mab, b, c]]
+            elif n == 2:
+                mbc = middle(b, c)
+                out += [[mab, b, mbc], [a, mab, mbc], [a, mbc, c]]
+            else:
+                mbc, mca = middle(b, c), middle(c, a)
+                out += [[a, mab, mca], [mab, b, mbc], [mca, mbc, c], [mab, mbc, mca]]
+        faces = np.array(out, dtype=np.int64)
+
+
+def append_accessor(
+    gltf: dict, binary: bytearray, values: np.ndarray, component: int, kind: str, target: int | None
+) -> int:
+    """Appends `values` to the binary chunk as a new accessor; returns its index."""
+    data = values.astype(DTYPES[component]).tobytes()
+    binary.extend(b"\0" * (-len(binary) % 4))
+    view = {"buffer": 0, "byteOffset": len(binary), "byteLength": len(data)}
+    if target is not None:
+        view["target"] = target
+    gltf["bufferViews"].append(view)
+    binary.extend(data)
+    accessor = {
+        "bufferView": len(gltf["bufferViews"]) - 1,
+        "componentType": component,
+        "count": len(values),
+        "type": kind,
+    }
+    if kind == "VEC3" and component == 5126:
+        accessor["min"] = [float(m) for m in values.min(axis=0)]
+        accessor["max"] = [float(m) for m in values.max(axis=0)]
+    gltf["accessors"].append(accessor)
+    gltf["buffers"][0]["byteLength"] = len(binary)
+    return len(gltf["accessors"]) - 1
+
+
+def subdivide_chests(gltf: dict, binary: bytearray) -> None:
+    """Subdivides the chest's front in every primitive (subdivide_chest), writing the primitive's
+    attributes and indices anew (appended; the old data stays unreferenced)."""
+    kinds = {
+        "POSITION": (5126, "VEC3"),
+        "NORMAL": (5126, "VEC3"),
+        "TEXCOORD_0": (5126, "VEC2"),
+        "TEXCOORD_1": (5126, "VEC2"),
+        "JOINTS_0": (5123, "VEC4"),
+        "WEIGHTS_0": (5126, "VEC4"),
+    }
+    for primitive in gltf["meshes"][0]["primitives"]:
+        attributes = primitive["attributes"]
+        assert set(attributes) <= set(kinds), attributes
+        values = {name: read(gltf, bytes(binary), index).astype(np.float64) for name, index in attributes.items()}
+        if gltf["accessors"][attributes["WEIGHTS_0"]]["componentType"] != 5126:
+            w = values["WEIGHTS_0"]
+            values["WEIGHTS_0"] = w / np.maximum(w.sum(axis=1, keepdims=True), 1e-9)
+        faces = read(gltf, bytes(binary), primitive["indices"]).reshape(-1, 3).astype(np.int64)
+        if not in_chest(values["POSITION"][faces].mean(axis=1)).any():
+            continue
+        values, faces = subdivide_chest(values, faces)
+        for name in attributes:
+            component, kind = kinds[name]
+            attributes[name] = append_accessor(gltf, binary, values[name], component, kind, 34962)
+        primitive["indices"] = append_accessor(gltf, binary, faces.ravel(), 5125, "SCALAR", 34963)
+
+
+def compacted(gltf: dict, binary: bytes) -> bytes:
+    """Drops the accessors and buffer data nothing references any more (the subdivided primitives'
+    old attributes), renumbering the rest; returns the new binary chunk."""
+    used: list[int] = []
+
+    def keep(index: int) -> int:
+        if index not in used:
+            used.append(index)
+        return used.index(index)
+
+    for mesh in gltf["meshes"]:
+        for primitive in mesh["primitives"]:
+            primitive["attributes"] = {name: keep(i) for name, i in primitive["attributes"].items()}
+            if "indices" in primitive:
+                primitive["indices"] = keep(primitive["indices"])
+    for skin in gltf.get("skins", []):
+        skin["inverseBindMatrices"] = keep(skin["inverseBindMatrices"])
+    for animation in gltf.get("animations", []):
+        for sampler in animation["samplers"]:
+            sampler["input"] = keep(sampler["input"])
+            sampler["output"] = keep(sampler["output"])
+    out = bytearray()
+    views, accessors = [], []
+    for index in used:
+        accessor = dict(gltf["accessors"][index])
+        view = dict(gltf["bufferViews"][accessor["bufferView"]])
+        data = binary[view.get("byteOffset", 0) : view.get("byteOffset", 0) + view["byteLength"]]
+        out.extend(b"\0" * (-len(out) % 4))
+        view["byteOffset"] = len(out)
+        out.extend(data)
+        views.append(view)
+        accessor["bufferView"] = len(views) - 1
+        accessors.append(accessor)
+    gltf["accessors"] = accessors
+    gltf["bufferViews"] = views
+    gltf["buffers"] = [{"byteLength": len(out)}]
+    return bytes(out)
 
 
 def inverse_binds(gltf: dict, binary: bytes) -> np.ndarray:
@@ -232,6 +431,8 @@ def joint_positions(gltf: dict, binary: bytes) -> np.ndarray:
 def main() -> None:
     gltf, data = read_glb(SOURCE.read_bytes())
     binary = bytearray(data)
+    subdivide_chests(gltf, binary)
+    data = bytes(binary)
     joints = [gltf["nodes"][j]["name"] for j in gltf["skins"][0]["joints"]]
     shaped_joint = np.array([name in SHAPED for name in joints], dtype=np.float64)
     heads = joint_positions(gltf, data)
@@ -265,9 +466,9 @@ def main() -> None:
             weights /= np.maximum(weights.sum(axis=1, keepdims=True), 1e-9)
         weight = (shaped_joint[bone] * weights).sum(axis=1)
         limbs = []
-        for name, to, scale in LIMBS:
+        for name, to, scale, top in LIMBS:
             j = joints.index(name)
-            limbs.append((((bone == j) * weights).sum(axis=1), heads[j], heads[joints.index(to)], scale))
+            limbs.append((((bone == j) * weights).sum(axis=1), heads[j], heads[joints.index(to)], scale, top))
         parts = [
             ((np.isin(bone, ids) * weights).sum(axis=1), centre, scale, offset)
             for ids, centre, scale, offset in part_specs
@@ -284,7 +485,7 @@ def main() -> None:
         toe = heads[joints.index(f"DEF-toe.{side}")]
         move_joint(gltf, binary, binds, f"DEF-toe.{side}", (toe - ankle) * (FOOT_SCALE - 1.0) * np.array([1, 0, 1]))
     write_inverse_binds(gltf, binary, binds)
-    OUT.write_bytes(write_glb(gltf, bytes(binary)))
+    OUT.write_bytes(write_glb(gltf, compacted(gltf, bytes(binary))))
     print(f"wrote {OUT.relative_to(ROOT)}")
 
 

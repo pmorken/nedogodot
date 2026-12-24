@@ -47,8 +47,10 @@ func test_the_body_s_collider_is_closed() -> void:
 	check_eq(character.collider.get_part_count(), 37, "the proxy's parts")
 	var vertices := character.collider.get_skinned_vertices()
 	var triangles := character.collider.get_triangles()
+	# 6,448: the body's 9,782 less the hands, 1,256 in the hulls, and the chest subdivided for the
+	# bust (shape_character.py; the full mesh has 13,744).
 	check(
-		triangles.size() > 0 and triangles.size() < 3 * 6000,
+		triangles.size() > 0 and triangles.size() < 3 * 7000,
 		"the proxy's triangles: %d" % (triangles.size() / 3)
 	)
 	var welded := {}
