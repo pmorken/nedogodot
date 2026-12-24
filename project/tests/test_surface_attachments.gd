@@ -99,7 +99,9 @@ func test_an_attached_ring_holds_a_hanging_sleeve_through_shaking() -> void:
 	var cloth := _sleeve()
 	cloth.rotation = Vector3()  # the tube along Y, around the arm
 	cloth.position = Vector3(0, ARM_HEIGHT - 0.22, 0)
+	cloth.reset_simulation()  # built at _sleeve()'s transform: lying across the arm
 	check(cloth.simulate_steps(1), cloth.get_last_error())
+	check_eq(_arm_crossings(arm, cloth), 0, "the sleeve starts around the arm, clear of it")
 	var ring := PackedInt32Array()
 	var positions := cloth.get_simulated_positions()
 	for v in positions.size():
@@ -405,3 +407,97 @@ func test_bad_attachments_are_reported() -> void:
 	check_eq(cloth.attach_to(arm.collider, PackedInt32Array([-1])), 0, "index out of range")
 	check_eq(cloth.attach_to(arm.collider), 0, "no green vertices")
 	check_eq(cloth.get_surface_attachment_count(), 0, "nothing attached")
+
+
+## Crossings between the sleeve and the arm's skinned surface.
+func _arm_crossings(arm: NedoSkinnedArm, cloth: NedoDeformable3D) -> int:
+	return cloth.count_collider_crossings(
+		arm.collider.get_skinned_vertices(), arm.collider.get_triangles()
+	)
+
+
+## A sleeve attached at the shoulder on an arm raised and bent (from its straight rest pose), then
+## pushed 6 cm sideways into the arm, where contact holds it. With recover_crossings (on by default)
+## it is re-placed once, about recover_time after it crossed, and is clear of the arm once the
+## collider has blended back to the live pose; with it off, the sleeve is left in the arm.
+func test_a_sleeve_pushed_into_the_arm_is_re_placed() -> void:
+	for recover in [true, false]:
+		var arm := _arm()
+		var cloth := _sleeve()
+		cloth.recover_crossings = recover
+		cloth.recover_time = 0.5
+		cloth.recover_blend_time = 0.5
+		check(cloth.simulate_steps(1), cloth.get_last_error())
+		var ring := _shoulder_ring(cloth)
+		check_eq(cloth.attach_to(arm.collider, ring), ring.size(), "vertices attached")
+		check_eq(cloth.get_recovery_collider(), arm.collider, "the recovery collider")
+		var fired := []
+		cloth.recovered.connect(func(): fired.append(1))
+		for i in 30:
+			arm.set_pose(0.4 * (i + 1) / 30.0, 0.6 * (i + 1) / 30.0, 0.0)
+			check(cloth.simulate_steps(5), cloth.get_last_error())
+		check_eq(_arm_crossings(arm, cloth), 0, "clear of the bent arm before the push")
+		var pushed := cloth.get_simulated_positions()
+		for v in pushed.size():
+			pushed[v] += Vector3(0.0, 0.0, 0.06)
+		check(cloth.set_simulated_positions(pushed), cloth.get_last_error())
+		check(_arm_crossings(arm, cloth) > 0, "the push puts the sleeve through the arm")
+		var fired_at := -1
+		for i in 60:
+			check(cloth.simulate_steps(5), cloth.get_last_error())
+			if fired_at < 0 and not fired.is_empty():
+				fired_at = i + 1
+		var what := "recover %s: " % recover
+		if recover:
+			check_eq(fired.size(), 1, what + "recovered once")
+			check(
+				fired_at > 0 and fired_at <= 50,
+				what + "within recover_time and a check (tick %d)" % fired_at
+			)
+			check_eq(cloth.get_recovery_count(), 1, what + "recovery count")
+			check_eq(_arm_crossings(arm, cloth), 0, what + "clear of the arm after the blend")
+			check_eq(
+				arm.collider.get_rest_blend(), 1.0, what + "the collider back at the live pose"
+			)
+		else:
+			check_eq(fired.size(), 0, what + "no recovery")
+			check(_arm_crossings(arm, cloth) > 0, what + "left in the arm")
+		check_eq(cloth.count_self_intersections(), 0, what + "self-intersections")
+		arm.free()
+		cloth.free()
+
+
+## recover() re-places at once, to the start state at rest, and blends the collider in from its rest
+## pose; without an attachment there is nothing to re-place on.
+func test_recover_re_places_at_the_start_state() -> void:
+	var arm := _arm()
+	var cloth := _sleeve()
+	cloth.recover_crossings = false
+	check(cloth.simulate_steps(1), cloth.get_last_error())
+	check(not cloth.recover(), "no recovery collider before attach_to")
+	check(cloth.get_recovery_collider() == null, "none yet")
+	var start := cloth.get_simulated_positions()
+	check_eq(cloth.attach_to(arm.collider, _shoulder_ring(cloth)) > 0, true, "attached")
+	for i in 20:
+		arm.set_pose(0.3 * (i + 1) / 20.0, 0.0, 0.0)
+		check(cloth.simulate_steps(5), cloth.get_last_error())
+	var fired := []
+	cloth.recovered.connect(func(): fired.append(1))
+	cloth.grab(Vector3(0.2, ARM_HEIGHT + 0.5, 0.0), Vector3.DOWN)
+	check(cloth.is_grab_pending(), "a grab requested")
+	check(cloth.recover(), "recovered")
+	check(not cloth.is_grab_pending() and not cloth.is_grabbed(), "the grab let go")
+	check_eq(fired.size(), 1, "the signal")
+	check_eq(cloth.get_recovery_count(), 1, "the count")
+	var now := cloth.get_simulated_positions()
+	var off := 0.0
+	for v in now.size():
+		off = maxf(off, now[v].distance_to(start[v]))
+	check(off < 1e-3, "back at the start state (off by %f m)" % off)
+	check_eq(arm.collider.get_rest_blend(), 0.0, "the collider at its rest pose")
+	for i in int(cloth.recover_blend_time * 60.0) + 2:
+		check(cloth.simulate_steps(5), cloth.get_last_error())
+	check_eq(arm.collider.get_rest_blend(), 1.0, "blended back to the live pose")
+	check_eq(_arm_crossings(arm, cloth), 0, "clear of the arm")
+	cloth.detach_from(arm.collider)
+	check(cloth.get_recovery_collider() == null, "detaching forgets the recovery collider")

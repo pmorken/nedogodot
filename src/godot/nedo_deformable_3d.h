@@ -23,6 +23,8 @@
 // in the simulation until the cloth gives way).
 #pragma once
 
+#include <algorithm>
+#include <array>
 #include <memory>
 #include <vector>
 
@@ -281,7 +283,31 @@ public:
   // state). Empty `vertices`: those whose vertex colour has green above 0.5 (cloth, as pins use
   // red). Adds to earlier attachments; returns how many vertices were bound (0 on failure, with an
   // error).
+  // The first attach_to also makes that collider the body's recovery collider (see
+  // recover_crossings): attach while the body is in its start state on the collider's rest pose.
   int attach_to(Node *collider, const PackedInt32Array &vertices = PackedInt32Array(), float stiffness = 1000.0F);
+  // Recovery: cloth thrown to the wrong side of a body's surface (inside a body part) is pushed
+  // further in by contact and never comes back. With recover_crossings (the default), a body whose
+  // cloth has crossed its recovery collider's surface at every check (about every 0.25 s) for
+  // recover_time seconds is re-placed: every body sharing its solver with that recovery collider
+  // goes back to its start state (initial_positions, else its rest shape, in its node's frame) at
+  // rest, and the collider's pose blends from the skeleton's rest pose to the live one over
+  // recover_blend_time seconds, so DAT pushes the cloth back into place as at the start; a grab is
+  // let go, and each body emits recovered(). The garments must start clear of the collider's rest pose (as garments
+  // modelled on it do). Checking reads the positions back from the GPU.
+  void set_recover_crossings(bool enabled) { recover_crossings_ = enabled; }
+  [[nodiscard]] bool get_recover_crossings() const { return recover_crossings_; }
+  void set_recover_time(float seconds) { recover_time_ = std::max(seconds, 0.0F); }
+  [[nodiscard]] float get_recover_time() const { return recover_time_; }
+  void set_recover_blend_time(float seconds) { recover_blend_time_ = std::max(seconds, 0.0F); }
+  [[nodiscard]] float get_recover_blend_time() const { return recover_blend_time_; }
+  // Re-places now (as a recovery would). False when the body has no recovery collider or is not
+  // running.
+  bool recover();
+  // How many times this body has been re-placed (recover() and automatic recoveries).
+  [[nodiscard]] int get_recovery_count() const { return recovery_count_; }
+  // The recovery collider (set by the first attach_to), or null.
+  [[nodiscard]] Node *get_recovery_collider() const;
   // Drops the attachments to `collider`, or all of them when null.
   void detach_from(Node *collider = nullptr);
   [[nodiscard]] int get_surface_attachment_count() const;
@@ -412,6 +438,9 @@ private:
   // After a fresh build (no state carried over): the initial positions as the start state.
   void start_from_initial_positions();
   [[nodiscard]] std::vector<nedo::Vec3> initial_world_positions() const;
+  // The start state's positions (world): initial_positions if they match, else the rest shape, in
+  // the node's frame now.
+  [[nodiscard]] std::vector<nedo::Vec3> start_world_positions() const;
   void update_gpu_render();
   void release_gpu();
   [[nodiscard]] std::vector<nedo::Vec3> simulated_positions() const;
@@ -455,6 +484,18 @@ private:
     [[nodiscard]] bool hard() const { return stiffness <= 0.0F; }
   };
   std::vector<SurfaceAttachment> surface_attachments_;
+  // The collider a recovery checks against and re-places on (the first attach_to's).
+  struct RecoveryBinding {
+    uint64_t collider = 0;                             // the NedoSkinnedCollider3D's instance id; 0: none
+    uint64_t generation = 0;                           // its surface_generation() when bound
+    std::vector<std::array<int32_t, 2>> surface_edges; // the collider's welded edges (crossing checks)
+  };
+  RecoveryBinding recovery_;
+  bool recover_crossings_ = true;
+  float recover_time_ = 1.0F;
+  float recover_blend_time_ = 1.0F;
+  double crossed_time_ = 0.0; // seconds of checks in a row that found the body crossing its collider
+  int recovery_count_ = 0;
   // The hard surface attachments changed: the group rebuilds with the new pins, keeping the state.
   void repin();
   // Per simulated vertex: whether a hard surface attachment holds it (sized to the model).

@@ -95,6 +95,13 @@ void NedoSkinnedCollider3D::set_excluded_bones(const PackedStringArray &bones) {
 
 void NedoSkinnedCollider3D::reset() { reset_ = true; }
 
+void NedoSkinnedCollider3D::begin_rest_blend() {
+  rest_blend_ = 0.0F;
+  reset_ = true;
+}
+
+void NedoSkinnedCollider3D::set_rest_blend(float live) { rest_blend_ = std::clamp(live, 0.0F, 1.0F); }
+
 MeshInstance3D *NedoSkinnedCollider3D::mesh_instance_node() const {
   if (mesh_instance_path_.is_empty() || !is_inside_tree()) {
     return nullptr;
@@ -387,8 +394,35 @@ uint64_t NedoSkinnedCollider3D::sample() {
   std::vector<nedo::Affine> bones;
   bones.reserve(source_->bind_bones.size());
   const Transform3D base = instance->get_global_transform();
-  for (size_t b = 0; b < source_->bind_bones.size(); ++b) {
-    bones.push_back(to_affine(base * skeleton->get_bone_global_pose(source_->bind_bones[b]) * source_->bind_poses[b]));
+  if (rest_blend_ >= 1.0F) {
+    for (size_t b = 0; b < source_->bind_bones.size(); ++b) {
+      bones.push_back(
+          to_affine(base * skeleton->get_bone_global_pose(source_->bind_bones[b]) * source_->bind_poses[b]));
+    }
+  } else {
+    // Each bone's local pose blended from its rest (as an animation blends), down the hierarchy.
+    const int32_t count = skeleton->get_bone_count();
+    blend_poses_.assign(static_cast<size_t>(count), Transform3D());
+    blend_done_.assign(static_cast<size_t>(count), 0);
+    std::vector<int32_t> chain;
+    for (int32_t bone = 0; bone < count; ++bone) {
+      chain.clear();
+      for (int32_t b = bone; b >= 0 && blend_done_[static_cast<size_t>(b)] == 0; b = skeleton->get_bone_parent(b)) {
+        chain.push_back(b);
+      }
+      for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+        const int32_t b = *it;
+        const int32_t parent = skeleton->get_bone_parent(b);
+        const Transform3D local = skeleton->get_bone_rest(b).interpolate_with(skeleton->get_bone_pose(b), rest_blend_);
+        blend_poses_[static_cast<size_t>(b)] = parent >= 0 ? blend_poses_[static_cast<size_t>(parent)] * local : local;
+        blend_done_[static_cast<size_t>(b)] = 1;
+      }
+    }
+    for (size_t b = 0; b < source_->bind_bones.size(); ++b) {
+      const int32_t bone = source_->bind_bones[b];
+      const Transform3D pose = bone >= 0 && bone < count ? blend_poses_[static_cast<size_t>(bone)] : Transform3D();
+      bones.push_back(to_affine(base * pose * source_->bind_poses[b]));
+    }
   }
   if (sampled_ && !reset_ && same_affines(bones, bones_)) {
     return sample_; // the pose has not changed
@@ -532,6 +566,8 @@ void NedoSkinnedCollider3D::_notification(int what) {
 void NedoSkinnedCollider3D::_bind_methods() {
   ClassDB::bind_method(D_METHOD("set_mesh_instance", "path"), &NedoSkinnedCollider3D::set_mesh_instance);
   ClassDB::bind_method(D_METHOD("get_mesh_instance"), &NedoSkinnedCollider3D::get_mesh_instance);
+  // How far the collider's pose has blended back to the live pose after a recovery (1: live).
+  ClassDB::bind_method(D_METHOD("get_rest_blend"), &NedoSkinnedCollider3D::get_rest_blend);
   ClassDB::bind_method(D_METHOD("set_collision_layer", "layer"), &NedoSkinnedCollider3D::set_collision_layer);
   ClassDB::bind_method(D_METHOD("get_collision_layer"), &NedoSkinnedCollider3D::get_collision_layer);
   ClassDB::bind_method(D_METHOD("set_margin", "margin"), &NedoSkinnedCollider3D::set_margin);

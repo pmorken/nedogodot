@@ -157,6 +157,7 @@ func _check_wears(
 	check_eq(worst[1], 0, what + "worst crossings between the garments")
 	check_eq(worst[2], 0, what + "worst self-intersections")
 	check_eq(waiting, 0, what + "most body parts waiting outside DAT")
+	check_eq(character.dress.get_recovery_count(), 0, what + "recoveries (none needed)")
 	var neck := character.skeleton.find_bone("DEF-neck")
 	var neck_y := (
 		(character.skeleton.global_transform * character.skeleton.get_bone_global_pose(neck))

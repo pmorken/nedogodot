@@ -849,6 +849,7 @@ void BodyGroup::advance(int substeps) {
   if (!ensure_built(error)) {
     return;
   }
+  advance_recovery_blend(substeps * static_cast<double>(members_[0]->physics_.dt));
   begin_tick(substeps * static_cast<double>(members_[0]->physics_.dt));
   if (unpark_disturbed()) {
     if (!ensure_built(error)) {
@@ -874,6 +875,7 @@ void BodyGroup::advance(int substeps) {
   }
   carry_attached();
   run(substeps);
+  update_recovery(substeps);
   update_sleep(substeps);
   update_parking(substeps);
 }
@@ -1790,6 +1792,125 @@ std::vector<nedo::Vec3> BodyGroup::positions(const NedoDeformable3D *body) const
     slice_into(out, cpu_->positions(), where->offset, where->count);
   }
   return out;
+}
+
+bool BodyGroup::recover(uint64_t collider) {
+  String error;
+  auto *node = Object::cast_to<NedoSkinnedCollider3D>(ObjectDB::get_instance(ObjectID(collider)));
+  if (collider == 0 || node == nullptr || !ensure_built(error)) {
+    return false;
+  }
+  nedo::SolverState all = full_state();
+  nedo::SolverState state;
+  state.positions = std::move(all.positions);
+  state.velocity = std::move(all.velocity);
+  state.previous_velocity = all.previous_velocity.empty() ? state.velocity : std::move(all.previous_velocity);
+  std::vector<NedoDeformable3D *> placed_members;
+  float blend = 0.0F;
+  for (NedoDeformable3D *member : members_) {
+    const Placed *where = placed(member);
+    if (where == nullptr || member->recovery_.collider != collider) {
+      continue;
+    }
+    const std::vector<nedo::Vec3> start = member->start_world_positions();
+    if (start.size() != where->count) {
+      continue;
+    }
+    for (size_t i = 0; i < where->count; ++i) {
+      state.positions[where->offset + i] = start[i];
+      state.velocity[where->offset + i] = nedo::Vec3{};
+      state.previous_velocity[where->offset + i] = nedo::Vec3{};
+    }
+    blend = std::max(blend, member->recover_blend_time_);
+    placed_members.push_back(member);
+  }
+  if (placed_members.empty()) {
+    return false;
+  }
+  wake();
+  set_full_state(state); // empty history and snapshot; the colliders' copies start over
+  node->begin_rest_blend();
+  blend_collider_ = collider;
+  blend_time_ = blend;
+  blend_elapsed_ = 0.0;
+  if (blend <= 0.0F) {
+    node->set_rest_blend(1.0F);
+    blend_collider_ = 0;
+  }
+  for (NedoDeformable3D *member : placed_members) {
+    member->release(); // a grab would pull it straight back where it was
+    member->crossed_time_ = 0.0;
+    ++member->recovery_count_;
+    for (NedoDeformable3D::SurfaceAttachment &a : member->surface_attachments_) {
+      a.last_targets.clear(); // nothing to carry along from before the jump
+    }
+  }
+  for (NedoDeformable3D *member : placed_members) {
+    member->update_render_mesh();
+    member->emit_signal("recovered");
+  }
+  return true;
+}
+
+void BodyGroup::advance_recovery_blend(double seconds) {
+  if (blend_collider_ == 0) {
+    return;
+  }
+  auto *node = Object::cast_to<NedoSkinnedCollider3D>(ObjectDB::get_instance(ObjectID(blend_collider_)));
+  blend_elapsed_ += seconds;
+  const double t = blend_time_ > 0.0 ? std::min(blend_elapsed_ / blend_time_, 1.0) : 1.0;
+  if (node != nullptr) {
+    node->set_rest_blend(static_cast<float>(t * t * (3.0 - 2.0 * t))); // eased in and out
+  }
+  if (t >= 1.0 || node == nullptr) {
+    blend_collider_ = 0;
+  }
+}
+
+void BodyGroup::update_recovery(int substeps) {
+  const bool any = std::any_of(members_.begin(), members_.end(), [](const NedoDeformable3D *m) {
+    return m->recover_crossings_ && m->recovery_.collider != 0;
+  });
+  if (!any || blend_collider_ != 0) { // none, or still blending in after a recovery
+    recovery_clock_ = 0.0;
+    return;
+  }
+  const double seconds = substeps * static_cast<double>(members_[0]->physics_.dt);
+  recovery_clock_ += seconds;
+  if (recovery_clock_ + 1e-9 < kRecoveryCheck) {
+    return;
+  }
+  const double interval = recovery_clock_;
+  recovery_clock_ = 0.0;
+  uint64_t due = 0;
+  std::vector<nedo::Vec3> surface;
+  for (NedoDeformable3D *member : members_) {
+    const NedoDeformable3D::RecoveryBinding &r = member->recovery_;
+    if (!member->recover_crossings_ || r.collider == 0) {
+      member->crossed_time_ = 0.0;
+      continue;
+    }
+    auto *node = Object::cast_to<NedoSkinnedCollider3D>(ObjectDB::get_instance(ObjectID(r.collider)));
+    const std::vector<std::array<int32_t, 3>> *faces = node != nullptr ? node->surface_faces() : nullptr;
+    const uint64_t sample = node != nullptr && node->surface_generation() == r.generation ? node->sample() : 0;
+    if (faces == nullptr || sample == 0 || !node->surface_at(sample, 1.0F, surface)) {
+      member->crossed_time_ = 0.0;
+      continue;
+    }
+    const std::vector<nedo::Vec3> cloth = positions(member);
+    if (cloth.size() != member->model_.vertex_count()) {
+      continue;
+    }
+    const size_t crossings =
+        nedo::count_crossings(cloth, member->model_.faces, member->model_.edges, surface, *faces, r.surface_edges);
+    member->crossed_time_ = crossings > 0 ? member->crossed_time_ + interval : 0.0;
+    if (crossings > 0 && member->crossed_time_ + 1e-6 >= member->recover_time_) {
+      due = r.collider;
+    }
+  }
+  if (due != 0) {
+    recover(due);
+  }
 }
 
 void BodyGroup::set_positions(const NedoDeformable3D *body, const std::vector<nedo::Vec3> &positions) {

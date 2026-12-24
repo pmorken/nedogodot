@@ -78,6 +78,12 @@ public:
   // The next tick starts from the pose of that tick: the collider jumps there without dragging
   // cloth along.
   void reset();
+  // For recovery (BodyGroup): the collider's pose blended in bone space from the skeleton's rest
+  // pose (0) to its live pose (1, the default). begin_rest_blend() jumps to the rest pose (as
+  // reset()); set_rest_blend() moves it on (continuously: no jump).
+  void begin_rest_blend();
+  void set_rest_blend(float live);
+  [[nodiscard]] float get_rest_blend() const { return rest_blend_; }
   // World positions of the collider's (welded) vertices at the current pose, and its triangles (three
   // indices each, wound counter-clockwise seen from outside), every part together.
   [[nodiscard]] PackedVector3Array get_skinned_vertices();
@@ -155,6 +161,9 @@ private:
   // Samples: numbered from 2, skipping one after a jump (so that no body sees it as a step).
   bool sampled_ = false;
   bool reset_ = false;
+  float rest_blend_ = 1.0F;              // 1: the live pose; below: blended from the rest pose
+  std::vector<Transform3D> blend_poses_; // scratch: each skeleton bone's blended pose (skeleton space)
+  std::vector<uint8_t> blend_done_;
   uint64_t sample_ = 0;
   std::vector<nedo::Affine> bones_; // world matrix per bind, this sample
   std::vector<nedo::Vec3> current_; // welded world positions, this sample

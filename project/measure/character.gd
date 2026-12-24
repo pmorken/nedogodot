@@ -5,9 +5,10 @@ extends SceneTree
 ## between the garments, within them) and body parts held back or waiting, sampled every 10 ticks
 ## over 5 s after the T-pose and the blend into the animation: the dance at 8 and 6 iterations and
 ## without the collider (what the body costs).
-##   godot --path project -s res://measure/character.gd [-- <animation>]   (windowed: GPU; with an
-##   animation, that one at 8 iterations instead: Idle, Walk or Jog_Fwd; the jog is beyond the
-##   solver's limit and keeps crossing the body)
+##   godot --path project -s res://measure/character.gd [-- <animation> [norecover]]   (windowed:
+##   GPU; with an animation, that one at 8 iterations instead: Idle, Walk or Jog_Fwd; the jog is
+##   beyond the solver's limit and keeps crossing the body; norecover turns recover_crossings off,
+##   to see what its checks cost)
 
 const WAIT := 1.5  # the T-pose (0.5 s) and the blend (1 s)
 const MEASURE := 5.0
@@ -42,6 +43,7 @@ func _run() -> void:
 		character.animation = run[0]
 		for cloth in character.garments():
 			cloth.iterations = run[1]
+			cloth.recover_crossings = not OS.get_cmdline_user_args().has("norecover")
 		character.collider.enabled = run[2]
 		root.add_child(character)
 		for i in int(WAIT * 60):

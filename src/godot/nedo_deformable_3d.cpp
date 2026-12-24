@@ -118,6 +118,18 @@ void NedoDeformable3D::editor_preview() {
   }
 }
 
+std::vector<nedo::Vec3> NedoDeformable3D::start_world_positions() const {
+  if (!initial_positions_.is_empty() && static_cast<size_t>(initial_positions_.size()) == model_.vertex_count()) {
+    return initial_world_positions();
+  }
+  std::vector<nedo::Vec3> out;
+  out.reserve(rest_local_.size());
+  for (const nedo::Vec3 &p : rest_local_) {
+    out.push_back(to_nedo(node_current_.xform(to_godot(p))));
+  }
+  return out;
+}
+
 std::vector<nedo::Vec3> NedoDeformable3D::initial_world_positions() const {
   std::vector<nedo::Vec3> out;
   out.reserve(static_cast<size_t>(initial_positions_.size()));
@@ -1015,6 +1027,15 @@ int NedoDeformable3D::attach_to(Node *collider_node, const PackedInt32Array &ver
   }
   const bool hard = attachment.hard();
   attachment.last_targets = positions;
+  if (recovery_.collider == 0) {
+    nedo::DatMesh edges;
+    edges.faces = *faces;
+    edges.build_edges();
+    recovery_.collider = attachment.collider;
+    recovery_.generation = attachment.generation;
+    recovery_.surface_edges = std::move(edges.edges);
+    crossed_time_ = 0.0;
+  }
   surface_attachments_.push_back(std::move(attachment));
   if (hard) {
     repin(); // the solver's pinned vertices change
@@ -1026,6 +1047,10 @@ int NedoDeformable3D::attach_to(Node *collider_node, const PackedInt32Array &ver
 void NedoDeformable3D::detach_from(Node *collider) {
   const uint64_t id = collider != nullptr ? static_cast<uint64_t>(collider->get_instance_id()) : 0;
   const auto dropped = [&](const SurfaceAttachment &a) { return collider == nullptr || a.collider == id; };
+  if (collider == nullptr || recovery_.collider == id) {
+    recovery_ = RecoveryBinding{};
+    crossed_time_ = 0.0;
+  }
   const bool hard = std::any_of(surface_attachments_.begin(), surface_attachments_.end(),
                                 [&](const SurfaceAttachment &a) { return a.hard() && dropped(a); });
   surface_attachments_.erase(std::remove_if(surface_attachments_.begin(), surface_attachments_.end(), dropped),
@@ -1034,6 +1059,18 @@ void NedoDeformable3D::detach_from(Node *collider) {
     repin(); // the solver's pinned vertices change
   }
   wake_up();
+}
+
+bool NedoDeformable3D::recover() {
+  if (recovery_.collider == 0 || !is_running()) {
+    return false;
+  }
+  return group_->recover(recovery_.collider);
+}
+
+Node *NedoDeformable3D::get_recovery_collider() const {
+  return recovery_.collider != 0 ? Object::cast_to<Node>(ObjectDB::get_instance(ObjectID(recovery_.collider)))
+                                 : nullptr;
 }
 
 void NedoDeformable3D::repin() {
@@ -1452,6 +1489,16 @@ void NedoDeformable3D::_bind_methods() {
   ClassDB::bind_method(D_METHOD("detach_from", "collider"), &NedoDeformable3D::detach_from, DEFVAL(Variant()));
   ClassDB::bind_method(D_METHOD("get_surface_attachment_count"), &NedoDeformable3D::get_surface_attachment_count);
   ClassDB::bind_method(D_METHOD("get_surface_attached_vertices"), &NedoDeformable3D::get_surface_attached_vertices);
+  ClassDB::bind_method(D_METHOD("set_recover_crossings", "enabled"), &NedoDeformable3D::set_recover_crossings);
+  ClassDB::bind_method(D_METHOD("get_recover_crossings"), &NedoDeformable3D::get_recover_crossings);
+  ClassDB::bind_method(D_METHOD("set_recover_time", "seconds"), &NedoDeformable3D::set_recover_time);
+  ClassDB::bind_method(D_METHOD("get_recover_time"), &NedoDeformable3D::get_recover_time);
+  ClassDB::bind_method(D_METHOD("recover"), &NedoDeformable3D::recover);
+  ClassDB::bind_method(D_METHOD("get_recovery_count"), &NedoDeformable3D::get_recovery_count);
+  ClassDB::bind_method(D_METHOD("get_recovery_collider"), &NedoDeformable3D::get_recovery_collider);
+  ClassDB::bind_method(D_METHOD("set_recover_blend_time", "seconds"), &NedoDeformable3D::set_recover_blend_time);
+  ClassDB::bind_method(D_METHOD("get_recover_blend_time"), &NedoDeformable3D::get_recover_blend_time);
+  ADD_SIGNAL(MethodInfo("recovered"));
   ADD_SIGNAL(MethodInfo("grabbed", PropertyInfo(Variant::VECTOR3, "point"), PropertyInfo(Variant::FLOAT, "distance")));
   ADD_SIGNAL(MethodInfo("grab_missed"));
 
@@ -1569,6 +1616,13 @@ void NedoDeformable3D::_bind_methods() {
                "set_grab_radius", "get_grab_radius");
   ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "grab_reach", PROPERTY_HINT_RANGE, "0,1,0.001,or_greater,suffix:m"),
                "set_grab_reach", "get_grab_reach");
+
+  ADD_GROUP("Recovery", "recover_");
+  ADD_PROPERTY(PropertyInfo(Variant::BOOL, "recover_crossings"), "set_recover_crossings", "get_recover_crossings");
+  ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "recover_time", PROPERTY_HINT_RANGE, "0,10,0.05,or_greater,suffix:s"),
+               "set_recover_time", "get_recover_time");
+  ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "recover_blend_time", PROPERTY_HINT_RANGE, "0,5,0.05,or_greater,suffix:s"),
+               "set_recover_blend_time", "get_recover_blend_time");
 
   ADD_GROUP("Solver", "");
   ADD_PROPERTY(PropertyInfo(Variant::INT, "iterations", PROPERTY_HINT_RANGE, "1,100,1"), "set_iterations",

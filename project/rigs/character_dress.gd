@@ -7,10 +7,14 @@ extends NedoRig
 ## dance, idle, walk and jog; the jog is beyond the solver's limit, see the user notes). The status
 ## line counts the cloth's crossings with the body's skinned surface (garment edges through body
 ## faces and body edges through the garments), between the garments and within them, all of which
-## should stay 0, and shows the GPU time a tick and the body parts held back by the cloth. Garments
+## should stay 0, and shows the GPU time a tick, the body parts held back by the cloth and how often
+## the garments were re-placed after crossing the body (recover_crossings; R switches it). Garments
 ## from tools/examples/make_character_garments.py.
 
-const HELP := "A: animation | S: speed | P: pause | Space: dress again (T-pose) | J: vest on / off"
+const HELP := (
+	"A: animation | S: speed | P: pause | Space: dress again (T-pose) | J: vest on / off"
+	+ " | R: recovery on / off"
+)
 const SPEEDS := [1.0, 0.5, 2.0]
 const ANIMATIONS := ["Dance", "Idle", "Walk", "Jog_Fwd"]
 ## The jog's thighs rise into the skirt faster than the solver moves cloth: the drawn legs pass
@@ -23,6 +27,7 @@ var _animation_index := 0
 var _status := Label.new()
 var _frame := 0
 var _worst := 0
+var _recover := true
 
 
 func _ready() -> void:
@@ -49,6 +54,8 @@ func _dress(with_vest: bool) -> void:
 	_character.name = "Character"
 	_character.animation = ANIMATIONS[_animation_index]
 	_character.player.speed_scale = SPEEDS[_speed_index]
+	for cloth in _character.garments():
+		cloth.recover_crossings = _recover
 	add_child(_character)
 	_worst = 0
 
@@ -64,6 +71,7 @@ func _process(_delta: float) -> void:
 		(
 			"%s%s x%.1f, %d cloth vertices, GPU %.1f ms a tick, body parts held %d"
 			+ "\nCrossings: body %d (worst %d), between garments %d, within %d"
+			+ "\nRecovery %s, garments re-placed %d times"
 		)
 		% [
 			_character.animation,
@@ -79,6 +87,8 @@ func _process(_delta: float) -> void:
 			_worst,
 			_character.garment_crossings(),
 			_character.self_intersections(),
+			"on" if _recover else "off",
+			_character.dress.get_recovery_count(),
 		]
 	)
 
@@ -105,3 +115,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			_worst = 0
 		KEY_J:
 			_dress(_character.vest == null)
+		KEY_R:
+			_recover = not _recover
+			for cloth in _character.garments():
+				cloth.recover_crossings = _recover

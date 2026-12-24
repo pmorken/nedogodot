@@ -104,6 +104,11 @@ public:
   // Moves `body`'s vertices to `positions` at zero velocity; the group's optimizer history and
   // contact snapshot start over.
   void set_positions(const NedoDeformable3D *body, const std::vector<nedo::Vec3> &positions);
+  // Re-places every member whose recovery collider is `collider` (instance id) at its start state,
+  // at rest (one state for the group: its colliders' DAT copies start over), and blends that
+  // collider from its rest pose to its live pose over the members' recover_blend_time; each emits
+  // recovered(). False if no member could be placed.
+  bool recover(uint64_t collider);
 
   [[nodiscard]] GpuSimulation *gpu() const { return gpu_.get(); }
   // Forgets the motion frame's past ticks (after a teleport).
@@ -182,6 +187,17 @@ private:
   [[nodiscard]] bool disturbed() const;
   // After a run: quiet time and falling asleep.
   void update_sleep(int substeps);
+  // Recovery (NedoDeformable3D::recover_crossings): every kRecoveryCheck seconds of simulated time,
+  // counts each bound member's crossings with its collider's surface and re-places the group when
+  // one has stayed crossed for its recover_time.
+  void update_recovery(int substeps);
+  // Moves the recovery's rest-pose blend on by `seconds` (before the tick's colliders are sampled).
+  void advance_recovery_blend(double seconds);
+  static constexpr double kRecoveryCheck = 0.25;
+  double recovery_clock_ = 0.0; // simulated seconds since the last check
+  uint64_t blend_collider_ = 0; // the collider blending from its rest pose after a recovery; 0: none
+  double blend_time_ = 0.0;     // its blend's length and how far it has got (simulated seconds)
+  double blend_elapsed_ = 0.0;
   void gather_colliders(double f0, double f1);
   // This tick's colliders (once per tick) and the shapes near the group.
   void gather_tick_colliders();
