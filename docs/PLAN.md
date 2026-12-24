@@ -2104,6 +2104,26 @@ seconds to a minute.
 met for the dance (1x and 2x), idle and walk; the jog is recorded as beyond the solver's limit (a
 held DAT copy that lets go gently is left for a later phase); 8K cloth vertices run at 20 fps.
 
+## Later: re-placing a garment that has crossed the body
+
+Not scheduled; agreed with the user after Phase 8. A garment the solver has thrown to the wrong
+side of a surface (inside a body part, through the other layer or itself) never comes back: the
+contact energy pushes it further in, and it jitters there, holding the body's DAT copies back, long
+after the motion that caused it has stopped (Phase 7's diagnosis, Phase 8's jog). Bursts that leave
+the cloth on the right side settle by themselves (the jog's surviving runs). Left crossed, the
+garment looks worse than one that visibly jumps back, so:
+- A switch on the garment (or its body group), on by default: when it has stayed crossed for a
+  while (crossings above 0 for a second or two, or `max_speed` high after the body has slowed),
+  re-place it from its rest shape on the current pose, as `NedoCharacter.restart()` does by hand.
+- The check reads positions back from the GPU, so it runs every second or so, not every tick; a
+  GPU-side count would avoid the read back.
+- To decide: whether to re-place only the crossed region or the whole garment, how to pose a
+  garment modelled on the bind pose onto the current pose without crossing again (skin it with the
+  body's nearest bones, then let it settle), and a signal for the game (to hide the jump, or count
+  it).
+- Tests: a garment forced inside a body part comes back out within the set time and stays out;
+  with the switch off it is left alone.
+
 ## Later: inelastic contact, compression and fracture
 
 Not scheduled; notes for a future phase. None of it is in upstream's code. Each is a new energy or
