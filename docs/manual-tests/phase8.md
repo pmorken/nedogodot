@@ -69,9 +69,9 @@ time is about 2.5 ms a tick more than before (the dance about 25 ms). Close and 
 
 | # | Step | Expected | Pass? |
 |---|------|----------|-------|
-| 1 | Open **Character Dress**, press **J** (vest off), and look at the figure as it dances, close and from the front and side. | Shoulders narrower than before, with smaller shoulder muscles where they meet the arms; the chest as breasts (two rounded mounds, the upper chest flatter) rather than pectorals; the feet smaller, the head rounder; nothing torn or creased at the shoulders, chest, ankles or neck in any pose. | |
-| 2 | Press **J** (vest on) and watch each animation (**A**) for a minute; the dance also at double speed (**S**). | As before: dance, idle and walk with counts 0 and held 0 (the dance at 2x at most a moment's crossings); the jog still the known limit. GPU about 25 ms dancing. | |
-| 3 | Open **Character Walk** and watch for a minute. | As in chunk 4: counts 0. | |
-| 4 | Open **VAT Playback** and press **K** (bake again). | The baked dress matches the new figure. | |
-| 5 | Run `python tools/check.py` (editor closed). | Every step ok. | |
+| 1 | Open **Character Dress**, press **J** (vest off), and look at the figure as it dances, close and from the front and side. | Shoulders narrower than before, with smaller shoulder muscles where they meet the arms; the chest as breasts (two rounded mounds, the upper chest flatter) rather than pectorals; the feet smaller, the head rounder; nothing torn or creased at the shoulders, chest, ankles or neck in any pose. | ✅ |
+| 2 | Press **J** (vest on) and watch each animation (**A**) for a minute; the dance also at double speed (**S**). | As before: dance, idle and walk with counts 0 and held 0 (the dance at 2x at most a moment's crossings); the jog still the known limit. GPU about 25 ms dancing. | ✅ |
+| 3 | Open **Character Walk** and watch for a minute. | As in chunk 4: counts 0. | ✅ |
+| 4 | Open **VAT Playback** and press **K** (bake again). | The baked dress matches the new figure. | ✅ |
+| 5 | Run `python tools/check.py` (editor closed). | Every step ok. | ✅ |
 
