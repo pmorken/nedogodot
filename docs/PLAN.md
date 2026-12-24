@@ -2104,9 +2104,71 @@ seconds to a minute.
 met for the dance (1x and 2x), idle and walk; the jog is recorded as beyond the solver's limit (a
 held DAT copy that lets go gently is left for a later phase); 8K cloth vertices run at 20 fps.
 
+## Phase 9: Robust fast motion
+
+Phase 8 left the jog beyond the solver's limit: a limb faster than the cloth can move (past about
+3-5 m/s) has its DAT copy held behind the cloth while the drawn limb passes through, and when the
+copy is let go it sweeps the cloth at 25-40 m/s; sometimes the garment settles, sometimes it is
+thrown inside the body and stays there, jittering, after the motion has stopped. This phase makes
+garments survive such motion: they recover by themselves when crossed (the user's choice: a switch,
+on by default), and the held copy is let go without the sweep, so the jog can pass.
+
+**Where things stand** (Phase 8 chunk 5; RTX 5070 Ti, dress and vest, 3,857 cloth vertices):
+- *The jog diverges* within seconds to a minute in every minute-long run; with real frames over 5 s
+  3,503 body crossings, 37 held copies, 347 ms a tick. The dress alone diverges too (the thigh
+  against the hem); the open vest adds its front panels flung over the shoulders.
+- *Crossed garments never come back:* once cloth is on the wrong side of the body, another garment
+  or itself, the contact energy pushes it further in (Phase 7's diagnosis). Bursts that leave it on
+  the right side settle (the jog's surviving runs). Only `NedoCharacter.restart()` (the rig's
+  Space) recovers, by putting the character back in its T-pose.
+- *Tried in Phase 8 and reverted:* a 10 m/s cap on the stored velocity (no better); a limit on how
+  fast a held copy catches up (worse: the dress's band follows the drawn body, the cloth was
+  squeezed between it and the lagging copy). Earlier: more substeps, stiffer contact, more
+  iterations, a margin on the legs.
+- What exists to build on: `bind_to_surface` / `surface_target` (a vertex kept at an offset from a
+  point on a deforming surface; the bands use it), `count_collider_crossings` on the CPU after a
+  read back, the step stats' `max_speed` and `held_colliders`.
+
+**Deliverables**
+- *Re-placing crossed garments:* a property on the deformable (`recover_crossings`, on by default,
+  and the time it must stay crossed, about 1 s) and a `recovered` signal. A garment attached to a
+  skinned collider binds every vertex to that collider's surface when it starts (as the bands are
+  bound, on the bind pose); when it has stayed crossed it is re-placed at those targets on the
+  current pose, its velocity zeroed, and left to settle. Without a skinned collider, from its rest
+  shape in its node's frame. The check runs about once a second (a read back), or on the GPU if
+  the read back costs too much.
+- *A held copy let go gently:* the cause of the sweep diagnosed from the copies' lag and the
+  cloth's speed per substep, then a fix chosen: candidates are the attachments following the copy
+  while it is held (so band and copy agree), a release eased over several substeps, a motion budget
+  that grows for cloth pushed by a body (DAT's 8.5 mm a refresh is the limit the leg outruns), and
+  garments cut for the jog (the vest's hem tied).
+- The user notes: recovery (what it does, when it fires, turning it off), and the jog's new state.
+
+**Automated tests**: a garment forced inside a body part is re-placed within the set time, then
+stays out, and the signal fires once; with the switch off it is left alone; a garment that is not
+crossed is never re-placed (the dance, idle and walk through their loops: no `recovered`); the
+jog stepped tick by tick for several loops without a blow-up lasting past the recovery time (the
+stability measure's criteria).
+
+**Manual tests / rigs**: **Character Dress** shows the re-places (a count) and switches recovery
+(R); the jog's label changes with its state.
+
+**Exit**: the character jogs in the dress and vest for minutes (4 x 60 s) with the garments on, and
+any crossing gone within about a second, whether the solver or a re-place removes it; the dance,
+idle, walk and the walking rig as clean and as fast as in Phase 8 (no re-place, within 1 ms a tick).
+If the held copy cannot be let go gently, the exit is met by recovery alone and the sweep recorded.
+
+**Chunks** (one checklist section each in `docs/manual-tests/phase9.md`)
+1. Recovery: the binding of a whole garment to a skinned collider, the check, the re-place, the
+   property, the signal and the tests; the cost of the check; the rig's count and switch. The jog
+   measured with it (how often it re-places, what it looks like).
+2. The held copy: diagnosis (per substep, each held copy's lag, the cloth's speed near it, the
+   attachments' pull), then the fix; the jog's stability measure with and without recovery.
+3. Exit: the measurements, the user notes.
+
 ## Later: re-placing a garment that has crossed the body
 
-Not scheduled; agreed with the user after Phase 8. A garment the solver has thrown to the wrong
+Taken up by Phase 9. A garment the solver has thrown to the wrong
 side of a surface (inside a body part, through the other layer or itself) never comes back: the
 contact energy pushes it further in, and it jitters there, holding the body's DAT copies back, long
 after the motion that caused it has stopped (Phase 7's diagnosis, Phase 8's jog). Bursts that leave
