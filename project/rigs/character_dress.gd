@@ -4,14 +4,18 @@ extends NedoRig
 ## proxy of the character's mesh (hands included, unlike upstream: see NedoCharacter), each attached
 ## to the body by a band (the dress's top, the vest's collar). The garments are fitted to the T-pose:
 ## the character holds it for half a second, then blends into its animation (A switches between the
-## dance, idle, walk and jog). The status line counts the cloth's crossings with the body's skinned
-## surface (garment edges through body faces and body edges through the garments), between the
-## garments and within them, all of which should stay 0, and shows the GPU time a tick and the body
-## parts held back by the cloth. Garments from tools/examples/make_character_garments.py.
+## dance, idle, walk and jog; the jog is beyond the solver's limit, see the user notes). The status
+## line counts the cloth's crossings with the body's skinned surface (garment edges through body
+## faces and body edges through the garments), between the garments and within them, all of which
+## should stay 0, and shows the GPU time a tick and the body parts held back by the cloth. Garments
+## from tools/examples/make_character_garments.py.
 
 const HELP := "A: animation | S: speed | P: pause | Space: dress again (T-pose) | J: vest on / off"
 const SPEEDS := [1.0, 0.5, 2.0]
 const ANIMATIONS := ["Dance", "Idle", "Walk", "Jog_Fwd"]
+## The jog's thighs rise into the skirt faster than the solver moves cloth: the drawn legs pass
+## through the hem each stride, and run for long enough the garments blow off (Phase 8 chunk 5).
+const BEYOND_LIMIT := ["Jog_Fwd"]
 
 var _character: NedoCharacter
 var _speed_index := 0
@@ -58,7 +62,7 @@ func _process(_delta: float) -> void:
 	var stats := _character.dress.get_last_step_stats()
 	_status.text = (
 		(
-			"%s x%.1f, %d cloth vertices, GPU %.1f ms a tick, body parts held %d"
+			"%s%s x%.1f, %d cloth vertices, GPU %.1f ms a tick, body parts held %d"
 			+ "\nCrossings: body %d (worst %d), between garments %d, within %d"
 		)
 		% [

@@ -6,8 +6,8 @@ extends SceneTree
 ## over 5 s after the T-pose and the blend into the animation: the dance at 8 and 6 iterations and
 ## without the collider (what the body costs).
 ##   godot --path project -s res://measure/character.gd [-- <animation>]   (windowed: GPU; with an
-##   animation, that one at 8 iterations instead: Idle, Walk or Jog_Fwd pinch the skirt between the
-##   forearms and thighs, and run at a few frames per second, so the run takes minutes)
+##   animation, that one at 8 iterations instead: Idle, Walk or Jog_Fwd; the jog is beyond the
+##   solver's limit and keeps crossing the body)
 
 const WAIT := 1.5  # the T-pose (0.5 s) and the blend (1 s)
 const MEASURE := 5.0
