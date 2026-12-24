@@ -289,7 +289,10 @@ set-up). What it took:
   inverse binds, the joint's rest translation and the animations' translation keys (glTF exports
   often key every bone's translation at its rest, and those keys would put the joint back). Then
   remake the proxy and the garments from the result, and measure again: the arms 2 cm in left the
-  cloth as clean as before.
+  cloth as clean as before. A low-poly source cannot take a rounded shape (a bust on edges of
+  4 cm reads as pectorals): subdivide the region first, splitting edges by their ends' positions
+  so the surface stays closed across UV seams. The proxy grows with it (the subdivided chest cost
+  about 2.5 ms a tick).
 
 - **The collider on a proxy of the character's mesh** (`mannequin_f_collider.glb`: the body as it
   is, each hand a convex hull per bone; 5,240 triangles in 37 parts where the mesh has 13,744),
@@ -335,8 +338,9 @@ set-up). What it took:
   moves cloth out of their way (4-5 m/s), so for a few ticks each stride the drawn legs pass
   through the hem (up to about 125 crossings) while their copies catch up. More substeps, stiffer
   contact, more iterations or a margin on the legs did not fix it, and several made it collapse.
-- **Cost** (RTX 5070 Ti, the dress and vest, 3,885 cloth vertices, 8 iterations): the dance about
-  22 ms of GPU per tick (40 fps), the idle 18 (45), the walk 25 (36), the jog 43 (23).
+- **Cost** (RTX 5070 Ti, the dress and vest, 3,857 cloth vertices, 8 iterations): the dance about
+  25 ms of GPU per tick (36 fps), the idle 20 (43), the walk 28 (33), the jog about 43 (23; before
+  the figure's subdivided chest added 1,200 triangles to the proxy: dance 22, idle 18, walk 25).
   The same garments twice as fine (8,139 vertices) dance at 49 ms (20 fps); see "Where the GPU time
   goes" above. Smaller collider triangles do not make detection cheaper: a proxy split to 4 cm
   edges (12,480 triangles) cost more in all (the body's copies and contact pairs).

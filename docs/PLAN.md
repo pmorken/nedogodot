@@ -2031,6 +2031,20 @@ time with about 8K cloth vertices measured and either at 30 fps or its gap expla
    one failed run), the idle (0.8) and the walk (2.2); `measure/grab.gd` every drag clean (the
    dress dragged back through the body had 4 crossings before); `measure/character_walk.gd` clean
    at every scale.
+   *And again:* the shoulder muscles less pronounced where they meet the arms (the top of the upper
+   arm drawn to 0.64 of its width across the bone's line, easing to the arm's 0.76 over the first
+   45% of it) and the chest more like breasts than pectorals. The mannequin's chest is a plate
+   jutting forward to a ledge at its lower edge, with edges of about 3.8 cm (94 vertices on its
+   front): too coarse to round, and the bust bumps on it read as pectorals. The chest's front is
+   now subdivided first (edges over 2.5 cm split at their middles, conformingly across UV seams,
+   the middles' weights merged; 514 vertices), the plate's projection beyond z = 0.07 flattened by
+   0.7 between 1.29 and 1.45 m, and the bumps deeper (5.8 cm), more separate (x 7.8 cm) and round
+   (4.2 cm both ways), without their downward shift. Normals stay the warp-turned interpolated
+   ones: recomputed from the subdivided surface they show the coarse facets underneath. The proxy
+   grows to 6,448 triangles (the test's cap 6,000 to 7,000) and costs about 2.5 ms a tick: the
+   dance 25.0 ms (36 fps), idle 19.7, walk 27.8, no crossing or held copy; stability 4 x 60 s no
+   failed run or blow-up for the dance (worst 4.0 m/s), the dance at 2x (6.3), idle (0.7) and walk
+   (2.3); every grab clean (GPU 25-27 ms); the walking rig clean (29-36 ms).
 5. Exit: the measurements (`measure/character.gd` per animation, the stability measure), the plan's
    Phase 5 gaps closed or restated, the user notes.
 

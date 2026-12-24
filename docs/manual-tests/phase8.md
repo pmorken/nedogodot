@@ -62,14 +62,15 @@ The garments can move with a node (`motion_frame`) and feel only part of its acc
 
 ## The figure adjusted
 
-The mannequin has narrower shoulders, smaller feet and a rounder head; the garments and the
-collision proxy are remade to fit. Close and reopen the editor first so the new
+The mannequin has narrower shoulders with smaller shoulder muscles, a bust instead of pectorals,
+smaller feet and a rounder head; the garments and the collision proxy are remade to fit. The GPU
+time is about 2.5 ms a tick more than before (the dance about 25 ms). Close and reopen the editor first so the new
 `mannequin_f.glb` and `mannequin_f_collider.glb` are imported.
 
 | # | Step | Expected | Pass? |
 |---|------|----------|-------|
-| 1 | Open **Character Dress**, press **J** (vest off), and look at the figure as it dances, close and from the front and side. | Shoulders narrower than before (the arms closer in, the shoulder caps slimmer), the feet smaller, the head rounder; nothing torn or creased at the shoulders, ankles or neck in any pose. | |
-| 2 | Press **J** (vest on) and watch each animation (**A**) for a minute; the dance also at double speed (**S**). | As before: dance, idle and walk with counts 0 and held 0 (the dance at 2x at most a moment's crossings); the jog still the known limit. | |
+| 1 | Open **Character Dress**, press **J** (vest off), and look at the figure as it dances, close and from the front and side. | Shoulders narrower than before, with smaller shoulder muscles where they meet the arms; the chest as breasts (two rounded mounds, the upper chest flatter) rather than pectorals; the feet smaller, the head rounder; nothing torn or creased at the shoulders, chest, ankles or neck in any pose. | |
+| 2 | Press **J** (vest on) and watch each animation (**A**) for a minute; the dance also at double speed (**S**). | As before: dance, idle and walk with counts 0 and held 0 (the dance at 2x at most a moment's crossings); the jog still the known limit. GPU about 25 ms dancing. | |
 | 3 | Open **Character Walk** and watch for a minute. | As in chunk 4: counts 0. | |
 | 4 | Open **VAT Playback** and press **K** (bake again). | The baked dress matches the new figure. | |
 | 5 | Run `python tools/check.py` (editor closed). | Every step ok. | |
