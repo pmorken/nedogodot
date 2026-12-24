@@ -2015,6 +2015,22 @@ time with about 8K cloth vertices measured and either at 30 fps or its gap expla
    stepped four GPU sheets 300 ticks without a frame (two a tick each: 1,656 errors, the GPU step
    failed with every test passed): the simulations now share a budget of 240 timestamps a frame,
    and ticks past it go untimed.
+   *Then, at the user's request, the figure adjusted:* `shape_character.py` narrows the shoulders
+   (each arm, its joints with it, 2 cm towards the middle; the torso's upper corners narrower,
+   `CHEST_SCALE` 0.90 to 0.86, and the shoulder caps slimmer, 0.84 to 0.72 across their line),
+   makes the feet 20% shorter and narrower about the ankle (the toe joint with them; the sole stays
+   on the floor) and the head rounder (12% shorter, 7% wider, 4% shallower about its joint:
+   0.25 x 0.19 m where it was 0.28 x 0.17). A moved joint gets its new bind position in the
+   inverse binds, its node's rest translation and the animations' translation keys (the
+   animations key every bone's translation at its rest; Godot drops keys equal to the rest, so
+   they would have put the joint back). The garments (`ARM_X` 0.20 to 0.18, 8 mm outside the
+   shoulder joint as before; dress 2,759 vertices, vest 1,111) and the proxy (still 5,240
+   triangles, closed) are remade from it. Measured again (RTX 5070 Ti): `measure/character.gd`
+   5 s, idle 17.8 ms, walk 24.1, dance 22.4, no crossing or held copy; the stability measure 4 x
+   60 s, no failed run and no blow-up for the dance (worst 4.7 m/s), the dance at 2x (6.2: before,
+   one failed run), the idle (0.8) and the walk (2.2); `measure/grab.gd` every drag clean (the
+   dress dragged back through the body had 4 crossings before); `measure/character_walk.gd` clean
+   at every scale.
 5. Exit: the measurements (`measure/character.gd` per animation, the stability measure), the plan's
    Phase 5 gaps closed or restated, the user notes.
 

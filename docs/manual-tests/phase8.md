@@ -60,3 +60,17 @@ The garments can move with a node (`motion_frame`) and feel only part of its acc
 | 5 | Run `godot --path project -s res://measure/character_walk.gd` (windowed). | Five rows; body, garments and self 0 in each; GPU about 27 ms at 1.06 m/s, about 33 at 1.59. || ✅ |
 | 6 | Run `python tools/check.py` (editor closed). | Every step ok. || ✅ |
 
+## The figure adjusted
+
+The mannequin has narrower shoulders, smaller feet and a rounder head; the garments and the
+collision proxy are remade to fit. Close and reopen the editor first so the new
+`mannequin_f.glb` and `mannequin_f_collider.glb` are imported.
+
+| # | Step | Expected | Pass? |
+|---|------|----------|-------|
+| 1 | Open **Character Dress**, press **J** (vest off), and look at the figure as it dances, close and from the front and side. | Shoulders narrower than before (the arms closer in, the shoulder caps slimmer), the feet smaller, the head rounder; nothing torn or creased at the shoulders, ankles or neck in any pose. | |
+| 2 | Press **J** (vest on) and watch each animation (**A**) for a minute; the dance also at double speed (**S**). | As before: dance, idle and walk with counts 0 and held 0 (the dance at 2x at most a moment's crossings); the jog still the known limit. | |
+| 3 | Open **Character Walk** and watch for a minute. | As in chunk 4: counts 0. | |
+| 4 | Open **VAT Playback** and press **K** (bake again). | The baked dress matches the new figure. | |
+| 5 | Run `python tools/check.py` (editor closed). | Every step ok. | |
+

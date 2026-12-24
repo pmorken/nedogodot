@@ -283,6 +283,14 @@ figure by `tools/examples/shape_character.py` as `mannequin_f.glb`) dancing, idl
 jogging in a dress and an open vest (`NedoCharacter` in `rigs/common/character.gd` does the
 set-up). What it took:
 
+- **Reshaping a skinned character for its garments** (`shape_character.py`): a smooth warp of the
+  bind pose weighted by the bones that carry each vertex keeps the animations working. Moving a
+  part (narrower shoulders: the arms 2 cm in; smaller feet) moves its joints too: the skin's
+  inverse binds, the joint's rest translation and the animations' translation keys (glTF exports
+  often key every bone's translation at its rest, and those keys would put the joint back). Then
+  remake the proxy and the garments from the result, and measure again: the arms 2 cm in left the
+  cloth as clean as before.
+
 - **The collider on a proxy of the character's mesh** (`mannequin_f_collider.glb`: the body as it
   is, each hand a convex hull per bone; 5,240 triangles in 37 parts where the mesh has 13,744),
   the animation in the physics process. The mannequin is built of separate segments with joint
