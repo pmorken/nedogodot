@@ -18,3 +18,21 @@ extension is loaded.
 | 4 | Press **R** (on) again. | Within a couple of seconds the garments are re-placed (if they were still crossed) and re-fit. | ✅ |
 | 5 | Press **A** to the dance; grab the dress and drag it back through the body and hold it there for two seconds, then let go. | Held through the body for over a second, the dress is let go of and re-placed (it jumps back on and re-fits; the count goes up). The counts return to 0. | ✅ |
 | 6 | Run `python tools/check.py` (editor closed). | Every step ok. | ✅ |
+
+## Chunk 2: the jog
+
+The jog's blow-ups came from a contact bug, not from the held thigh: where the jog bends the neck
+forward, a vest-collar vertex well off the body was taken to be deep inside it and thrown, and the
+whole of both garments with it. Body parts now only push cloth out. The jog also runs at 10
+substeps (5 iterations) instead of 5, which shortens the moments the legs pass through the hem.
+Close and reopen the editor first so the rebuilt extension is loaded.
+
+| # | Step | Expected | Pass? |
+|---|------|----------|-------|
+| 1 | Open **Character Dress**; watch the dance, idle and walk (**A**) for a minute each. | As before: counts 0, held 0, no re-place. The status line now starts with "5 substeps x 8 iterations". GPU about 25, 20 and 26 ms. | |
+| 2 | Press **A** to the jog and watch for two minutes. | No "beyond the solver's limit" label; "10 substeps x 5 iterations". The garments stay on and swing with the stride. Now and then, for a tick or two, a leg pokes through the hem (body crossings above 0, held 1), gone by the next update. No re-place (the count stays 0). GPU about 50 ms, with spikes. | |
+| 3 | Press **S** twice (x2.0) on the jog and watch for half a minute. | The legs pass through the hem more often (about every third update shows body crossings, held 1-2) and the frame rate drops, but the garments stay on and nothing is re-placed. Press **S** again to return to x1.0. | |
+| 4 | Press **R** (recovery off), **Space** (dress again) and watch the jog for a minute. | As in step 2: it no longer depends on recovery. | |
+| 5 | Press **A** back to the dance. | The status line returns to "5 substeps x 8 iterations"; the dance as in step 1. | |
+| 6 | Open **Character Walk** and watch for half a minute. | As in Phase 8: it walks round its circle, the garments stay on, counts 0, held 0; GPU about 29-36 ms. | |
+| 7 | Run `python tools/check.py` (editor closed). | Every step ok. | |

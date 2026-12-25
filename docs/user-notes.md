@@ -337,23 +337,20 @@ set-up). What it took:
   body thousands of times and slowed the solver to a second a tick. The dress flares from the
   waist to a hem at mid-thigh instead. Slits, a fuller hem or a shorter skirt fitted to the hips
   did not help.
-- **The jog is beyond the solver's limit** (the rig labels it so). Its thighs rise into the skirt
-  at 6-8 m/s, faster than the solver moves cloth out of their way (4-5 m/s), so for a few ticks
-  each stride the drawn legs pass through the hem (up to about 125 crossings) while their DAT copies
-  are held back behind the cloth. When a copy has been held for a while (0.3 s in one failing run)
-  and is let go, it catches up at once and sweeps the hem ahead of it at 25-40 m/s; sometimes that
-  settles, sometimes the garments blow off. Stepped for a minute, the jog diverged in every run:
-  the dress alone too (at 3 and 29 s), so the skirt, not the vest, is the cause. The open vest
-  adds its own: hanging from its collar alone, its front panels are flung over the shoulders by
-  the swinging forearms. Tying its hem to the body all round helped (one of two minute-long runs
-  survived) but did not fix the skirt; at 0.6 times the speed one run of two survived. More
-  substeps, stiffer contact, more iterations, a margin on the legs, a cap on the cloth's speed and
-  a limit on how fast a held copy catches up did not fix it, and several made it worse.
+- **The jog runs at 10 substeps** (`NedoCharacter.SOLVER`: [substeps, iterations] per animation,
+  set when it starts; the rest at 5 substeps a 60 Hz tick and 8 iterations). Its thighs rise into
+  the skirt at 6-8 m/s, faster than 5 substeps let the cloth move out of their way: their DAT
+  copies were held behind the hem a third of the time while the drawn legs passed through it. At 10
+  substeps and 5 iterations (about the same GPU time a tick) that is 8-12 % of the time, a tick or
+  two per stride, each crossing gone within 0.25 s; jogged for minutes the garments stay on and
+  nothing needs re-placing. The other animations stay at 5 substeps: 10 would cost them 8 ms a
+  tick and damp their swing. Phase 8 found more substeps no help for the jog, but a contact bug
+  (see "When garments blow up") blew the garments up before the substeps could show.
 
 - **Cost** (RTX 5070 Ti, the dress and vest, 3,857 cloth vertices, 8 iterations): the dance about
-  26 ms of GPU per tick (36 fps), the idle 20 (43), the walk 27 (34); the jog, once it crosses
-  the body, several hundred (before the figure's subdivided chest added 1,200 triangles to the
-  proxy: dance 22, idle 18, walk 25).
+  25 ms of GPU per tick (35 fps), the idle 20 (40), the walk 26 (33), the jog at its 10 substeps
+  51 (18 fps; spikes past 100 while a copy is held) (before the figure's subdivided chest added
+  1,200 triangles to the proxy: dance 22, idle 18, walk 25).
   The same garments twice as fine (8,139 vertices) dance at 49 ms (20 fps); see "Where the GPU time
   goes" above. Smaller collider triangles do not make detection cheaper: a proxy split to 4 cm
   edges (12,480 triangles) cost more in all (the body's copies and contact pairs).
@@ -366,15 +363,24 @@ of the body, and a body part faster than the cloth can follow is held back as a 
 while the drawn part passes through. Nothing warns you: watch `max_speed`, `held_colliders` and
 the crossings (`count_collider_crossings`) in a measure of your own over a minute or more of each
 animation (`measure/character_stability.gd` is a template). The usual causes and remedies:
-- *Fast limbs against loose cloth* (past about 3-5 m/s: runs, kicks, spins): a cut that gives the
-  limb room (a skirt flared from the waist, no hem where a knee rises), slower animation, or the
-  garment attached closer to the moving part.
+- *Fast limbs against loose cloth* (past about 3-5 m/s: runs, kicks, spins): more substeps for
+  that animation (the jog's 10 instead of 5; trade iterations for them to keep the cost), a cut
+  that gives the limb room (a skirt flared from the waist, no hem where a knee rises), slower
+  animation, or the garment attached closer to the moving part. Watch `held_colliders`: the
+  share of ticks with a copy held is the share the drawn body crosses the cloth.
 - *Loose panels* (an open front, a cape) hanging from a single band: they are flung over the body
   and tangle. Attach their hems or corners as well.
 - *Cloth pinched between two body parts* that come together (arm against side, hand against
   thigh): give the garment room or move the limbs apart (`NedoCharacter.ARM_SPREAD`).
 - *Grabs*: give the garment a `grab_reach` (1 cm on a character).
-- More substeps, iterations or contact stiffness seldom help a fast limb and can make it worse.
+- More iterations or contact stiffness seldom help a fast limb and can make it worse.
+- *Cloth far from a folding body part*: fixed in Phase 9. A body mesh's contact planes decided
+  inside from the closest feature's normal, which errs where a skinned surface folds (a neck bent
+  forward called a vest collar 16 cm off it 16 cm deep inside the torso); the force grows with the
+  square of the depth, and since the solver's step size is shared by the whole garment, one such
+  vertex threw both garments at 25-40 m/s. Body parts in DAT now push cloth out only (DAT keeps it
+  outside them). A mesh collider that is not in DAT (self-collision off) still decides inside, so
+  keep such colliders closed and unfolded.
 
 **Recovery** (`recover_crossings`, on by default). Cloth thrown inside the body never comes back
 by itself: contact pushes it further in, and it jitters there, holding the body's DAT copies back,

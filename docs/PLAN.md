@@ -2141,7 +2141,8 @@ on by default), and the held copy is let go without the sweep, so the jog can pa
   cloth's speed per substep, then a fix chosen: candidates are the attachments following the copy
   while it is held (so band and copy agree), a release eased over several substeps, a motion budget
   that grows for cloth pushed by a body (DAT's 8.5 mm a refresh is the limit the leg outruns), and
-  garments cut for the jog (the vest's hem tied).
+  garments cut for the jog (the vest's hem tied). (Not needed: the sweep was a contact sign error,
+  and more substeps for the jog shorten the holds; see chunk 2.)
 - The user notes: recovery (what it does, when it fires, turning it off), and the jog's new state.
 
 **Automated tests**: a garment forced inside a body part is re-placed within the set time, then
@@ -2204,6 +2205,48 @@ If the held copy cannot be let go gently, the exit is met by recovery alone and 
    forgets the collider; the character's animations through two loops with no re-place.
 2. The held copy: diagnosis (per substep, each held copy's lag, the cloth's speed near it, the
    attachments' pull), then the fix; the jog's stability measure with and without recovery.
+   *Done (the blow-up was a contact sign, not the held copy):* a trace of the CPU solver per
+   substep (each copy's lag and speed, the cloth's speed near it, then per iteration the largest
+   gradient split by energy term) showed the copies let go gently (the thigh's held up to 3.7 cm,
+   released at 3-4 m/s), and the first blow-up (1.9 s into the jog) starting with no copy held at
+   all: one vest-collar vertex's body-contact gradient went from 24 to 16,000 in a substep, the
+   network's step size (one per axis for the whole solver) rose sixfold and every vertex of both
+   garments moved at 25-40 m/s. The jog leans the head 25 cm forward; the collar's back, 16 cm
+   from the neck and outside the body (ray parity), had its closest point on the torso part at a
+   fold of the skinned surface where the neck bends, whose pseudo-normal called it 16 cm inside,
+   and the cubic contact force pushed it in. A plane appears only once the vertex is inside the
+   part's bounds grown by the cull distance, which the jog's bounce brought about. Fix: a mesh
+   collider in DAT (`Collider::dat_body`) pushes every vertex out along the line from its closest
+   point, never in, since DAT keeps the cloth outside the copy (CPU `body_planes`, GPU
+   `body_planes.glsl` from a flag packed in the plane-normal's w). The same CPU jog then stayed
+   under 10 m/s with no crossing between strides (before: 40 m/s, 1,176 crossings by 2.6 s). The
+   jog 4 x 60 s on the GPU (`measure/character_stability.gd` with recoveries): no run diverged
+   past its own speed peaks (worst 9.8-10.6 m/s, was 40.8) at 46 ms a tick (was 108-125); sampled
+   every 0.25 s, the cloth crossed the drawn legs 31-37 % of the time, as often as a copy was held
+   (the legs through the hem each stride), the longest 0.75-1.75 s, with or without recovery.
+   That share is now the held copy's, and with the sign fixed, substeps help (Phase 8 measured
+   them with the blow-ups in): 30 s runs, crossed and held share and wall ms a tick, 5 substeps x 8
+   iterations 31 % (44 ms), 8 x 8 14 % (53), 10 x 8 8 % (56), 12 x 8 4 % (63), 12 iterations 24 %,
+   a 3 cm query radius 30 %; fewer iterations buy it back (12 x 4 8 % at 48 ms, 10 x 5 8 % at 47).
+   The dance, idle and walk at 10 x 5 or 12 x 4 stay clean but cost 8 ms more and swing less (the
+   dance's fastest vertex 1.2 m/s, was 4.3), so `NedoCharacter.SOLVER` sets [substeps,
+   iterations] per animation when it starts (the jog [10, 5]; the rest and the T-pose [0, 8], 5
+   substeps; changing them rebuilds the solver, so only on a change; `solver` per character for
+   measures; `restart()` back to the default). The jog then, 4 x 60 s with recovery, 2 without,
+   2 of the dress alone: crossed 8-12 % of the samples, never two in a row (no crossing lasts 0.25
+   s), worst 5.9-6.4 m/s, no re-place, clean at the end, 50 ms a tick (dress alone 39).
+   `measure/character.gd` (each animation at its setting): dance 24.5 ms of GPU a tick (34.7 fps;
+   Phase 8 25.8), 6 iterations 21.8, collider off 14.7, idle 19.6 (19.5), walk 26.4 (26.7), the
+   jog 50.8 / 114.7 at 17.6 fps (was 347 at 10.3), all 0 crossings but the jog's tick-long ones
+   (41 at the worst sample, 1 copy held); the walking rig (`measure/character_walk.gd`) clean at
+   29-36 ms; the stability measure 60 s each, the dance (2 runs), the dance at 2x, the idle and
+   the walk: no blow-up and no re-place (worst 4.4, 6.6, 0.6, 2.3 m/s); the jog at 2x, 2 x 30 s:
+   on, worst 10.3 m/s, no re-place, crossed at 8-9 of the sampled seconds. The candidates listed for
+   the held copy were not needed. The rig drops the jog's "beyond the solver's limit" and shows
+   the substeps and iterations. Tests: a sheet in DAT pushes a vertex behind it out on its own
+   side (unit; the GPU body-plane kernel check gains a sheet in DAT); the jog 4 s on the GPU, no
+   crossing in two samples running, under 10 m/s, no re-place, the garments on and the jog's
+   setting applied, back to the default after `restart()`.
 3. Exit: the measurements, the user notes.
 
 ## Later: re-placing a garment that has crossed the body
