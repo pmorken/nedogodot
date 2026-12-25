@@ -3,7 +3,8 @@
 // one invocation per (vertex, collider) pair, entry index = vertex * collider_count + collider.
 // Mesh colliders (shape 4) keep their node and face offsets into `mesh_data` in the radius and
 // half-height slots (as bits), their local bounds in the half-extents and plane-normal slots and
-// their cull distance in the plane-d slot; a deforming mesh (vec4 11) uses its MeshPool entry.
+// their cull distance in the plane-d slot, whether they are in DAT in the plane-normal's w; a
+// deforming mesh (vec4 11) uses its MeshPool entry.
 
 #include "common.glsl"
 #include "cloth_math.glsl"
@@ -75,6 +76,9 @@ void main() {
 		} else {
 			mesh_closest(floatBitsToUint(header.y), floatBitsToUint(header.z), q, local_point, local_normal);
 			local_before = local_point;
+		}
+		if (colliders[base + 2u].w != 0.0 && dot(q - local_point, local_normal) < 0.0) {
+			local_normal = -local_normal; // in DAT: never pushed in (nedo::Collider::dat_body)
 		}
 	} else {
 		local_closest(int(header.x), header.y, header.z, extents.xyz, plane_normal, extents.w, q, local_point,

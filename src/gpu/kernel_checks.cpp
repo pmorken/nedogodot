@@ -267,6 +267,9 @@ CheckResult check_mesh_body_planes(Device &device, uint32_t n, std::mt19937 &rng
   colliders[1].previous = poses[1].previous;
   colliders[1].current = poses[1].current;
   colliders[1].margin = 0.01F;
+  // The sheet again, in DAT: vertices behind its faces are pushed out on their own side.
+  colliders.push_back(colliders[1]);
+  colliders[2].dat_body = 0;
   const auto shapes = static_cast<uint32_t>(colliders.size());
   const std::vector<Vec3> positions = random_vec3(rng, n, 1.0F);
   BodyPlanes cpu;

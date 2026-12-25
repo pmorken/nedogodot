@@ -126,6 +126,7 @@ void body_planes(const std::vector<Collider> &colliders, const std::vector<Vec3>
       cull_hi = c.motion ? c.motion->hi : c.mesh->hi;
     }
     const T cull_local = T(c.cull_distance) / std::max(T(c.current.scale()), T(kTiny));
+    const bool outside = c.shape == ColliderShape::Mesh && c.dat_body >= 0;
     for (size_t v = 0; v < n; ++v) {
       const size_t idx = v * shapes + s;
       const Vec3T<T> q = inverse_apply(c.current, Vec3T<T>(positions[v]));
@@ -135,7 +136,10 @@ void body_planes(const std::vector<Collider> &colliders, const std::vector<Vec3>
         displacement[idx] = Vec3T<T>{};
         continue;
       }
-      const LocalHit<T> local = local_closest(c, q);
+      LocalHit<T> local = local_closest(c, q);
+      if (outside && dot(q - local.point, local.normal) < T(0)) {
+        local.normal = -local.normal; // see Collider::dat_body
+      }
       const Vec3T<T> normal = normalized_or(apply_vector(c.current, local.normal), up);
       const Vec3T<T> point = apply(c.current, local.point) + normal * margin;
       // Motion of the same material surface point from the previous pose to the current one.

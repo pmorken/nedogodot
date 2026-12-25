@@ -6,9 +6,9 @@ extends SceneTree
 ## over 5 s after the T-pose and the blend into the animation: the dance at 8 and 6 iterations and
 ## without the collider (what the body costs).
 ##   godot --path project -s res://measure/character.gd [-- <animation> [norecover]]   (windowed:
-##   GPU; with an animation, that one at 8 iterations instead: Idle, Walk or Jog_Fwd; the jog is
-##   beyond the solver's limit and keeps crossing the body; norecover turns recover_crossings off,
-##   to see what its checks cost)
+##   GPU; with an animation, that one instead, at NedoCharacter's setting for it: Idle, Walk or
+##   Jog_Fwd (10 substeps, 5 iterations); norecover turns recover_crossings off, to see what its
+##   checks cost)
 
 const WAIT := 1.5  # the T-pose (0.5 s) and the blend (1 s)
 const MEASURE := 5.0
@@ -34,15 +34,19 @@ func _run() -> void:
 	root.add_child(camera)
 	var runs := RUNS
 	if not OS.get_cmdline_user_args().is_empty():
-		runs = [[OS.get_cmdline_user_args()[0], 8, true]]
+		var animation: String = OS.get_cmdline_user_args()[0]
+		runs = [
+			[animation, NedoCharacter.SOLVER.get(animation, NedoCharacter.DEFAULT_SOLVER)[1], true]
+		]
 	print(
 		"animation  iterations  collider  vertices  GPU ms/tick (mean / max)  fps    body  garments  self  held  waiting"
 	)
 	for run in runs:
 		var character := NedoCharacter.new()
 		character.animation = run[0]
+		var substeps: int = NedoCharacter.SOLVER.get(run[0], NedoCharacter.DEFAULT_SOLVER)[0]
+		character.solver[run[0]] = [substeps, run[1]]
 		for cloth in character.garments():
-			cloth.iterations = run[1]
 			cloth.recover_crossings = not OS.get_cmdline_user_args().has("norecover")
 		character.collider.enabled = run[2]
 		root.add_child(character)

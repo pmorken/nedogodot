@@ -51,7 +51,11 @@ struct Collider {
   RigidTransform previous; // pose at the start of the step
   RigidTransform current;  // pose at the end of the step
   // Index into StepControl::dat_bodies of this collider's triangles in DAT, or -1. The solver then
-  // builds its contact planes against the DAT copy's pose (held back where cloth blocks it).
+  // builds its contact planes against the DAT copy's pose (held back where cloth blocks it). A mesh
+  // in DAT then pushes every vertex out along the line from its closest point, never in: DAT keeps
+  // the cloth outside the copy, and the inside test (the closest feature's pseudo-normal) errs where
+  // a skinned surface folds (a neck bent forward called a collar 16 cm off it 16 cm deep inside,
+  // and the cubic force blew the cloth up; PLAN, Phase 9 chunk 2).
   int dat_body = -1;
 };
 

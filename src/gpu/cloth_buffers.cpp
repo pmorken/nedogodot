@@ -347,7 +347,7 @@ std::vector<float> pack_colliders(const std::vector<Collider> &colliders, const 
         hi = mesh->hi;
       }
       put(out, at + 4, lo, collider.cull_distance);
-      put(out, at + 8, hi);
+      put(out, at + 8, hi, collider.dat_body >= 0 ? 1.0F : 0.0F); // [2].w: in DAT, push out only
       // [11]: deforming (1) or not, the header of its entry, the substep's start and end in the tick.
       const int64_t header = pool != nullptr ? pool->moving_header(collider) : -1;
       if (header >= 0) {

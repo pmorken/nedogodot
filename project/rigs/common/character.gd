@@ -28,11 +28,22 @@ const GRAB_REACH := 0.01
 ## and the skirt between them must cross one or the other; 3 degrees keep it clear. Not the jog,
 ## which ran worse with it (PLAN, Phase 8 chunk 2).
 const ARM_SPREAD := {"Idle": 3.0}
+## The garments' [substeps, iterations] per animation, set when it starts (the T-pose and the others:
+## 5 substeps a 60 Hz tick, 8 iterations). The jog's thighs rise into the skirt at 6-8 m/s, faster
+## than 5 substeps let the cloth move out of their way: their DAT copies were held behind the hem a
+## third of the time, the drawn legs through it; at 10 substeps, 8 % (and for about the same GPU
+## time a tick, with 5 iterations). More substeps for the slower animations cost 8 ms a tick and
+## damp their swing (PLAN, Phase 9 chunk 2).
+const SOLVER := {"Jog_Fwd": [10, 5]}
+const DEFAULT_SOLVER := [0, 8]
 
 var dress_time := 0.5
 var blend_time := 1.0
 var animation := "Dance"  # also in mannequin.glb: Idle, Walk, Jog_Fwd
 var manual := false
+## [substeps, iterations] per animation (SOLVER by default); a measure may change them before the
+## animation starts.
+var solver := SOLVER.duplicate()
 var skeleton: Skeleton3D
 var mesh_instance: MeshInstance3D
 var proxy: MeshInstance3D  # hidden, under `skeleton`
@@ -93,7 +104,7 @@ func _garment(path: String, color: Color, backend: int) -> NedoCloth3D:
 		NedoGarment.read(path.get_file(), path.get_base_dir() + "/"),
 		NedoRigUtil.cloth_material(color)
 	)
-	cloth.iterations = 8
+	cloth.iterations = DEFAULT_SOLVER[1]
 	cloth.grab_reach = GRAB_REACH
 	cloth.backend = backend
 	add_child(cloth)
@@ -133,6 +144,16 @@ func _animate(delta: float) -> void:
 		player.play("A_TPose")
 		player.advance(0.0)
 		player.play(animation, blend_time)
+		_set_solver(solver.get(animation, DEFAULT_SOLVER))
+
+
+# Each garment's substeps and iterations (only on a change: changing them rebuilds the solver).
+func _set_solver(setting: Array) -> void:
+	for cloth in garments():
+		if cloth.substeps != setting[0]:
+			cloth.substeps = setting[0]
+		if cloth.iterations != setting[1]:
+			cloth.iterations = setting[1]
 
 
 # The animation by one tick (advance() moves a paused player too), then the arms' spread.
@@ -199,6 +220,7 @@ func play(next: String) -> void:
 	animation = next
 	if _started:
 		player.play(animation, blend_time)
+		_set_solver(solver.get(animation, DEFAULT_SOLVER))
 
 
 ## Back to the T-pose, the garments as modelled; the animation starts again after `dress_time`.
@@ -210,6 +232,7 @@ func restart() -> void:
 	_spread = 0.0
 	_arm_poses.clear()
 	collider.reset()
+	_set_solver(DEFAULT_SOLVER)
 	for cloth in garments():
 		cloth.reset_simulation()
 

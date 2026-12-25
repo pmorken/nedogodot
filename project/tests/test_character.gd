@@ -103,6 +103,48 @@ func test_the_dress_and_vest_stay_on_through_the_walk() -> void:
 		_check_wears("Walk", 1.0, 4.2)
 
 
+## The jog (GPU only), at NedoCharacter's setting for it (10 substeps, 5 iterations): its thighs rise
+## faster than the cloth moves, so for a tick or two of some strides their DAT copies are held
+## behind the hem and the drawn legs cross it; every such crossing is gone by the next sample, 0.25 s
+## later, nothing needs re-placing, the cloth stays under 10 m/s (it was thrown at 40 before the
+## body's contact planes stopped pushing cloth in; PLAN, Phase 9 chunk 2) and the garments stay on.
+func test_the_dress_and_vest_stay_on_through_the_jog() -> void:
+	if not _gpu():
+		return
+	var character := NedoCharacter.new()
+	character.manual = true
+	character.animation = "Jog_Fwd"
+	add_to_tree(character)
+	var ticks := int(5.5 / TICK)
+	var worst_speed := 0.0
+	var crossed_twice := 0
+	var crossed_samples := 0
+	var before := 0
+	for i in ticks:
+		check(character.tick(TICK), character.dress.get_last_error())
+		if i < int(1.5 / TICK):
+			continue  # the T-pose and the blend
+		worst_speed = maxf(worst_speed, character.dress.get_last_step_stats().get("max_speed", 0.0))
+		if i % 15 == 0:
+			var now := character.body_crossings() + character.garment_crossings()
+			crossed_samples += 1 if now > 0 else 0
+			crossed_twice += 1 if now > 0 and before > 0 else 0
+			before = now
+	check_eq(character.dress.substeps, 10, "the jog's substeps")
+	check_eq(character.vest.iterations, 5, "the jog's iterations")
+	check_eq(crossed_twice, 0, "crossings lasting from one sample to the next (0.25 s)")
+	check(crossed_samples <= 6, "samples crossed: %d of 16" % crossed_samples)
+	check(worst_speed < 10.0, "the worst cloth speed: %.1f m/s" % worst_speed)
+	check_eq(character.dress.get_recovery_count(), 0, "recoveries (none needed)")
+	var dress := _height_range(character.dress)
+	var vest := _height_range(character.vest)
+	check(dress.x > 0.3 and dress.y > 1.15, "the dress stays on: %s" % dress)
+	check(vest.x > 0.9 and vest.y > 1.3, "the vest stays on: %s" % vest)
+	character.restart()
+	check_eq(character.dress.substeps, 0, "restart: back to the default substeps")
+	check_eq(character.dress.iterations, 8, "restart: back to the default iterations")
+
+
 ## The arms turn out in the idle only, eased in over the blend, and not in the T-pose.
 func test_the_idle_turns_the_arms_out() -> void:
 	for animation in ["Idle", "Dance"]:

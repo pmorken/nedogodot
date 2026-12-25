@@ -181,6 +181,32 @@ TEST_CASE("open meshes are solid behind their faces; parts and welding") {
   CHECK_FALSE(collider_meshes_from_triangles({Vec3{}, Vec3{}, Vec3{}}, none).ok());
 }
 
+TEST_CASE("a mesh in DAT pushes cloth out on its own side, never in") {
+  // DAT keeps cloth outside the copy, so a vertex the inside test puts behind the faces (here an
+  // open sheet's back; on a character, a fold of the skinned surface) is pushed away from it, not
+  // through it with a force growing as the square of its distance.
+  std::vector<ColliderMesh> parts;
+  REQUIRE(collider_meshes_from_triangles(grid_soup(6, 1.0F), parts).ok());
+  Collider sheet;
+  sheet.shape = ColliderShape::Mesh;
+  sheet.mesh = std::make_shared<const ColliderMesh>(parts[0]);
+  const std::vector<Vec3> positions = {Vec3{0.12F, 0.1F, -0.07F}, Vec3{0.12F, -0.1F, -0.07F}};
+  BodyPlanes free;
+  build_body_planes({sheet}, positions, free);
+  sheet.dat_body = 0;
+  BodyPlanes in_dat;
+  build_body_planes({sheet}, positions, in_dat);
+  const auto side = [&](const BodyPlanes &planes, size_t v) {
+    return dot(positions[v] - planes.points[v], planes.normals[v]);
+  };
+  CHECK(side(free, 0) == doctest::Approx(0.1F));
+  CHECK(side(free, 1) == doctest::Approx(-0.1F)); // behind the faces: 10 cm deep
+  CHECK(side(in_dat, 0) == doctest::Approx(0.1F));
+  CHECK(side(in_dat, 1) == doctest::Approx(0.1F)); // 10 cm clear, on its own side
+  CHECK(in_dat.normals[1].y == doctest::Approx(-1.0F));
+  CHECK(length(in_dat.points[1] - free.points[1]) == 0.0F);
+}
+
 TEST_CASE("mesh colliders skip far vertices, and far colliders can be dropped") {
   std::vector<ColliderMesh> parts;
   REQUIRE(collider_meshes_from_triangles(ball_soup(0.3F, 6), parts).ok());
