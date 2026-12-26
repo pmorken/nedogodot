@@ -45,7 +45,7 @@ struct GridPush {
   float radius;
   float extent_factor;
   uint32_t mask_offset;
-  uint32_t pad;
+  uint32_t simulated; // primitives at or past this are colliders'
 };
 static_assert(sizeof(GridPush) == 32, "must match contact_grid.glsl");
 
@@ -78,6 +78,7 @@ struct IncidencePush {
 static_assert(sizeof(IncidencePush) == 32, "must match contact_incidence.glsl");
 
 constexpr uint32_t kStatusScratch = 3; // status slot written by the bucket scans (never overflow)
+constexpr size_t kMaxSpan = 64;        // GRID_MAX_SPAN in contact_grid.glsl
 
 } // namespace
 
@@ -146,19 +147,22 @@ ContactBuffers ContactBuffers::create(Device &device, const ClothModel &model, c
   } else {
     c.query_mask = uints(device, 1);
   }
-  c.extents = uints(device, 2);
+  c.extents = uints(device, 4);
   c.face_bounds = Buffer(device, static_cast<uint32_t>(2 * c.face_count * sizeof(Vec3)));
   c.edge_bounds = Buffer(device, static_cast<uint32_t>(2 * c.edge_count * sizeof(Vec3)));
   c.face_bucket_count = uints(device, c.face_table);
   c.face_bucket_offsets = uints(device, c.face_table + 1);
   c.face_bucket_cursor = uints(device, c.face_table);
-  c.face_items = uints(device, c.face_count);
-  c.face_slot_bounds = Buffer(device, static_cast<uint32_t>(2 * c.face_count * sizeof(Vec3)));
+  // A spanning collider primitive takes up to kMaxSpan slots (contact_grid.glsl).
+  const size_t face_slots = c.simulated_faces + kMaxSpan * static_cast<size_t>(c.face_count - c.simulated_faces);
+  const size_t edge_slots = c.simulated_edges + kMaxSpan * static_cast<size_t>(c.edge_count - c.simulated_edges);
+  c.face_items = uints(device, face_slots);
+  c.face_slot_bounds = Buffer(device, static_cast<uint32_t>(2 * face_slots * sizeof(Vec3)));
   c.edge_bucket_count = uints(device, c.edge_table);
   c.edge_bucket_offsets = uints(device, c.edge_table + 1);
   c.edge_bucket_cursor = uints(device, c.edge_table);
-  c.edge_items = uints(device, c.edge_count);
-  c.edge_slot_bounds = Buffer(device, static_cast<uint32_t>(2 * c.edge_count * sizeof(Vec3)));
+  c.edge_items = uints(device, edge_slots);
+  c.edge_slot_bounds = Buffer(device, static_cast<uint32_t>(2 * edge_slots * sizeof(Vec3)));
   c.vt_count = uints(device, c.vertex_count);
   c.vt_offsets = uints(device, c.vertex_count + 1);
   c.vt_faces = uints(device, c.vt_capacity);
@@ -301,22 +305,22 @@ bool detect_contacts(Device &device, Commands &commands, const ClothBuffers &clo
   };
   constexpr uint32_t kUnlimited = std::numeric_limits<uint32_t>::max();
 
-  zero(c.extents, 2);
+  zero(c.extents, 4);
   zero(c.face_bucket_count, c.face_table);
   zero(c.face_bucket_cursor, c.face_table);
   zero(c.edge_bucket_count, c.edge_table);
   zero(c.edge_bucket_cursor, c.edge_table);
   commands.barrier();
 
-  const CountPush bounds_push{c.face_count, c.edge_count, {0, 0}};
+  const CountPush bounds_push{c.face_count, c.edge_count, {c.simulated_faces, c.simulated_edges}};
   commands.dispatch(*bounds,
                     {&x, &cloth.faces, &cloth.edges, &c.face_bounds, &c.edge_bounds, &c.extents, &c.large_mask},
                     &bounds_push, sizeof(bounds_push), c.face_count + c.edge_count);
   commands.barrier();
 
   // Hash grids: count, scan, fill.
-  GridPush face_grid{c.face_count, 0, c.face_table, 0, c.radius, 0.5F, 0, 0};
-  GridPush edge_grid{c.edge_count, 0, c.edge_table, 1, c.radius, 1.0F, c.face_count, 0};
+  GridPush face_grid{c.face_count, 0, c.face_table, 0, c.radius, 0.5F, 0, c.simulated_faces};
+  GridPush edge_grid{c.edge_count, 0, c.edge_table, 1, c.radius, 1.0F, c.face_count, c.simulated_edges};
   const std::initializer_list<const Buffer *> face_grid_buffers = {
       &c.face_bounds,        &c.extents,    &c.face_bucket_count, &c.face_bucket_offsets,
       &c.face_bucket_cursor, &c.face_items, &c.face_slot_bounds,  &c.large_mask};

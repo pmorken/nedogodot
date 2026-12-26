@@ -133,6 +133,7 @@ bool ee_hit(uint e, int other) {
 }
 
 shared uint s_bucket_start[27];
+shared uint s_bucket_id[27];
 shared uint s_prefix[28]; // exclusive prefix of the bucket sizes; s_prefix[bucket_total] = candidates
 shared uint s_bucket_total;
 shared uint s_found;
@@ -142,6 +143,9 @@ struct Query {
 	vec3 lo;
 	vec3 hi;
 	float pad_sq;
+	vec3 centre; // of the query's cell
+	float cell;
+	float simulated_extent; // grid_spans
 };
 
 // Candidate `item` with bounds [lo, hi].
@@ -155,9 +159,17 @@ bool candidate_hit_bounds(uint owner, Query q, vec3 lo, vec3 hi, int item) {
 	return params.kind == 0u ? vt_hit(owner, item, q.lo) : ee_hit(owner, item);
 }
 
-// Candidate `item` in bucket slot `slot` (its bounds are slot_bounds[2 slot], [2 slot + 1]).
-bool candidate_hit(uint owner, Query q, uint slot, int item) {
-	return candidate_hit_bounds(owner, q, LOAD3(slot_bounds, 2u * slot), LOAD3(slot_bounds, 2u * slot + 1u), item);
+// Candidate `item` in slot `slot` of bucket `bucket` (its bounds are slot_bounds[2 slot],
+// [2 slot + 1]). A spanning collider primitive counts only in its home bucket (contact_grid.glsl).
+bool candidate_hit(uint owner, Query q, uint bucket, uint slot, int item) {
+	vec3 lo = LOAD3(slot_bounds, 2u * slot);
+	vec3 hi = LOAD3(slot_bounds, 2u * slot + 1u);
+	uint simulated = params.kind == 0u ? params.simulated_faces : params.simulated_edges;
+	if (grid_spans(uint(item) >= simulated, lo, hi, q.simulated_extent) &&
+			grid_spanning_home(q.centre, lo, hi, q.cell, params.table_size) != bucket) {
+		return false;
+	}
+	return candidate_hit_bounds(owner, q, lo, hi, item);
 }
 
 // Large candidate `k` (large_items[k], bounds from the face / edge bounds).
@@ -211,7 +223,7 @@ void fill_row_serial(uint owner, Query q, uint base) {
 		for (uint i = 0u; i < s_prefix[k + 1u] - s_prefix[k]; ++i) {
 			uint slot = s_bucket_start[k] + i;
 			int item = items[slot];
-			if (candidate_hit(owner, q, slot, item)) {
+			if (candidate_hit(owner, q, s_bucket_id[k], slot, item)) {
 				if (base + found < params.capacity) {
 					row_items[base + found] = item;
 					row_owner[base + found] = int(owner);
@@ -278,15 +290,18 @@ void main() {
 		q.lo = LOAD3(edge_bounds, 2u * owner);
 		q.hi = LOAD3(edge_bounds, 2u * owner + 1u);
 	}
+	q.simulated_extent = uintBitsToFloat(extents[params.kind]);
+	q.cell = grid_cell_size(params.radius, q.simulated_extent, uintBitsToFloat(extents[2u + params.kind]),
+			vt ? 0.5 : 1.0);
+	q.centre = (q.lo + q.hi) * 0.5;
 	if (tid == 0u) {
-		float cell = vt ? grid_cell_size(params.radius, uintBitsToFloat(extents[0]), 0.5)
-						: grid_cell_size(params.radius, uintBitsToFloat(extents[1]), 1.0);
 		uint buckets[27];
-		uint bucket_total = grid_neighbour_buckets(grid_cell_of((q.lo + q.hi) * 0.5, cell), params.table_size, buckets);
+		uint bucket_total = grid_neighbour_buckets(grid_cell_of(q.centre, q.cell), params.table_size, buckets);
 		uint running = 0u;
 		for (uint k = 0u; k < bucket_total; ++k) {
 			uint begin = bucket_offsets[buckets[k]];
 			s_bucket_start[k] = begin;
+			s_bucket_id[k] = buckets[k];
 			s_prefix[k] = running;
 			running += bucket_offsets[buckets[k] + 1u] - begin;
 		}
@@ -309,7 +324,7 @@ void main() {
 			}
 			uint slot = s_bucket_start[k] + (c - s_prefix[k]);
 			item = items[slot];
-			hit = candidate_hit(owner, q, slot, item);
+			hit = candidate_hit(owner, q, s_bucket_id[k], slot, item);
 		} else {
 			hit = large_hit(owner, q, c - candidates, item);
 		}
@@ -336,7 +351,7 @@ void main() {
 		}
 		return;
 	}
-	// Bitonic sort of the hits (items are distinct: each primitive lives in exactly one bucket).
+	// Bitonic sort of the hits (items are distinct: each primitive is counted in one bucket only).
 	uint size = 1u;
 	while (size < found) {
 		size <<= 1u;

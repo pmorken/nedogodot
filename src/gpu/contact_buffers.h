@@ -52,13 +52,13 @@ struct ContactBuffers {
   Buffer query_mask; // uint[N]: 1 for vertices queried against faces (use_query)
 
   // Per detection.
-  Buffer extents;     // uint[2]: float bits of the largest face / edge extent
+  Buffer extents;     // uint[4]: float bits of the largest simulated face, edge, collider face, edge extent
   Buffer face_bounds; // vec3[2F]: lo, hi
   Buffer edge_bounds; // vec3[2E]
   Buffer face_bucket_count;
   Buffer face_bucket_offsets;
   Buffer face_bucket_cursor;
-  Buffer face_items;
+  Buffer face_items;       // int[simulated faces + 64 x collider faces]: a spanning face fills several
   Buffer face_slot_bounds; // vec3[2F]: face bounds in bucket order
   Buffer edge_bucket_count;
   Buffer edge_bucket_offsets;

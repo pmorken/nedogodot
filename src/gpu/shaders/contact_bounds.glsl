@@ -1,8 +1,9 @@
 #version 450
-// AABBs of every face (ids 0..F-1) and edge (ids F..F+E-1), and the largest extent of each kind
-// (extents[0] faces, extents[1] edges; float bits, maxed with atomicMax: valid for non-negative
-// floats, and exact regardless of order). Primitives flagged in large_mask (collider triangles too
-// large for the grid) do not count. `extents` must be zeroed first.
+// AABBs of every face (ids 0..F-1) and edge (ids F..F+E-1), and the largest extent (AABB side) of
+// each kind: extents[0] simulated faces, [1] simulated edges, [2] collider faces, [3] collider edges
+// (float bits, maxed with atomicMax: valid for non-negative floats, and exact regardless of order).
+// Primitives flagged in large_mask (collider triangles too large for the grid) do not count.
+// `extents` must be zeroed first.
 
 #include "common.glsl"
 
@@ -19,8 +20,8 @@ layout(set = 0, binding = 6, std430) restrict readonly buffer LargeMask { uint l
 layout(push_constant, std430) uniform Params {
 	uint face_count;
 	uint edge_count;
-	uint pad0;
-	uint pad1;
+	uint simulated_faces; // faces / edges at or past these are colliders' (DAT copies)
+	uint simulated_edges;
 }
 params;
 
@@ -53,5 +54,7 @@ void main() {
 	}
 	vec3 span = hi - lo;
 	float extent = max(span.x, max(span.y, span.z));
-	atomicMax(extents[id < params.face_count ? 0u : 1u], floatBitsToUint(extent));
+	bool face = id < params.face_count;
+	bool collider = face ? id >= params.simulated_faces : id - params.face_count >= params.simulated_edges;
+	atomicMax(extents[(face ? 0u : 1u) + (collider ? 2u : 0u)], floatBitsToUint(extent));
 }

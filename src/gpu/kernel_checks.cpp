@@ -991,12 +991,14 @@ std::shared_ptr<DatMesh> uv_sphere(float radius, int radial) {
 }
 
 // GPU contact detection over a contact mesh with collider triangles (DAT colliders) vs the CPU's:
-// two cloth layers draped over a dense sphere, with a large box (faces kept out of the grid) under
-// them. Same pass rule as check_detection.
-CheckResult check_body_detection(Device &device, uint32_t vertex_count, std::mt19937 &rng) {
+// two cloth layers draped over a sphere of `radial` segments, with a large box (faces kept out of
+// the grid) under them. A dense sphere's triangles are about the cloth's size; a coarse one's are
+// larger than the cloth's but below the large limit, so they span several cells of the GPU grid
+// (contact_grid.glsl). Same pass rule as check_detection.
+CheckResult check_body_detection(Device &device, uint32_t vertex_count, std::mt19937 &rng, int radial) {
   CheckResult result;
   result.kernel = "detect_contacts";
-  result.variant = "2 layers, dense sphere and large box in DAT";
+  result.variant = std::string("2 layers, ") + (radial >= 32 ? "dense" : "coarse") + " sphere and large box in DAT";
   const int side = std::max(
       3, static_cast<int>(std::ceil(std::sqrt(static_cast<double>(std::max<uint32_t>(vertex_count, 18)) / 2.0))));
   ClothModel model;
@@ -1010,7 +1012,7 @@ CheckResult check_body_detection(Device &device, uint32_t vertex_count, std::mt1
   // At most 15 cm: on a large sheet a sphere of 64 x 32 cells has large faces (more than the 64
   // tested directly).
   const float radius = std::min(0.3F * size, 0.15F);
-  bodies[0].mesh = uv_sphere(radius, 64);
+  bodies[0].mesh = uv_sphere(radius, radial);
   bodies[0].target.origin = {0.5F * size, -radius - 0.004F, 0.5F * size};
   bodies[1].mesh = std::make_shared<DatMesh>(DatMesh::box({size, 0.002F, size}));
   bodies[1].target.origin = {0.5F * size, -0.012F, 0.5F * size};
@@ -1075,9 +1077,30 @@ CheckResult check_body_detection(Device &device, uint32_t vertex_count, std::mt1
                              slack) +
       unexplained_mismatches(shape, shape.rest, false, cpu.ee_a, cpu.ee_b, gpu.ee_a, gpu.ee_b, in.radius, slack));
   result.max_reference = static_cast<double>(cpu.vt_count() + cpu.ee_count());
-  result.variant += ": " + std::to_string(mesh.large_faces.size()) + " large faces, pairs cpu " +
-                    std::to_string(cpu.vt_count()) + " + " + std::to_string(cpu.ee_count()) + " / gpu " +
-                    std::to_string(gpu.vt_count()) + " + " + std::to_string(gpu.ee_count());
+  // Collider faces in the grid larger than every cloth face: those that span cells.
+  auto extent = [&](const std::array<int32_t, 3> &f) {
+    Vec3 lo = shape.rest[static_cast<size_t>(f[0])];
+    Vec3 hi = lo;
+    for (const int32_t v : f) {
+      lo = vmin(lo, shape.rest[static_cast<size_t>(v)]);
+      hi = vmax(hi, shape.rest[static_cast<size_t>(v)]);
+    }
+    const Vec3 span = hi - lo;
+    return std::max(span.x, std::max(span.y, span.z));
+  };
+  float cloth_extent = 0.0F;
+  for (size_t f = 0; f < mesh.simulated_faces; ++f) {
+    cloth_extent = std::max(cloth_extent, extent(mesh.faces[f]));
+  }
+  size_t spanning = 0;
+  for (size_t f = mesh.simulated_faces; f < mesh.faces.size(); ++f) {
+    const bool large =
+        std::find(mesh.large_faces.begin(), mesh.large_faces.end(), static_cast<int32_t>(f)) != mesh.large_faces.end();
+    spanning += !large && extent(mesh.faces[f]) > cloth_extent ? 1 : 0;
+  }
+  result.variant += ": " + std::to_string(mesh.large_faces.size()) + " large faces, " + std::to_string(spanning) +
+                    " spanning, pairs cpu " + std::to_string(cpu.vt_count()) + " + " + std::to_string(cpu.ee_count()) +
+                    " / gpu " + std::to_string(gpu.vt_count()) + " + " + std::to_string(gpu.ee_count());
   if (cpu.vt_count() == gpu.vt_count() && cpu.ee_count() == gpu.ee_count() &&
       (cpu.vt_vertex != gpu.vt_vertex || cpu.vt_face != gpu.vt_face || cpu.ee_a != gpu.ee_a || cpu.ee_b != gpu.ee_b)) {
     result.error = "same pairs in a different order";
@@ -1518,7 +1541,8 @@ std::vector<CheckResult> run_kernel_checks(Device &device, uint32_t vertex_count
   results.push_back(check_stitch_gradient(device, vertex_count, stitch_rng));
   results.push_back(check_ray_pick(device, vertex_count, attach_rng));
   std::mt19937 body_rng(seed ^ 0x626f6479U);
-  results.push_back(check_body_detection(device, vertex_count, body_rng));
+  results.push_back(check_body_detection(device, vertex_count, body_rng, 64));
+  results.push_back(check_body_detection(device, vertex_count, body_rng, 16));
   return results;
 }
 
