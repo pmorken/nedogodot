@@ -4,7 +4,7 @@ extends SceneTree
 ## NedoGpuDiagnostics' stage profiling the GPU ms of each solver stage in one substep (a tick runs 5
 ## at the default time step), the contact pairs and detections a tick.
 ##   godot --path project -s res://measure/character_profile.gd [-- <animation> [iterations [query radius
-##   [garment directory [substeps]]]]] (0 or "" keeps the default: a 2 cm query radius,
+##   [garment directory [substeps]]]]] (0, "" or - keeps the default: a 2 cm query radius,
 ##   the character's garments, 5 substeps a 60 Hz tick; a directory of finer garments ends in /)
 ##   (windowed: GPU)
 ## Phase 10 chunk 1: with "dispatches" among the arguments, each kernel's GPU ms in one substep
@@ -32,7 +32,9 @@ func _run() -> void:
 	var animation: String = args[0] if args.size() > 0 else "Dance"
 	var iterations := int(args[1]) if args.size() > 1 else 8
 	var query := float(args[2]) if args.size() > 2 else 0.0
-	var garments: String = args[3] if args.size() > 3 and args[3] != "" else NedoCharacter.DIR
+	var garments: String = (
+		args[3] if args.size() > 3 and not args[3] in ["", "-"] else NedoCharacter.DIR
+	)
 	var substeps := int(args[4]) if args.size() > 4 else 0
 	var camera := Camera3D.new()
 	camera.position = Vector3(0, 1.0, 2.6)
