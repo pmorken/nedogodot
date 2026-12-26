@@ -1,0 +1,24 @@
+# Phase 10 manual tests: performance
+
+Run the measures from the project folder with the editor closed or open (they open their own
+window). Mark each step pass or fail; note anything unexpected.
+
+## Chunk 1: profile
+
+The GPU can now be timed kernel by kernel. No behaviour changes. The 8K garments are not in the
+repository: make them first with
+
+```
+.venv\Scripts\python.exe -c "import sys; sys.path.insert(0, 'tools/examples'); import make_character_garments as m; m.EDGE = 0.011; w = m.write; out = m.ROOT / 'project' / 'scratch' / 'g8k'; out.mkdir(exist_ok=True); m.write = lambda n, d: (setattr(m, 'CHARACTER', out), w(n, d))[1]; m.main()"
+```
+
+(the project's virtual environment, which has numpy; it writes `project/scratch/g8k/dress.json`
+and `vest.json`, 8,081 vertices in all; delete the folder afterwards).
+
+| # | Step | Expected | Pass? |
+|---|------|----------|-------|
+| 1 | Run `godot --path project -s res://measure/character_profile.gd -- Dance 8 0 "" 0 dispatches` (windowed). | "739 dispatches a substep" and a table of kernels, longest first: `contact_pairs` about 1.1 ms, `network_block` about 0.8, `dat_bodies` about 0.8; total about 5.5. GPU about 25 ms a tick. | |
+| 2 | Run it again with `res://scratch/g8k/` in place of `""`. | 8,081 cloth vertices, GPU about 49 ms a tick (20 fps); `contact_pairs` about 2.4, `network_block` about 1.7, `contact_terms` about 1.1; total about 10. | |
+| 3 | Run it with `res://scratch/g8k/` and without `dispatches`. | The stage table as in Phase 8: `detect_pairs` about 2.2, `network` about 2.7, `gradient` about 1.8; total about 9.6. | |
+| 4 | Open **Character Dress** and watch the dance for half a minute. | As in Phase 9 (counts 0, GPU about 25 ms). | |
+| 5 | Run `python tools/check.py` (editor closed). | Every step ok. | |

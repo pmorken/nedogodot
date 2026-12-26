@@ -2339,6 +2339,36 @@ is left recorded with its causes.
 
 **Chunks** (one checklist section each in `docs/manual-tests/phase10.md`)
 1. Profile: per-dispatch timings and the counts behind them, at 3.9K and 8K; the targets chosen.
+   *Done:* `NedoGpuDiagnostics.set_dispatch_profiling()` (with stage profiling on) times the
+   profiled substep's dispatches one by one, a window of up to 200 a frame (Godot's 256
+   timestamps), the next window each frame round the substep (`Commands::set_dispatch_window`,
+   counted from the step's "begin" mark; the windows laid out again if the substep's dispatch count
+   changes); once covered, the stats carry `gpu_dispatches` {kernel: ms a substep},
+   `gpu_dispatch_calls` and `gpu_dispatch_count`. Ending each dispatch's compute list serialises
+   them, so the kernels sum to about 5-10 % over the stages. `measure/character_profile.gd` takes
+   `dispatches`. The dance (8 iterations, 739 dispatches a substep), ms a substep at 3,857 and
+   8,081 vertices (the 8K garments made again on today's figure, `EDGE` = 0.011; 49.2 ms a tick,
+   19.7 fps): `contact_pairs` 1.09 / 2.37, `network_block` 0.83 / 1.68, `contact_terms` (the
+   contact gradient) 0.41 / 1.11, `dat_bodies` 0.77 / 0.81, `body_planes` 0.43 / 0.74,
+   `dat_clip` 0.22 / 0.44, `contact_gather` 0.15 / 0.42, `scan` 0.20 / 0.33, the network's
+   encode, head and scale 0.45 / 0.82, `contact_incidence` and its sort 0.26 / 0.53, the rest
+   (fill, copy, gate, converge and the small solver kernels, about 340 dispatches) under 0.1 each;
+   in all 5.5 / 10.2 (stages 4.8 / 9.6). The counts behind the pair search (a probe over the
+   garments' live positions, the cloth's own primitives only, the grid's hashing ignored): the
+   grid's cells are sized by its largest primitive, and the body's proxy keeps triangles up to the
+   large limit (max(4 x the cloth's largest face, 8 cm): 13.7 cm at 3.9K, 11.9 at 8K) in the grid,
+   so its cells are 8-9 cm (vertex-triangle) and 14-16 cm (edge-edge). Each vertex then tests
+   632 / 1,125 cloth faces and finds 21 / 32 pairs; each edge tests 3,257 / 5,505 cloth edges and
+   finds 19 / 27.5 (0.5 % useful at 8K). Cells sized by the cloth's own primitives (3.5-3.7 cm and
+   5.0-5.4 cm) would leave 114 / 223 faces and 369 / 690 edges: 5-8 times fewer. The network
+   (width 96, one graph block): the block's 9 x 96^2 multiply-adds a vertex take 0.21 ms an
+   iteration at 8K, about 6.4 TFLOPS of the GPU's 40-odd: one global read of each weight per 8
+   multiply-adds (8-vertex tiles). *Targets:* chunk 2 the pair search (the detection's grid,
+   pairs and incidence are 3.0 ms of an 8K substep, the network 2.7; its cause is plain and the
+   cut large): cells sized by the cloth, the proxy's larger triangles put into every cell they
+   overlap (or a grid of their own) rather than enlarging every cell, the pairs unchanged in
+   content and order. Chunk 3 the network: larger tiles, weights staged in shared memory, the
+   small kernels fused.
 2. The larger of the two costs the profile shows (the network or the pair search), made cheaper.
 3. The other.
 4. Exit: the measurements, the user notes.

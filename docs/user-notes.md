@@ -49,8 +49,12 @@ groups time the stages of one substep a frame (Godot records at most 256 timesta
 `get_last_step_stats()` then carries `gpu_stages` (stage name to GPU ms) next to `gpu_ms`. It needs
 drawn frames and slows the step a little. With several groups, the first to step in a frame is the
 one timed, so profile one at a time for a steady reading.
+`NedoGpuDiagnostics.set_dispatch_profiling(true)`, with stage profiling on, times each kernel
+instead: a window of up to 200 dispatches a frame, round the substep in a few frames, then
+`gpu_dispatches` {kernel: GPU ms of one substep}, `gpu_dispatch_calls` and `gpu_dispatch_count`
+in the stats (the kernels serialised, so they sum a little over the stages).
 `measure/character_profile.gd` prints the character's profile (any animation; iterations, query
-radius, garments and substeps as arguments). The character's dance, one substep of five (RTX 5070
+radius, garments and substeps as arguments; `dispatches` for the kernels). The character's dance, one substep of five (RTX 5070
 Ti):
 
 | Stage | 3,885 vertices (ms) | 8,139 vertices (ms) |
