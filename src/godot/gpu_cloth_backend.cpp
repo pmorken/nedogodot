@@ -234,6 +234,19 @@ int &timestamps_this_frame() {
   return count;
 }
 
+bool &dispatch_profiling_flag() {
+  static bool enabled = false;
+  return enabled;
+}
+
+// Bumped when dispatch profiling is turned on: simulations drop their windows' averages.
+int &dispatch_generation() {
+  static int generation = 0;
+  return generation;
+}
+
+constexpr uint32_t kDispatchWindow = 200;
+
 // A substep has been profiled since the last drawn frame (one a frame at most).
 bool &profiled_this_frame() {
   static bool profiled = false;
@@ -257,6 +270,13 @@ void GpuSimulation::set_stage_profiling(bool enabled) { stage_profiling_flag() =
 
 bool GpuSimulation::stage_profiling() { return stage_profiling_flag(); }
 
+void GpuSimulation::set_dispatch_profiling(bool enabled) {
+  dispatch_generation() += enabled && !dispatch_profiling_flag() ? 1 : 0;
+  dispatch_profiling_flag() = enabled;
+}
+
+bool GpuSimulation::dispatch_profiling() { return dispatch_profiling_flag(); }
+
 bool GpuSimulation::step(const nedo::StepControl &control, String &error) {
   const bool first = !tick_open_;
   tick_open_ = true;
@@ -265,16 +285,38 @@ bool GpuSimulation::step(const nedo::StepControl &control, String &error) {
     timestamps_open_ = true;
     timestamps_this_frame() += 2; // and the end's, at finish_tick
   }
-  const int marks = profile_timestamps(solver_->config().iterations);
+  const bool by_dispatch = dispatch_profiling();
+  if (by_dispatch && dispatch_generation_ != dispatch_generation()) {
+    dispatch_generation_ = dispatch_generation();
+    windows_.clear();
+    window_next_ = 0;
+    window_dispatches_ = 0;
+  }
+  // Until a profiled substep has counted its dispatches, the first window is timed.
+  const uint32_t window = !by_dispatch              ? 0
+                          : window_dispatches_ == 0 ? kDispatchWindow
+                                                    : std::min(kDispatchWindow, window_dispatches_ - window_next_);
+  const int marks = by_dispatch ? static_cast<int>(window) + 1 : profile_timestamps(solver_->config().iterations);
   const bool profile =
       first && stage_profiling() && !profiled_this_frame() && timestamps_this_frame() + marks <= kTimestampBudget;
   if (profile) {
     profiled_this_frame() = true;
     timestamps_this_frame() += marks;
   }
-  solver_->set_profiling(profile);
+  solver_->set_profiling(profile, window_next_, window);
   const bool ok = solver_->step(control, error);
   solver_->set_profiling(false);
+  if (profile && by_dispatch) {
+    const uint32_t dispatches = solver_->last_step_dispatches();
+    if (dispatches != window_dispatches_) {
+      if (window_dispatches_ != 0) {
+        windows_.clear(); // the profiled substep's sequence changed (a rebuild): lay the windows out again
+      }
+      window_dispatches_ = dispatches;
+      window_next_ = 0;
+    }
+    window_next_ = window_next_ + window >= window_dispatches_ ? 0 : window_next_ + window;
+  }
   return ok;
 }
 
@@ -303,7 +345,26 @@ void GpuSimulation::read_timestamps() {
   if (begin >= 0 && end >= begin) {
     gpu_ms_ = static_cast<double>(end - begin) / 1.0e6; // nanoseconds
   }
-  if (stage_profiling()) {
+  if (stage_profiling() && dispatch_profiling()) {
+    int profiled = 0;
+    int window = -1;
+    std::vector<int> calls;
+    std::vector<std::pair<std::string, double>> kernels = solver_->read_stage_times(&profiled, &window, &calls);
+    if (profiled == 1 && window >= 0) {
+      DispatchWindow &w = windows_[static_cast<uint32_t>(window)];
+      ++w.profiled;
+      for (size_t i = 0; i < kernels.size(); ++i) {
+        auto found = std::find_if(w.ms.begin(), w.ms.end(), [&](const auto &k) { return k.first == kernels[i].first; });
+        if (found == w.ms.end()) {
+          w.ms.push_back(kernels[i]);
+          w.calls.push_back(calls[i]);
+        } else {
+          found->second += kernels[i].second;
+          w.calls[found - w.ms.begin()] += calls[i];
+        }
+      }
+    }
+  } else if (stage_profiling()) {
     int profiled = 0;
     std::vector<std::pair<std::string, double>> stages = solver_->read_stage_times(&profiled);
     if (profiled > 0) {
@@ -384,6 +445,25 @@ bool GpuSimulation::poll(Dictionary &stats, String &warning) {
       stages[String(name.c_str())] = ms;
     }
     stats["gpu_stages"] = stages;
+  }
+  // Every window timed: each kernel's mean per substep, summed over the windows.
+  uint32_t covered = 0;
+  for (const auto &[first, w] : windows_) {
+    covered = first == covered ? std::min(first + kDispatchWindow, window_dispatches_) : covered;
+  }
+  if (dispatch_profiling() && window_dispatches_ > 0 && covered >= window_dispatches_) {
+    Dictionary kernels;
+    Dictionary calls;
+    for (const auto &[first, w] : windows_) {
+      for (size_t i = 0; i < w.ms.size(); ++i) {
+        const String name(w.ms[i].first.c_str());
+        kernels[name] = static_cast<double>(kernels.get(name, 0.0)) + w.ms[i].second / w.profiled;
+        calls[name] = static_cast<double>(calls.get(name, 0.0)) + static_cast<double>(w.calls[i]) / w.profiled;
+      }
+    }
+    stats["gpu_dispatches"] = kernels;
+    stats["gpu_dispatch_calls"] = calls;
+    stats["gpu_dispatch_count"] = static_cast<int64_t>(window_dispatches_);
   }
   bool ok = true;
   if (stats_box_->fresh) {

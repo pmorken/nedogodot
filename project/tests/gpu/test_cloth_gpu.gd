@@ -51,6 +51,40 @@ func test_stage_profiling_times_each_stage() -> void:
 	)
 
 
+## Dispatch profiling: a window of dispatches timed each frame until the substep is covered, then
+## gpu_dispatches {kernel: ms} and gpu_dispatch_calls {kernel: count} in the stats, the calls adding
+## up to gpu_dispatch_count; the kernels' times about one substep's.
+func test_dispatch_profiling_times_each_kernel() -> void:
+	var cloth := _make_sheet(0.4, 10)
+	add_to_tree(cloth)
+	NedoGpuDiagnostics.set_stage_profiling(true)
+	NedoGpuDiagnostics.set_dispatch_profiling(true)
+	check(NedoGpuDiagnostics.get_dispatch_profiling(), "dispatch profiling on")
+	var stats := {}
+	for i in 60:
+		await tree.physics_frame
+		stats = cloth.get_last_step_stats()
+	NedoGpuDiagnostics.set_dispatch_profiling(false)
+	NedoGpuDiagnostics.set_stage_profiling(false)
+	check(stats.has("gpu_dispatches"), "kernels timed: %s" % [stats.keys()])
+	if not stats.has("gpu_dispatches"):
+		return
+	var kernels: Dictionary = stats["gpu_dispatches"]
+	var calls: Dictionary = stats["gpu_dispatch_calls"]
+	for kernel in ["predict", "cloth_gradient", "network_block", "solver_propose", "solver_finish"]:
+		check(kernels.get(kernel, 0.0) > 0.0, "kernel %s timed: %s" % [kernel, kernels])
+	var total := 0.0
+	var count := 0.0
+	for kernel in kernels:
+		total += kernels[kernel]
+		count += calls[kernel]
+	check_eq(roundi(count), stats["gpu_dispatch_count"], "dispatches a substep")
+	check(
+		total > 0.0 and total < stats.get("gpu_ms", 0.0),
+		"one substep %.3f ms within the tick's %.3f" % [total, stats.get("gpu_ms", 0.0)]
+	)
+
+
 func test_gpu_matches_cpu_backend() -> void:
 	# Free-running from rest for a few steps: the backends differ only by float rounding.
 	var gpu := _make_sheet(0.4, 10)

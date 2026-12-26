@@ -49,6 +49,10 @@ void NedoGpuDiagnostics::_bind_methods() {
                               &NedoGpuDiagnostics::set_stage_profiling);
   ClassDB::bind_static_method("NedoGpuDiagnostics", D_METHOD("get_stage_profiling"),
                               &NedoGpuDiagnostics::get_stage_profiling);
+  ClassDB::bind_static_method("NedoGpuDiagnostics", D_METHOD("set_dispatch_profiling", "enabled"),
+                              &NedoGpuDiagnostics::set_dispatch_profiling);
+  ClassDB::bind_static_method("NedoGpuDiagnostics", D_METHOD("get_dispatch_profiling"),
+                              &NedoGpuDiagnostics::get_dispatch_profiling);
   ClassDB::bind_static_method("NedoGpuDiagnostics", D_METHOD("check_kernels", "vertex_count", "seed", "weights_path"),
                               &NedoGpuDiagnostics::check_kernels, DEFVAL(4096), DEFVAL(1),
                               DEFVAL(String(kDefaultWeights)));
@@ -111,6 +115,10 @@ Dictionary NedoGpuDiagnostics::benchmark_deforming_collider(int triangles, int c
 void NedoGpuDiagnostics::set_stage_profiling(bool enabled) { GpuSimulation::set_stage_profiling(enabled); }
 
 bool NedoGpuDiagnostics::get_stage_profiling() { return GpuSimulation::stage_profiling(); }
+
+void NedoGpuDiagnostics::set_dispatch_profiling(bool enabled) { GpuSimulation::set_dispatch_profiling(enabled); }
+
+bool NedoGpuDiagnostics::get_dispatch_profiling() { return GpuSimulation::dispatch_profiling(); }
 
 Dictionary NedoGpuDiagnostics::get_device_info() {
   Dictionary info;

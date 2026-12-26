@@ -753,10 +753,12 @@ void GpuClothSolver::mark(Commands &commands, const char *stage) {
     stage_tag_ = godot::String::num_uint64(reinterpret_cast<uintptr_t>(this), 16);
   }
   commands.set_stage_marks(profiling_, stage_tag_);
+  commands.set_dispatch_window(window_first_, profiling_ ? window_count_ : 0);
   commands.stage(stage);
 }
 
-std::vector<std::pair<std::string, double>> GpuClothSolver::read_stage_times(int *steps) const {
+std::vector<std::pair<std::string, double>> GpuClothSolver::read_stage_times(int *steps, int *window,
+                                                                             std::vector<int> *calls) const {
   godot::RenderingDevice *rd = device_->rd();
   std::vector<std::pair<std::string, double>> totals;
   bool have_previous = false;
@@ -771,14 +773,24 @@ std::vector<std::pair<std::string, double>> GpuClothSolver::read_stage_times(int
     }
     const uint64_t time = rd->get_captured_timestamp_gpu_time(i);
     const std::string stage = name.get_slice(":", 3).utf8().get_data();
-    begun += stage == "begin" ? 1 : 0;
-    if (have_previous && stage != "begin") {
+    const bool begin = stage.rfind("begin", 0) == 0;
+    begun += begin ? 1 : 0;
+    if (begin && window != nullptr) {
+      *window = stage.size() > 6 ? std::stoi(stage.substr(6)) : -1; // "begin@<first>"
+    }
+    if (have_previous && !begin) {
       const double ms = static_cast<double>(time - previous) / 1.0e6; // nanoseconds
       auto found = std::find_if(totals.begin(), totals.end(), [&](const auto &t) { return t.first == stage; });
       if (found == totals.end()) {
         totals.emplace_back(stage, ms);
+        if (calls != nullptr) {
+          calls->push_back(1);
+        }
       } else {
         found->second += ms;
+        if (calls != nullptr) {
+          ++(*calls)[found - totals.begin()];
+        }
       }
     }
     previous = time;
@@ -1237,6 +1249,7 @@ bool GpuClothSolver::record_step(Commands &commands, bool separate_target, const
   }
   commands.barrier();
   mark(commands, "finish");
+  last_step_dispatches_ = commands.dispatches_since_begin();
   if (!config_.reuse_contacts) {
     has_snapshot_ = false;
   }

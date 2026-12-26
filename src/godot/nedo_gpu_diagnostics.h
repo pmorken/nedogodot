@@ -63,6 +63,12 @@ public:
   // step statistics gain gpu_stages {stage: GPU ms of one substep}. For measures; slows the step.
   static void set_stage_profiling(bool enabled);
   static bool get_stage_profiling();
+  // With stage profiling on, time each dispatch instead (GpuSimulation::set_dispatch_profiling): the
+  // statistics gain gpu_dispatches {kernel: GPU ms of one substep}, gpu_dispatch_calls {kernel:
+  // dispatches a substep} and gpu_dispatch_count, once a window of dispatches each frame has covered
+  // the substep (a few frames).
+  static void set_dispatch_profiling(bool enabled);
+  static bool get_dispatch_profiling();
 
   // Compiles GLSL compute source on a local device. {ok: bool, error: String}
   static Dictionary compile_glsl(const String &source);

@@ -7,6 +7,9 @@ extends SceneTree
 ##   [garment directory [substeps]]]]] (0 or "" keeps the default: a 2 cm query radius,
 ##   the character's garments, 5 substeps a 60 Hz tick; a directory of finer garments ends in /)
 ##   (windowed: GPU)
+## Phase 10 chunk 1: with "dispatches" among the arguments, each kernel's GPU ms in one substep
+## instead of the stages (NedoGpuDiagnostics.set_dispatch_profiling: a window of dispatches timed one
+## by one each frame, round the substep), with its dispatches a substep, longest first.
 
 const WAIT := 1.5  # the T-pose (0.5 s) and the blend (1 s)
 const MEASURE := 5.0
@@ -22,7 +25,10 @@ func _process(_delta: float) -> bool:
 
 
 func _run() -> void:
-	var args := OS.get_cmdline_user_args()
+	var by_dispatch := OS.get_cmdline_user_args().has("dispatches")
+	var args := Array(OS.get_cmdline_user_args()).filter(
+		func(a: String) -> bool: return a != "dispatches"
+	)
 	var animation: String = args[0] if args.size() > 0 else "Dance"
 	var iterations := int(args[1]) if args.size() > 1 else 8
 	var query := float(args[2]) if args.size() > 2 else 0.0
@@ -42,8 +48,8 @@ func _run() -> void:
 	root.add_child(character)
 	for i in int(WAIT * 60):
 		await physics_frame
-	var plain := await _sample(character, false)
-	var profiled := await _sample(character, true)
+	var plain := await _sample(character, false, false)
+	var profiled := await _sample(character, true, by_dispatch)
 	print(
 		(
 			(
@@ -68,6 +74,12 @@ func _run() -> void:
 			% [plain["vt_pairs"], plain["ee_pairs"], plain["detections"], plain["iterations"]]
 		)
 	)
+	if by_dispatch:
+		_print_dispatches(profiled)
+		NedoGpuDiagnostics.set_dispatch_profiling(false)
+		NedoGpuDiagnostics.set_stage_profiling(false)
+		quit()
+		return
 	var stages: Dictionary = profiled["stages"]
 	var total := 0.0
 	for stage in stages:
@@ -80,8 +92,35 @@ func _run() -> void:
 	quit()
 
 
-func _sample(character: NedoCharacter, profile: bool) -> Dictionary:
+func _print_dispatches(profiled: Dictionary) -> void:
+	var kernels: Dictionary = profiled["kernels"]
+	var calls: Dictionary = profiled["calls"]
+	var names := kernels.keys()
+	names.sort_custom(func(a: String, b: String) -> bool: return kernels[a] > kernels[b])
+	var total := 0.0
+	for kernel in names:
+		total += kernels[kernel]
+	print("%d dispatches a substep" % profiled["dispatch_count"])
+	print("kernel                     ms a substep  dispatches  ms each   share")
+	for kernel in names:
+		print(
+			(
+				"%-25s  %12.3f  %10.1f  %7.4f  %5.1f%%"
+				% [
+					kernel,
+					kernels[kernel],
+					calls[kernel],
+					kernels[kernel] / maxf(calls[kernel], 1.0),
+					100.0 * kernels[kernel] / total
+				]
+			)
+		)
+	print("%-25s  %12.3f" % ["total", total])
+
+
+func _sample(character: NedoCharacter, profile: bool, by_dispatch: bool) -> Dictionary:
 	NedoGpuDiagnostics.set_stage_profiling(profile)
+	NedoGpuDiagnostics.set_dispatch_profiling(by_dispatch)
 	for i in 10:
 		await physics_frame
 	var out := {
@@ -91,7 +130,10 @@ func _sample(character: NedoCharacter, profile: bool) -> Dictionary:
 		"ee_pairs": 0,
 		"detections": 0.0,
 		"iterations": 0.0,
-		"stages": {}
+		"stages": {},
+		"kernels": {},
+		"calls": {},
+		"dispatch_count": 0,
 	}
 	var samples := 0
 	var stage_samples := 0
@@ -107,6 +149,10 @@ func _sample(character: NedoCharacter, profile: bool) -> Dictionary:
 		out["ee_pairs"] = maxi(out["ee_pairs"], stats.get("ee_pairs", 0))
 		out["detections"] += float(stats.get("detections", 0)) / ticks
 		out["iterations"] += float(stats.get("iterations_run", 0)) / ticks
+		if stats.has("gpu_dispatches"):  # running means over the windows: the newest is the best
+			out["kernels"] = stats["gpu_dispatches"]
+			out["calls"] = stats["gpu_dispatch_calls"]
+			out["dispatch_count"] = stats["gpu_dispatch_count"]
 		if stats.has("gpu_stages"):
 			stage_samples += 1
 			var stages: Dictionary = stats["gpu_stages"]

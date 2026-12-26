@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 #include <utility>
@@ -55,6 +56,14 @@ public:
   // simulations, or several ticks a frame, the first to step in a frame is the one profiled.
   static void set_stage_profiling(bool enabled);
   [[nodiscard]] static bool stage_profiling();
+  // Dispatch profiling (with stage profiling on): the profiled substep times a window of up to 200
+  // dispatches one by one instead of its stages, the next window each frame, round the whole
+  // substep; once every window has been timed, poll() adds gpu_dispatches {kernel: GPU ms of one
+  // substep} and gpu_dispatch_calls {kernel: dispatches a substep}, each window's mean summed.
+  // Turning it on starts the averages afresh. Ending each dispatch's compute list serialises
+  // kernels that would overlap, so the sum exceeds the substep's unprofiled time.
+  static void set_dispatch_profiling(bool enabled);
+  [[nodiscard]] static bool dispatch_profiling();
   // After the tick's substeps and the bodies' render_output: closes the timestamp and requests the
   // statistics.
   void finish_tick();
@@ -108,6 +117,17 @@ private:
   bool timestamps_open_ = false;
   bool tick_open_ = false;                               // a substep stepped since the last finish_tick
   std::vector<std::pair<std::string, double>> stage_ms_; // per profiled substep, newest frame
+  // Dispatch profiling: the next window's first dispatch, and per window (by its first dispatch)
+  // the summed kernel times and marks over `profiled` substeps.
+  struct DispatchWindow {
+    int profiled = 0;
+    std::vector<std::pair<std::string, double>> ms;
+    std::vector<int> calls;
+  };
+  uint32_t window_next_ = 0;
+  uint32_t window_dispatches_ = 0; // the substep's dispatches when the windows were laid out
+  int dispatch_generation_ = -1;
+  std::map<uint32_t, DispatchWindow> windows_;
 };
 
 // Frees the shared render shaders and the main device's kernels (at module unload: they must not

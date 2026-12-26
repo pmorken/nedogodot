@@ -109,11 +109,22 @@ public:
   // moved), and finish. A contact detection inside a stage marks its own parts (detect_contacts: detect_grid,
   // detect_pairs, detect_incidence), which the enclosing stage's time then leaves out. Read them with
   // read_stage_times() after the work completed.
-  void set_profiling(bool enabled) { profiling_ = enabled; }
+  // With `window_count` > 0, the dispatches [window_first, window_first + window_count) of the step
+  // are timed one by one instead, each named after its kernel (Commands::set_dispatch_window).
+  void set_profiling(bool enabled, uint32_t window_first = 0, uint32_t window_count = 0) {
+    profiling_ = enabled;
+    window_first_ = window_first;
+    window_count_ = window_count;
+  }
+  // The dispatches the last recorded step made (its whole sequence, for dispatch windows).
+  [[nodiscard]] uint32_t last_step_dispatches() const { return last_step_dispatches_; }
   // GPU milliseconds per stage of this solver's profiled steps among the captured timestamps (local
   // device: call after wait()), and in `steps` how many steps they cover. Empty if the driver
   // reports no timestamps.
-  [[nodiscard]] std::vector<std::pair<std::string, double>> read_stage_times(int *steps = nullptr) const;
+  // With dispatch windows, `window` receives the newest window's first dispatch (-1 if none) and
+  // `calls` how many marks each entry summed.
+  [[nodiscard]] std::vector<std::pair<std::string, double>>
+  read_stage_times(int *steps = nullptr, int *window = nullptr, std::vector<int> *calls = nullptr) const;
 
   [[nodiscard]] Device &device() const { return *device_; }
   [[nodiscard]] const ClothModel &model() const { return model_; }
@@ -197,6 +208,9 @@ private:
   bool force_detect_ = false;
   bool detect_from_source_ = false;
   bool profiling_ = false;
+  uint32_t window_first_ = 0;
+  uint32_t window_count_ = 0;
+  uint32_t last_step_dispatches_ = 0;
   godot::String stage_tag_; // this solver's stage marks (its address in hex)
 
   Network network_;

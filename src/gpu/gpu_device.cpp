@@ -420,6 +420,12 @@ void Commands::record(const Kernel &kernel, const std::vector<const Buffer *> &b
     return;
   }
   device_.count_dispatch();
+  const bool timed = stage_marks_ && window_count_ > 0 && dispatch_index_ >= window_first_ &&
+                     dispatch_index_ - window_first_ < window_count_;
+  if (timed && dispatch_index_ == window_first_) {
+    mark(godot::String("begin@") + godot::String::num_uint64(window_first_));
+  }
+  ++dispatch_index_;
   RenderingDevice *rd = device_.rd();
   const RID set = device_.uniform_set(kernel, buffers, images);
   rd->compute_list_bind_compute_pipeline(list_, kernel.pipeline);
@@ -432,6 +438,9 @@ void Commands::record(const Kernel &kernel, const std::vector<const Buffer *> &b
     ++gate_used_;
   } else {
     rd->compute_list_dispatch(list_, columns, rows, 1);
+  }
+  if (timed) {
+    mark(godot::String(kernel.name.c_str()));
   }
 }
 
@@ -452,10 +461,17 @@ void Commands::timestamp(const godot::String &name) {
 }
 
 void Commands::stage(const char *name) {
-  static uint32_t sequence = 0;
-  if (stage_marks_) {
-    timestamp(godot::String("nedo_stage:") + stage_tag_ + ":" + godot::String::num_uint64(sequence++) + ":" + name);
+  if (std::strcmp(name, "begin") == 0) {
+    dispatch_index_ = 0;
   }
+  if (stage_marks_ && window_count_ == 0) {
+    mark(godot::String(name));
+  }
+}
+
+void Commands::mark(const godot::String &name) {
+  static uint32_t sequence = 0;
+  timestamp(godot::String("nedo_stage:") + stage_tag_ + ":" + godot::String::num_uint64(sequence++) + ":" + name);
 }
 
 void Commands::begin_gate(const Buffer &args, uint32_t first_slot) {

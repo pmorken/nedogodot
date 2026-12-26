@@ -221,6 +221,15 @@ public:
     stage_tag_ = tag;
   }
   void stage(const char *name);
+  // Dispatch marks (profiling one kernel at a time): with stage marks on and `count` > 0, the
+  // dispatches numbered [first, first + count) since the last "begin" stage are each ended by a mark
+  // named after their kernel, the first opened by a mark "begin@<first>", and no stage is marked.
+  void set_dispatch_window(uint32_t first, uint32_t count) {
+    window_first_ = first;
+    window_count_ = count;
+  }
+  // Dispatches recorded since the last "begin" stage (counted whether marking or not).
+  [[nodiscard]] uint32_t dispatches_since_begin() const { return dispatch_index_; }
 
   // Gated region: until end_gate(), each dispatch is indirect and reads its group counts from the
   // next slot of `args` (an indirect-arguments buffer), starting at slot `first_slot`. A kernel
@@ -243,6 +252,11 @@ private:
   uint32_t gate_used_ = 0;
   bool stage_marks_ = false;
   godot::String stage_tag_;
+  uint32_t window_first_ = 0;
+  uint32_t window_count_ = 0;
+  uint32_t dispatch_index_ = 0;
+
+  void mark(const godot::String &name);
 };
 
 } // namespace nedo::gpu
