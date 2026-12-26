@@ -2272,6 +2272,77 @@ the rig's animations sets it off.
 **Status**: complete. Manual checklist signed off 2026-12-25 (`docs/manual-tests/phase9.md`). The
 jog passes; recovery is on by default as a safety net.
 
+## Phase 10: Performance
+
+Phase 8 recorded the frame-time gap (the user's choice): the character's garments at about 8K cloth
+vertices run at 20 fps where the target is 30. This phase takes up the pair search and the network,
+the two stages that grow with the cloth, so that 8K runs at 30 fps and the shipped character, its
+jog included, gets cheaper with it.
+
+**Where things stand** (Phase 8 chunk 3, `measure/character_profile.gd`; RTX 5070 Ti, the dance,
+8 iterations, 5 substeps; GPU ms of one substep):
+
+| Stage | 3,885 vertices | 8,139 vertices |
+|-------|----------------|----------------|
+| The network (8 iterations) | 1.39 | 2.68 |
+| Contact detection: finding the pairs | 0.91 | 2.48 |
+| Contact forces (8 iterations) | 0.70 | 1.78 |
+| The body's copies | 0.82 | 1.12 |
+| DAT | 0.46 | 0.62 |
+| Detection's grid and incidence | 0.48 | 0.70 |
+| A substep / a tick | 4.8 / 22.4 (40 fps) | 9.4 / 48.8 (20 fps) |
+
+- *The target:* 33.3 ms a tick at 8K, 6.7 ms a substep: about 2.7 ms off a substep. The network
+  and the pair search are 5.2 of the 9.4; neither the query radius, fewer iterations nor fewer
+  substeps closed it (detection then runs more often).
+- *The network* (`network_block.glsl` and its siblings) runs one workgroup of 128 threads per tile
+  of 8 vertices, each reading every weight of a layer from global memory: at 8K, about 1,000 reads
+  of each weight matrix per block per iteration for 8 vertices of reuse each. Likely bound by
+  weight traffic rather than arithmetic; larger tiles (weights in registers or shared memory, more
+  vertices per read), fused stages and 16-bit storage are the candidates.
+- *Finding the pairs* (`contact_pairs.glsl`) runs one workgroup per row owner (each vertex for
+  vertex-triangle, each edge for edge-edge: about 32K workgroups at 8K), its threads splitting the
+  candidates in the 27 cells around the owner, a bitonic sort of the row in shared memory, and two
+  passes (count, then write; rows of up to 128 kept between them). The time is in testing the
+  candidates (skipping the sort cost nothing measurable). Candidates: fewer candidates per owner
+  (a tighter cull before the exact distance, cells sized to the cloth rather than the largest
+  primitive), less work per workgroup for short rows (one subgroup per owner), and the second
+  pass replaced by writes from the first.
+- The jog at its 10 substeps costs 51 ms a tick (18 fps); it gains from both.
+- Constraints that stay: the GPU pair lists equal the CPU's in content and order (the kernel checks
+  compare them; the solver's determinism and the golden trajectories rest on it), DAT's guarantee,
+  and the network's output within the GPU checks' tolerance of the CPU's.
+
+**Deliverables**
+- A per-dispatch profile of the 3.9K and 8K dances (each kernel's GPU time, not only the stages;
+  the candidates tested and found per owner; the network's time per block and head), from which
+  the work of chunks 2 and 3 is chosen and ordered.
+- A cheaper network per iteration on the GPU, with the same outputs (within the kernel checks'
+  tolerance, and the solver's crossings and convergence unchanged on the rigs).
+- A cheaper pair search, with the same pairs in the same order.
+- Whatever else the profile shows is worth it at 8K (the contact gradient, the body's copies).
+- `measure/character_profile.gd` and `measure/character.gd` before and after each change; the user
+  notes' "Where the GPU time goes" and costs updated.
+
+**Automated tests**: the existing GPU kernel checks (network, pairs, gradient against the CPU)
+pass unchanged, extended where a new code path appears (larger tiles with a vertex count not a
+multiple of the tile, rows longer than the shared limit, collider primitives in the rows); the
+GPU suite's solver and character tests unchanged.
+
+**Manual tests / rigs**: **Character Dress** as before, faster; the 8K garments measured with
+`measure/character_profile.gd` (no rig of their own).
+
+**Exit**: the character's dance with the 8K garments at 30 fps (33.3 ms of GPU a tick or less) on
+the dev GPU, with no more crossings than at 3.9K; the shipped character's animations (dance, idle,
+walk, jog) as clean as in Phase 9 and cheaper. If 30 fps at 8K cannot be reached, the gain and what
+is left recorded with its causes.
+
+**Chunks** (one checklist section each in `docs/manual-tests/phase10.md`)
+1. Profile: per-dispatch timings and the counts behind them, at 3.9K and 8K; the targets chosen.
+2. The larger of the two costs the profile shows (the network or the pair search), made cheaper.
+3. The other.
+4. Exit: the measurements, the user notes.
+
 ## Later: re-placing a garment that has crossed the body
 
 Done in Phase 9 (chunk 1: re-placed from the start state as the collider blends from its rest
