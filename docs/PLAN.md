@@ -2269,7 +2269,8 @@ idle, walk and walking rig are as clean as in Phase 8 and within 1 ms a tick (th
 faster). Recovery (on by default) re-places a garment that stays crossed for a second; nothing in
 the rig's animations sets it off.
 
-**Status**: complete once chunk 3's manual checklist passes (`docs/manual-tests/phase9.md`).
+**Status**: complete. Manual checklist signed off 2026-12-25 (`docs/manual-tests/phase9.md`). The
+jog passes; recovery is on by default as a safety net.
 
 ## Later: re-placing a garment that has crossed the body
 
