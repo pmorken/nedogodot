@@ -54,24 +54,27 @@ instead: a window of up to 200 dispatches a frame, round the substep in a few fr
 `gpu_dispatches` {kernel: GPU ms of one substep}, `gpu_dispatch_calls` and `gpu_dispatch_count`
 in the stats (the kernels serialised, so they sum a little over the stages).
 `measure/character_profile.gd` prints the character's profile (any animation; iterations, query
-radius, garments and substeps as arguments; `dispatches` for the kernels). The character's dance, one substep of five (RTX 5070
-Ti):
+radius, garments and substeps as arguments; `dispatches` for the kernels). The character's
+dance, one substep of five (RTX 5070 Ti; Phase 10):
 
-| Stage | 3,885 vertices (ms) | 8,139 vertices (ms) |
+| Stage | 3,857 vertices (ms) | 8,081 vertices (ms) |
 |-------|---------------------|---------------------|
-| The network (8 iterations) | 1.39 | 2.68 |
-| Contact detection: finding the pairs | 0.91 | 2.48 |
-| Contact forces (`gradient`, 8 iterations) | 0.70 | 1.78 |
-| The body's copies: new pose and bounds, contact planes, refresh | 0.82 | 1.12 |
-| DAT projections | 0.46 | 0.62 |
-| Contact detection: grid, incidence | 0.48 | 0.70 |
-| A substep in all | 4.8 | 9.4 |
-| A tick (5 substeps) | 22.4 (40 fps) | 48.8 (20 fps) |
+| The network (8 iterations) | 1.37 | 2.66 |
+| Contact forces (`gradient`, 8 iterations) | 0.72 | 1.77 |
+| The body's copies: new pose and bounds, contact planes, refresh | 1.14 | 1.47 |
+| Contact detection: finding the pairs | 0.44 | 0.96 |
+| Contact detection: grid, incidence | 0.41 | 0.74 |
+| DAT projections | 0.40 | 0.63 |
+| A substep in all | 4.5 | 8.3 |
+| A tick (5 substeps) | 22.1 (41 fps) | 43.0 (22 fps) |
 
 Detection runs in most substeps of the dance (the cloth moves past its motion budget), and finding
-the pairs is the testing of every candidate in the grid's cells, not sorting them. A 1.5-2 cm
-`query_radius` costs the same (smaller ones detect more often, larger ones find more pairs);
-6 iterations, or 4 or 3 substeps a tick, save less than their share, as detection runs more often.
+the pairs is the testing of the candidates in the grid's cells around each vertex and edge. The
+grid's cells are sized by the cloth; a body's triangles larger than the cloth's go into every cell
+they overlap rather than enlarging every cell (before Phase 10 they did, and each edge tested 5,500
+candidates to find 27 pairs: 2.5 ms of an 8K substep). A 1.5-2 cm `query_radius` costs the same
+(smaller ones detect more often, larger ones find more pairs); 6 iterations, or 4 or 3 substeps a
+tick, save less than their share, as detection runs more often.
 
 ## Bodies share one solver (and only then collide)
 
@@ -352,10 +355,9 @@ set-up). What it took:
   (see "When garments blow up") blew the garments up before the substeps could show.
 
 - **Cost** (RTX 5070 Ti, the dress and vest, 3,857 cloth vertices, 8 iterations): the dance about
-  25 ms of GPU per tick (35 fps), the idle 20 (40), the walk 26 (33), the jog at its 10 substeps
-  51 (18 fps; spikes past 100 while a copy is held) (before the figure's subdivided chest added
-  1,200 triangles to the proxy: dance 22, idle 18, walk 25).
-  The same garments twice as fine (8,139 vertices) dance at 49 ms (20 fps); see "Where the GPU time
+  22 ms of GPU per tick (38-41 fps), the idle 19 (42), the walk 23 (36), the jog at its 10 substeps
+  42 (21 fps; spikes past 70 while a copy is held); the walking rig 25-29.
+  The same garments twice as fine (8,081 vertices) dance at 43 ms (22 fps); see "Where the GPU time
   goes" above. Smaller collider triangles do not make detection cheaper: a proxy split to 4 cm
   edges (12,480 triangles) cost more in all (the body's copies and contact pairs).
 
@@ -465,10 +467,12 @@ boundaries keep the contact planes only (they are round or unbounded, and cannot
   per substep at the default 2 cm query_radius) makes the contacts be detected again (about 2 ms
   each for a few thousand vertices). Slower colliders, or more substeps, avoid that.
 - **Large colliders are cheap, many large triangles are not:** triangles much larger than the
-  cloth's (a floor, a big box) are tested against every simulated vertex directly instead of
-  through the detection grid, up to 64 of them; beyond that the grid's cells grow, and detection
-  slows. For level geometry made of many big triangles, prefer simple shapes near the cloth or turn
-  colliders_in_dat off.
+  cloth's (over 4 times its largest face, or 8 cm: a floor, a big box) are tested against every
+  simulated vertex directly instead of through the detection grid, up to 64 of them; beyond that
+  they go into the grid. On the GPU a collider triangle larger than the cloth's goes into every
+  grid cell it overlaps (up to 64), and the cells grow only to a third of the largest such
+  triangle; on the CPU the cells grow to fit it, and detection slows. For level geometry made of
+  many big triangles, prefer simple shapes near the cloth or turn colliders_in_dat off.
 - Turning it off (`colliders_in_dat = false`) leaves only the contact planes: cheaper, and fine for
   round or thick colliders. Bodies with different values do not share a solver.
 - When the set of colliders in DAT changes (one comes within 0.5 m, or leaves), the GPU solver

@@ -2370,6 +2370,29 @@ is left recorded with its causes.
    content and order. Chunk 3 the network: larger tiles, weights staged in shared memory, the
    small kernels fused.
 2. The larger of the two costs the profile shows (the network or the pair search), made cheaper.
+   *Done (the pair search):* the GPU grid's cell is sized by the simulated primitives alone
+   (radius + half the largest simulated face for vertex-triangle, + the largest simulated edge for
+   edge-edge; `contact_bounds` now keeps the largest simulated and collider extents apart). The
+   simulated primitives, and collider primitives no larger than they, are bucketed by their AABB's
+   centre as before; a larger collider primitive goes into each distinct bucket of the cells its
+   AABB overlaps (`contact_grid`), and a query counts it only in the bucket of the cell holding the
+   point of its AABB nearest the query's centre, which is among the 27 it visits whenever the pair
+   is within reach, so every row holds each item once (`contact_pairs`; `grid_spanning_home` in
+   `contact_grid.glsl`). The cell never falls below a third of the largest collider primitive, so
+   one covers at most 4 x 4 x 4 cells and the slots are sized for 64 per collider primitive
+   (`ContactBuffers`: about 23 MB more for the character's 5,240-triangle proxy). The pairs are the
+   same in content and order (the kernel checks compare them with the CPU's, whose grid is
+   unchanged), so the solver's results are too: the character's measures show the same counts as
+   before (the jog's worst sample 41 body crossings, 1 held). The 8K dance: `contact_pairs` 2.37
+   -> 0.91 ms a substep (the grid's build 0.06 -> 0.10), the tick 49.2 -> 43.0 ms (19.7 -> 22.2
+   fps); at 3.9K 1.09 -> 0.44, 25.6 -> 22.1 ms (41 fps). `measure/character.gd`, GPU ms a tick:
+   dance 24.5 -> 22.0 (6 iterations 21.8 -> 18.9, collider off 14.7 -> 13.9), idle 19.6 -> 19.2,
+   walk 26.4 -> 22.9, the jog 50.8 -> 41.9 (21 fps); the walking rig 29-36 -> 24.6-29.0; all as
+   clean as before. Tests: the kernel checks gain a variant of the body detection with a coarse
+   sphere (16 segments: 224 of its faces larger than the cloth's and under the large limit, so
+   they span cells), same pairs as the CPU. Left: the 8K tick needs 9.7 ms more off (33.3 ms); the
+   network is now the largest stage (2.66 ms of 8.26 a substep), then the contact gradient (1.77)
+   and the body's copies (1.47).
 3. The other.
 4. Exit: the measurements, the user notes.
 

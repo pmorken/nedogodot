@@ -22,3 +22,17 @@ and `vest.json`, 8,081 vertices in all; delete the folder afterwards).
 | 3 | Run it with `res://scratch/g8k/` and without `dispatches`. | The stage table as in Phase 8: `detect_pairs` about 2.2, `network` about 2.7, `gradient` about 1.8; total about 9.6. | ✅ |
 | 4 | Open **Character Dress** and watch the dance for half a minute. | As in Phase 9 (counts 0, GPU about 25 ms). | ✅ |
 | 5 | Run `python tools/check.py` (editor closed). | Every step ok. | ✅ |
+
+## Chunk 2: the pair search
+
+Finding the contact pairs no longer tests the cloth against cells sized for the body's largest
+triangles. It finds the same pairs, so nothing looks different; it is only faster. Close and reopen
+the editor first so the rebuilt extension is loaded.
+
+| # | Step | Expected | Pass? |
+|---|------|----------|-------|
+| 1 | Open **Character Dress** and watch the dance, idle, walk and jog (**A**) for a minute each. | As in Phase 9 (counts 0 and held 0 but the jog's moments; no re-place), faster: GPU about 22, 19, 23 and 42 ms. | |
+| 2 | Run `godot --path project -s res://measure/character_profile.gd -- Dance 8 0 res://scratch/g8k/ 0 dispatches` (windowed; the 8K garments from chunk 1). | GPU about 43 ms a tick (22 fps); `contact_pairs` about 0.9 ms a substep (was 2.4), `network_block` the largest at about 1.7. | |
+| 3 | Run `godot --path project -s res://measure/character.gd` (windowed), then with `-- Idle`, `-- Walk` and `-- Jog_Fwd`. | Dance rows about 22, 19 and 14 ms; idle about 19, walk about 23, the jog about 42; counts 0 but the jog's (a few dozen body crossings and 1 held at its worst sample). | |
+| 4 | Run `godot --path project -s res://measure/character_walk.gd` (windowed). | Five rows, counts 0; GPU about 25 ms at 1.06 m/s, about 29 at 1.59. | |
+| 5 | Run `python tools/check.py` (editor closed). | Every step ok. | |
