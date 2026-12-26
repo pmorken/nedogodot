@@ -2248,10 +2248,33 @@ If the held copy cannot be let go gently, the exit is met by recovery alone and 
    crossing in two samples running, under 10 m/s, no re-place, the garments on and the jog's
    setting applied, back to the default after `restart()`.
 3. Exit: the measurements, the user notes.
+   *Done:* the code is chunk 2's, so its measurements stand for the exit (RTX 5070 Ti, the dress
+   and vest). The jog 4 x 60 s (`measure/character_stability.gd`, sampled every 0.25 s, recovery
+   on) with the garments on throughout, no re-place, worst 5.9-6.4 m/s, crossed at 8-12 % of the
+   samples and never at two running (each crossing gone within 0.25 s, the solver's doing), 50 ms
+   of GPU a tick; the same without recovery and with the dress alone. Against Phase 8's figures
+   after the adjusted figure, GPU ms a tick (`measure/character.gd`): dance 24.5 (25.8), idle 19.6
+   (19.5), walk 26.4 (26.7), all clean, no re-place in 60 s of each or of the dance at 2x. The
+   walking rig at 29-36 ms (1.06 and 1.59 m/s) was not measured in Phase 8 after the figure's
+   2.5 ms (26.8 and 33 before it); it matches that sum and is clean. The user notes add that
+   recovery never fires in the rig's animations, the jog included: it is a safety net for
+   animations and garments of one's own.
+
+**Exit**: met, by the solver rather than by recovery. The character jogs in the dress and vest for
+minutes (4 x 60 s) with the garments on, each crossing (a leg through the hem for a tick or two a
+stride) gone within 0.25 s and nothing re-placed; the blow-ups Phase 8 put down to the held copy
+were a contact sign error at a fold of the skinned neck (chunk 2), and with it fixed, 10 substeps
+shorten the holds. The jog costs 51 ms of GPU a tick (18 fps; Phase 8 347 ms, 10 fps). The dance,
+idle, walk and walking rig are as clean as in Phase 8 and within 1 ms a tick (the dance 1.3 ms
+faster). Recovery (on by default) re-places a garment that stays crossed for a second; nothing in
+the rig's animations sets it off.
+
+**Status**: complete once chunk 3's manual checklist passes (`docs/manual-tests/phase9.md`).
 
 ## Later: re-placing a garment that has crossed the body
 
-Taken up by Phase 9. A garment the solver has thrown to the wrong
+Done in Phase 9 (chunk 1: re-placed from the start state as the collider blends from its rest
+pose, not from a binding to the moving surface). The original notes: a garment the solver has thrown to the wrong
 side of a surface (inside a body part, through the other layer or itself) never comes back: the
 contact energy pushes it further in, and it jitters there, holding the body's DAT copies back, long
 after the motion that caused it has stopped (Phase 7's diagnosis, Phase 8's jog). Bursts that leave

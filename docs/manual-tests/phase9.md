@@ -36,3 +36,16 @@ Close and reopen the editor first so the rebuilt extension is loaded.
 | 5 | Press **A** back to the dance. | The status line returns to "5 substeps x 8 iterations"; the dance as in step 1. | ✅ |
 | 6 | Open **Character Walk** and watch for half a minute. | As in Phase 8: it walks round its circle, the garments stay on, counts 0, held 0; GPU about 29-36 ms. | ✅ |
 | 7 | Run `python tools/check.py` (editor closed). | Every step ok. | ✅ |
+
+## Chunk 3: exit
+
+No code changes: the exit is met by chunk 2's measurements, and the user notes say recovery is a
+safety net the rig's animations never set off.
+
+| # | Step | Expected | Pass? |
+|---|------|----------|-------|
+| 1 | Open **Character Dress** and watch each animation (**A**) for two minutes; the dance also at double speed (**S**). | Dance, idle and walk: counts 0 and held 0 (the dance at 2x at most a moment's crossings), "5 substeps x 8 iterations", GPU about 25, 20 and 26 ms. The jog: "10 substeps x 5 iterations", the garments on, a leg through the hem for a tick or two now and then, GPU about 50 ms. The re-placed count stays 0 throughout. | |
+| 2 | Run `godot --path project -s res://measure/character.gd` (windowed), then with `-- Idle`, `-- Walk` and `-- Jog_Fwd`. | Dance rows about 25, 22 and 15 ms (8 iterations, 6, collider off), idle about 20, walk about 26, the jog about 51; body, garments, self, held and waiting 0 in each but the jog (a few dozen body crossings and 1 held at its worst sample). | |
+| 3 | Run `godot --path project -s res://measure/character_walk.gd` (windowed). | Five rows; body, garments and self 0 in each; GPU about 29 ms at 1.06 m/s, about 35 at 1.59. | |
+| 4 | Read "When garments blow up" and "Recovery" in `docs/user-notes.md`. | They read as guidance a user could act on, and match what you saw. | |
+| 5 | Run `python tools/check.py` (editor closed). | Every step ok. | |

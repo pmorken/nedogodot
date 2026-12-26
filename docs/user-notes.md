@@ -393,6 +393,9 @@ from the skeleton's rest pose to the live one over `recover_blend_time` (1 s), s
 cloth back onto the body as it did at the start, while the character keeps moving. A grab is
 let go. Each body emits `recovered()` (`get_recovery_count()` counts them; `recover()` does it
 on demand).
+- It is a safety net. Nothing in the `character_dress` rig sets it off, the jog included (minutes
+  of each animation with no re-place): the solver removes its own crossings within a tick or two.
+  Expect it with animations faster than your garments were cut for, or a drag through the body.
 - It relies on the garments starting clear of the collider's rest pose, as garments modelled on
   the T-pose do; attach them in that state.
 - Re-placing from where the cloth was bound on the moving surface does not work: loose cloth sits
