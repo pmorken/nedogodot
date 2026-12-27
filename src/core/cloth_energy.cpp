@@ -163,12 +163,6 @@ void cloth_gradient(const ClothModel &model, const PhysicsParams &params, const 
     }
   }
 
-  for_each_edge_damper(model, x, current, [&](size_t i, size_t j, T c, T rate, const Vec3T<T> &u) {
-    const Vec3T<T> force = (c * rate / dt) * u;
-    gradient[i] += force;
-    gradient[j] -= force;
-  });
-
   // Stitches after the base energy, as upstream StitchEnergy adds them.
   for (size_t s = 0; s < model.stitches.size(); ++s) {
     const auto &[i, j, k] = model.stitches[s];
@@ -180,6 +174,13 @@ void cloth_gradient(const ClothModel &model, const PhysicsParams &params, const 
     gradient[static_cast<size_t>(j)] += -(T(1) - r) * force;
     gradient[static_cast<size_t>(k)] += -r * force;
   }
+
+  // Material damping last, as the GPU gathers its slots after the stitches'.
+  for_each_edge_damper(model, x, current, [&](size_t i, size_t j, T c, T rate, const Vec3T<T> &u) {
+    const Vec3T<T> force = (c * rate / dt) * u;
+    gradient[i] += force;
+    gradient[j] += -force;
+  });
 }
 
 template <typename T>

@@ -272,6 +272,10 @@ ClothBuffers ClothBuffers::upload(Device &device, const ClothModel &model) {
   }
   out.stitches = Buffer::from_ints(device, stitches);
   out.stitch_data = Buffer::from_floats(device, stitch_data);
+  const DamperGather dampers = build_damper_gather(model);
+  out.has_dampers = !dampers.empty();
+  out.damper_offsets = Buffer::from_ints(device, dampers.offsets);
+  out.damper_entries = Buffer::from_ints(device, dampers.entries);
   return out;
 }
 

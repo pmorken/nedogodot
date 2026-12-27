@@ -1,11 +1,14 @@
 // Material damping (Phase 11): dashpots along the tet edges (ClothModel::edge_damping).
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstring>
 #include <random>
 
 #include "cloth_energy.h"
 #include "cloth_solver.h"
 #include "colliders.h"
+#include "gradient_gather.h"
 #include "test_support.h"
 #include "tet_meshes.h"
 #include "tet_model.h"
@@ -303,4 +306,59 @@ TEST_CASE("a soft ball's rebound falls with its material damping") {
   CHECK(none > 0.03);
   CHECK(some < 0.7 * none);
   CHECK(lots < 0.003);
+}
+
+TEST_CASE("damper gather lists each vertex's damped edges and reproduces the damping bit for bit") {
+  const TetMesh mesh = small_box();
+  ClothModel model = damped_box(2.0F, mesh);
+  model.edge_damping[5] = 0.0F; // an undamped edge (as a cloth part's in a merge) is left out
+  const DamperGather dampers = build_damper_gather(model);
+  REQUIRE(dampers.offsets.size() == model.vertex_count() + 1);
+  CHECK(dampers.entries.size() == 2 * 2 * (model.graph_edges.size() - 1));
+  for (size_t v = 0; v < model.vertex_count(); ++v) {
+    for (auto k = static_cast<size_t>(dampers.offsets[v]); k < static_cast<size_t>(dampers.offsets[v + 1]); ++k) {
+      const int32_t w = dampers.entries[2 * k];
+      if (k > static_cast<size_t>(dampers.offsets[v])) {
+        CHECK(dampers.entries[2 * (k - 1)] < w);
+      }
+      const std::array<int32_t, 2> edge = {std::min(static_cast<int32_t>(v), w), std::max(static_cast<int32_t>(v), w)};
+      const auto it = std::lower_bound(model.graph_edges.begin(), model.graph_edges.end(), edge);
+      REQUIRE(it != model.graph_edges.end());
+      REQUIRE(*it == edge);
+      float c = 0.0F;
+      std::memcpy(&c, &dampers.entries[2 * k + 1], sizeof(c));
+      CHECK(c == model.edge_damping[static_cast<size_t>(it - model.graph_edges.begin())]);
+    }
+  }
+  CHECK(build_damper_gather(damped_box(0.0F, mesh)).empty());
+
+  std::vector<Vec3d> current_d;
+  std::vector<Vec3d> x_d;
+  random_state(mesh.vertices, current_d, x_d);
+  std::vector<Vec3> x;
+  std::vector<Vec3> current;
+  for (size_t i = 0; i < x_d.size(); ++i) {
+    x.emplace_back(static_cast<float>(x_d[i].x), static_cast<float>(x_d[i].y), static_cast<float>(x_d[i].z));
+    current.emplace_back(static_cast<float>(current_d[i].x), static_cast<float>(current_d[i].y),
+                         static_cast<float>(current_d[i].z));
+  }
+  PhysicsParams params;
+  std::vector<Vec3> expected;
+  cloth_gradient(model, params, x, x, current, nullptr, expected); // inertia vanishes at x == inertial
+  std::vector<Vec3> gradient(x.size());
+  for (size_t i = 0; i < x.size(); ++i) {
+    const float mass = model.vertex_mass[i];
+    gradient[i] = mass * (x[i] - x[i]) / (params.dt * params.dt);
+    gradient[i].y += params.gravity * mass;
+    gradient[i] -= mass * params.external_acceleration;
+  }
+  std::vector<Vec3> slots;
+  element_gradients(model, x, slots);
+  gather_gradients(build_gradient_gather(model), slots, gradient);
+  gather_dampers(dampers, x, current, params.dt, gradient);
+  for (size_t i = 0; i < x.size(); ++i) {
+    CHECK(gradient[i].x == expected[i].x);
+    CHECK(gradient[i].y == expected[i].y);
+    CHECK(gradient[i].z == expected[i].z);
+  }
 }

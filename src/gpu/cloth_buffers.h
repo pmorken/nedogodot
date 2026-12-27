@@ -26,6 +26,7 @@ struct ClothBuffers {
   uint32_t tet_slots = 0; // first tet slot
   uint32_t stitch_count = 0;
   uint32_t stitch_slots = 0; // first stitch slot
+  bool has_dampers = false;  // material damping (DamperGather non-empty)
   float tet_mu = 0.0F;       // Lame parameters (Stable Neo-Hookean)
   float tet_lambda = 0.0F;
   float mu = 0.0F;            // material.tri_ke
@@ -49,6 +50,8 @@ struct ClothBuffers {
   Buffer tet_weight;     // float[T]: rest volume times stiffness scale
   Buffer stitches;       // ivec4[S]: i, j, k, 0
   Buffer stitch_data;    // vec2[S]: ratio, stiffness
+  Buffer damper_offsets; // int[N + 1] (DamperGather; empty when undamped)
+  Buffer damper_entries; // ivec2[2D]: neighbour, bits of the edge's coefficient
 
   static ClothBuffers upload(Device &device, const ClothModel &model);
 };

@@ -1346,26 +1346,29 @@ CheckResult check_dat_rounds(Device &device, uint32_t vertex_count, std::mt19937
 }
 
 // A tet ball of about `vertex_count` vertices (at least 4 cells across).
-Status make_check_ball(uint32_t vertex_count, ClothModel &model) {
+Status make_check_ball(uint32_t vertex_count, ClothModel &model, float internal_damping = 0.0F) {
   const int resolution = std::clamp(static_cast<int>(std::cbrt(static_cast<double>(vertex_count))), 4, 24);
   TetMesh mesh;
   Status status = make_tet_ball(0.1F, resolution, mesh);
   if (status.ok()) {
     TetMaterial material;
     material.young_modulus = 2.0e5F;
+    material.internal_damping = internal_damping;
     status = build_tet_model(mesh.vertices, mesh.tets, {}, material, model);
   }
   return status;
 }
 
 // Stable Neo-Hookean gradient (with inertia and body contact) of a tet ball squashed, sheared and
-// jittered so some tets invert, on the GPU vs the double-precision reference.
-CheckResult check_tet_gradient(Device &device, uint32_t vertex_count, std::mt19937 &rng) {
+// jittered so some tets invert, on the GPU vs the double-precision reference. With
+// `internal_damping`, the material dampers on its edges too (the step's start drifted from x).
+CheckResult check_tet_gradient(Device &device, uint32_t vertex_count, std::mt19937 &rng,
+                               float internal_damping = 0.0F) {
   CheckResult result;
   result.kernel = "cloth_gradient";
-  result.variant = "tets";
+  result.variant = internal_damping > 0.0F ? "tets, damped" : "tets";
   ClothModel model;
-  const Status status = make_check_ball(vertex_count, model);
+  const Status status = make_check_ball(vertex_count, model, internal_damping);
   if (!status.ok()) {
     result.error = status.message();
     return result;
@@ -1543,6 +1546,8 @@ std::vector<CheckResult> run_kernel_checks(Device &device, uint32_t vertex_count
   std::mt19937 body_rng(seed ^ 0x626f6479U);
   results.push_back(check_body_detection(device, vertex_count, body_rng, 64));
   results.push_back(check_body_detection(device, vertex_count, body_rng, 16));
+  std::mt19937 damping_rng(seed ^ 0x64616d70U);
+  results.push_back(check_tet_gradient(device, vertex_count, damping_rng, 1.0F));
   return results;
 }
 

@@ -1,5 +1,9 @@
 #include "gradient_gather.h"
 
+#include <algorithm>
+#include <cstring>
+#include <utility>
+
 #include "cloth_elements.h"
 
 namespace nedo {
@@ -124,6 +128,73 @@ void gather_gradients(const GradientGather &gather, const std::vector<Vec3> &slo
     Vec3 sum = gradient[v];
     for (auto k = static_cast<size_t>(gather.offsets[v]); k < static_cast<size_t>(gather.offsets[v + 1]); ++k) {
       sum += slots[static_cast<size_t>(gather.slots[k])];
+    }
+    gradient[v] = sum;
+  }
+}
+
+DamperGather build_damper_gather(const ClothModel &model) {
+  DamperGather out;
+  if (model.edge_damping.empty()) {
+    return out;
+  }
+  const size_t n = model.vertex_count();
+  std::vector<int32_t> count(n, 0);
+  for (size_t e = 0; e < model.edge_damping.size(); ++e) {
+    if (model.edge_damping[e] != 0.0F) {
+      ++count[static_cast<size_t>(model.graph_edges[e][0])];
+      ++count[static_cast<size_t>(model.graph_edges[e][1])];
+    }
+  }
+  out.offsets.assign(n + 1, 0);
+  for (size_t v = 0; v < n; ++v) {
+    out.offsets[v + 1] = out.offsets[v] + count[v];
+  }
+  out.entries.resize(2 * static_cast<size_t>(out.offsets[n]));
+  std::vector<int32_t> cursor(out.offsets.begin(), out.offsets.end() - 1);
+  // graph_edges is sorted with i < j, so visiting it in order lists each vertex's neighbours
+  // ascending: first the (i, v) with i < v, by i, then the (v, j), by j.
+  for (size_t e = 0; e < model.edge_damping.size(); ++e) {
+    const float c = model.edge_damping[e];
+    if (c == 0.0F) {
+      continue;
+    }
+    int32_t bits = 0;
+    std::memcpy(&bits, &c, sizeof(bits));
+    const int32_t i = model.graph_edges[e][0];
+    const int32_t j = model.graph_edges[e][1];
+    for (const auto &[v, other] : {std::pair{i, j}, std::pair{j, i}}) {
+      const auto at = 2 * static_cast<size_t>(cursor[static_cast<size_t>(v)]++);
+      out.entries[at] = other;
+      out.entries[at + 1] = bits;
+    }
+  }
+  return out;
+}
+
+void gather_dampers(const DamperGather &dampers, const std::vector<Vec3> &x, const std::vector<Vec3> &current, float dt,
+                    std::vector<Vec3> &gradient) {
+  if (dampers.empty()) {
+    return;
+  }
+  for (size_t v = 0; v + 1 < dampers.offsets.size(); ++v) {
+    Vec3 sum = gradient[v];
+    for (auto k = static_cast<size_t>(dampers.offsets[v]); k < static_cast<size_t>(dampers.offsets[v + 1]); ++k) {
+      const auto w = static_cast<size_t>(dampers.entries[2 * k]);
+      float c = 0.0F;
+      std::memcpy(&c, &dampers.entries[2 * k + 1], sizeof(c));
+      // The edge's own orientation (i < j), as cloth_gradient computes it.
+      const size_t i = std::min(v, w);
+      const size_t j = std::max(v, w);
+      const Vec3 edge = current[i] - current[j];
+      const float len = length(edge);
+      if (!(len > 0.0F)) {
+        continue;
+      }
+      const Vec3 u = edge / len;
+      const float rate = dot((x[i] - current[i]) - (x[j] - current[j]), u);
+      const Vec3 force = (c * rate / dt) * u;
+      sum += v == i ? force : -force;
     }
     gradient[v] = sum;
   }

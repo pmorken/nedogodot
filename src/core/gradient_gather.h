@@ -8,6 +8,12 @@
 // cloth_gradient's elastic terms bit for bit.
 // Volumetric models have no stretching: their face slots stay zero (adding them changes nothing),
 // and the render normals still find each vertex's faces through them.
+//
+// Material damping (ClothModel::edge_damping) has no slots: each vertex sums the dashpot forces of
+// its damped edges itself (DamperGather), after everything else, computing each edge's force from
+// the edge's own orientation (graph_edges' (i, j), i < j) and negating it at j. Its neighbours are
+// listed in ascending order, which is the order of their edges in graph_edges (sorted), so the sum
+// is cloth_gradient's bit for bit.
 #pragma once
 
 #include <cstdint>
@@ -34,5 +40,18 @@ void element_gradients(const ClothModel &model, const std::vector<Vec3> &x, std:
 
 // gradient[v] += sum of its slots, in slot order.
 void gather_gradients(const GradientGather &gather, const std::vector<Vec3> &slots, std::vector<Vec3> &gradient);
+
+struct DamperGather {
+  std::vector<int32_t> offsets; // vertex_count + 1 (empty: no damping); entries of v: [offsets[v], offsets[v+1])
+  std::vector<int32_t> entries; // 2 per entry: the neighbour, the bits of the edge's coefficient c
+  [[nodiscard]] bool empty() const { return entries.empty(); }
+};
+
+// Each vertex's damped edges (c != 0), neighbours ascending. Empty for an undamped model.
+DamperGather build_damper_gather(const ClothModel &model);
+
+// CPU mirror of the GPU gather's damping: gradient[v] += its edges' dashpot forces, in entry order.
+void gather_dampers(const DamperGather &dampers, const std::vector<Vec3> &x, const std::vector<Vec3> &current, float dt,
+                    std::vector<Vec3> &gradient);
 
 } // namespace nedo

@@ -3,8 +3,9 @@
 // body contact and lagged friction against the per-vertex collider planes, then the vertex's
 // stretching / bending element slots summed in the CPU's order, and (when has_contacts) its cloth
 // self-contact sum (contact_gather.glsl). Attachment springs add k (x - target) after body contact
-// (one merged spring per vertex, cloth_buffers.h pack_attachments). GPU port of
-// nedo::cloth_gradient (src/core/cloth_energy.cpp).
+// (one merged spring per vertex, cloth_buffers.h pack_attachments). Last (when has_dampers), the
+// dashpot forces of the vertex's damped edges (material damping; nedo::DamperGather, CPU mirror
+// nedo::gather_dampers). GPU port of nedo::cloth_gradient (src/core/cloth_energy.cpp).
 
 #include "common.glsl"
 #include "cloth_math.glsl"
@@ -25,6 +26,8 @@ layout(set = 0, binding = 10, std430) restrict writeonly buffer Gradient { float
 layout(set = 0, binding = 11, std430) restrict readonly buffer ContactSum { float contact_sum[]; };
 layout(set = 0, binding = 12, std430) restrict readonly buffer AttachSlot { int attach_slot[]; };
 layout(set = 0, binding = 13, std430) restrict readonly buffer AttachData { vec4 attach_data[]; };
+layout(set = 0, binding = 14, std430) restrict readonly buffer DamperOffsets { int damper_offsets[]; };
+layout(set = 0, binding = 15, std430) restrict readonly buffer DamperEntries { ivec2 damper_entries[]; };
 
 layout(push_constant, std430) uniform Params {
 	uint vertex_count;
@@ -40,7 +43,7 @@ layout(push_constant, std430) uniform Params {
 	float body_stiffness;
 	uint has_contacts;
 	uint has_attachments;
-	uint pad0;
+	uint has_dampers;
 	uint pad1;
 	uint pad2;
 }
@@ -94,6 +97,27 @@ void main() {
 	}
 	if (params.has_contacts != 0u) {
 		g += LOAD3(contact_sum, i);
+	}
+	if (params.has_dampers != 0u) {
+		// Each edge's force from its own orientation (a < b), negated at b: what the CPU adds to
+		// each end, with the same operations. The vertex's own terms are loaded once.
+		vec3 ci = LOAD3(current, i);
+		precise vec3 di = xi - ci;
+		for (int k = damper_offsets[i]; k < damper_offsets[i + 1u]; ++k) {
+			ivec2 entry = damper_entries[k];
+			uint w = uint(entry.x);
+			vec3 cw = LOAD3(current, w);
+			precise vec3 dw = LOAD3(x, w) - cw;
+			bool first = i < w;
+			precise vec3 edge = first ? ci - cw : cw - ci;
+			precise float len = sqrt(dot(edge, edge));
+			if (len > 0.0) {
+				precise vec3 u = edge / len;
+				precise float rate = dot(first ? di - dw : dw - di, u);
+				precise vec3 force = (intBitsToFloat(entry.y) * rate / params.dt) * u;
+				g += first ? force : -force;
+			}
+		}
 	}
 	STORE3(gradient, i, g);
 }
