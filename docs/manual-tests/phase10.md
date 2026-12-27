@@ -46,8 +46,8 @@ extension is loaded.
 
 | # | Step | Expected | Pass? |
 |---|------|----------|-------|
-| 1 | Open **Character Dress** and watch the dance, idle, walk and jog (**A**) for a minute each. | As in chunk 2 (counts 0 and held 0 but the jog's moments; no re-place); GPU about 21, 18, 22 and 40 ms. | |
-| 2 | Run `godot --path project -s res://measure/character_profile.gd -- Dance 8 0 res://scratch/g8k/ 0 dispatches` (windowed). | GPU about 43 ms a tick (22 fps); `network_block` about 1.5 ms a substep (was 1.7). | |
-| 3 | Run `godot --path project -s res://measure/character.gd` (windowed), then with `-- Idle`, `-- Walk` and `-- Jog_Fwd`. | Dance rows about 21, 18 and 13 ms; idle about 18, walk about 22, the jog about 40; counts 0 but the jog's (41 body crossings and 1 held at its worst sample, as in chunk 2). | |
-| 4 | Run `godot --path project -s res://measure/character_walk.gd` (windowed). | Five rows, body, garments and self 0; GPU about 23 ms at 1.06 m/s, about 28 at 1.59. | |
-| 5 | Run `python tools/check.py` (editor closed). | Every step ok. | |
+| 1 | Open **Character Dress** and watch the dance, idle, walk and jog (**A**) for a minute each. | As in chunk 2 (counts 0 and held 0 but the jog's moments; no re-place); GPU about 21, 18, 22 and 40 ms. | ✅ |
+| 2 | Run `godot --path project -s res://measure/character_profile.gd -- Dance 8 0 res://scratch/g8k/ 0 dispatches` (windowed). | GPU about 43 ms a tick (22 fps); `network_block` about 1.5 ms a substep (was 1.7). | ✅ |
+| 3 | Run `godot --path project -s res://measure/character.gd` (windowed), then with `-- Idle`, `-- Walk` and `-- Jog_Fwd`. | Dance rows about 21, 18 and 13 ms; idle about 18, walk about 22, the jog about 40; counts 0 but the jog's (41 body crossings and 1 held at its worst sample, as in chunk 2). | ✅ |
+| 4 | Run `godot --path project -s res://measure/character_walk.gd` (windowed). | Five rows, body, garments and self 0; GPU about 23 ms at 1.06 m/s, about 28 at 1.59. | ✅ |
+| 5 | Run `python tools/check.py` (editor closed). | Every step ok. | ✅ |
