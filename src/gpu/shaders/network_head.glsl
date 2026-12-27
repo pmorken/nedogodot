@@ -25,9 +25,9 @@ layout(push_constant, std430) uniform Params {
 }
 params;
 
-shared float row_a[NET_TILE * NET_MAX_WIDTH];
-shared float row_b[NET_TILE * NET_MAX_WIDTH];
-shared float out3[NET_TILE * 3];
+NET_BUFFER(row_a, NET_MAX_WIDTH);
+NET_BUFFER(row_b, NET_MAX_WIDTH);
+NET_BUFFER(out3, 3);
 
 void main() {
 	uint first = NET_TILE_FIRST;
@@ -39,21 +39,21 @@ void main() {
 	uint w = params.width;
 	for (uint k = tid; k < NET_TILE * w; k += NET_GROUP) {
 		uint t = k / w;
-		row_a[t * NET_MAX_WIDTH + k % w] = t < count ? hidden[(first + t) * w + k % w] : 0.0;
+		NET_AT(row_a, k % w, t) = t < count ? hidden[(first + t) * w + k % w] : 0.0;
 	}
 	NET_SYNC
-	NET_LAYER_NORM(row_a, row_b, NET_MAX_WIDTH, w, params.norm_gamma, params.norm_beta)
+	NET_LAYER_NORM(row_a, row_b, w, params.norm_gamma, params.norm_beta)
 	for (uint i = tid; i < w; i += NET_GROUP) {
 		float sum = 0.0;
 		for (uint t = 0u; t < count; ++t) {
-			sum += row_b[t * NET_MAX_WIDTH + i];
+			sum += NET_AT(row_b, i, t);
 		}
 		pool_tiles[NEDO_GROUP_INDEX * w + i] = sum;
 	}
-	NET_LINEAR(row_b, NET_MAX_WIDTH, row_a, NET_MAX_WIDTH, w, w, params.direction0_w, params.direction0_b)
-	NET_APPLY(row_a, NET_MAX_WIDTH, w, silu)
-	NET_LINEAR(row_a, NET_MAX_WIDTH, out3, 3u, w, 3u, params.direction1_w, params.direction1_b)
+	NET_LINEAR(row_b, row_a, w, w, params.direction0_w, params.direction0_b)
+	NET_APPLY(row_a, w, silu)
+	NET_LINEAR(row_a, out3, w, 3u, params.direction1_w, params.direction1_b)
 	for (uint k = tid; k < 3u * count; k += NET_GROUP) {
-		direction[3u * first + k] = out3[k];
+		direction[3u * first + k] = NET_AT(out3, k % 3u, k / 3u);
 	}
 }

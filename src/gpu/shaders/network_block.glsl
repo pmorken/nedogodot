@@ -4,6 +4,10 @@
 //   h += mlp1(gelu(mlp0(LN2(h))))
 // then the next block's LN1(h) into `norm_out` when there is a next block. `norm_in` holds LN1(h)
 // of every vertex from the previous stage (complete before this dispatch).
+//
+// Each thread keeps its channel of h (and of mlp1's sums) for the tile in registers. The MLP's
+// 4W-wide hidden layer is made NET_MAX_WIDTH channels at a time and fed straight into mlp1's sums,
+// which carry on across the pieces in input order, so only one piece is ever in shared memory.
 
 #include "common.glsl"
 #include "network_math.glsl"
@@ -37,10 +41,8 @@ layout(push_constant, std430) uniform Params {
 }
 params;
 
-shared float row_h[NET_TILE * NET_MAX_WIDTH];
-shared float row_m[NET_TILE * NET_MAX_WIDTH];
-shared float row_t[NET_TILE * NET_MAX_WIDTH];
-shared float wide[NET_TILE * NET_MAX_WIDE];
+NET_BUFFER(row_x, NET_MAX_WIDTH);
+NET_BUFFER(row_c, NET_MAX_WIDTH);
 
 void main() {
 	uint first = NET_TILE_FIRST;
@@ -50,7 +52,9 @@ void main() {
 	uint count = NET_TILE_COUNT(params.vertex_count);
 	uint tid = gl_LocalInvocationID.x;
 	uint w = params.width;
+	uint wide = 4u * w;
 
+	// row_x: the mean of LN1(h) over the neighbours; row_c: h.
 	for (uint k = tid; k < NET_TILE * w; k += NET_GROUP) {
 		uint t = k / w;
 		uint i = k % w;
@@ -66,34 +70,53 @@ void main() {
 			mean *= end > begin ? 1.0 / float(end - begin) : 0.0;
 			h = hidden[v * w + i];
 		}
-		row_m[t * NET_MAX_WIDTH + i] = mean;
-		row_h[t * NET_MAX_WIDTH + i] = h;
+		NET_AT(row_x, i, t) = mean;
+		NET_AT(row_c, i, t) = h;
 	}
 	NET_SYNC
-
-	NET_LINEAR(row_m, NET_MAX_WIDTH, row_t, NET_MAX_WIDTH, w, w, params.projection_w, params.projection_b)
-	for (uint k = tid; k < NET_TILE * w; k += NET_GROUP) {
-		row_h[(k / w) * NET_MAX_WIDTH + k % w] += row_t[(k / w) * NET_MAX_WIDTH + k % w];
-	}
-	NET_SYNC
-	NET_LAYER_NORM(row_h, row_t, NET_MAX_WIDTH, w, params.norm2_gamma, params.norm2_beta)
-	NET_LINEAR(row_t, NET_MAX_WIDTH, wide, NET_MAX_WIDE, w, 4u * w, params.mlp0_w, params.mlp0_b)
-	NET_APPLY(wide, NET_MAX_WIDE, 4u * w, gelu)
-	NET_LINEAR(wide, NET_MAX_WIDE, row_t, NET_MAX_WIDTH, 4u * w, w, params.mlp1_w, params.mlp1_b)
-	for (uint k = tid; k < NET_TILE * w; k += NET_GROUP) {
-		uint t = k / w;
-		uint i = k % w;
-		float h = row_h[t * NET_MAX_WIDTH + i] + row_t[t * NET_MAX_WIDTH + i];
-		row_h[t * NET_MAX_WIDTH + i] = h;
-		if (t < count) {
-			hidden[(first + t) * w + i] = h;
+	vec4 h[NET_ACC];
+	for (uint r = 0u; r < NET_R; ++r) {
+		for (uint q = 0u; q < NET_Q; ++q) {
+			h[r * NET_Q + q] = NET_O0 + r < w ? row_c[(NET_O0 + r) * NET_COL4 + q] : vec4(0.0);
 		}
 	}
+
+	vec4 acc[NET_ACC];
+	NET_BIAS(acc, w, params.projection_b)
+	NET_LINEAR_ACC(row_x, w, w, params.projection_w, w, acc)
+	for (uint a = 0u; a < NET_ACC; ++a) {
+		h[a] += acc[a];
+	}
 	NET_SYNC
+	NET_STORE(h, w, row_x)
+	NET_SYNC
+	NET_LAYER_NORM(row_x, row_x, w, params.norm2_gamma, params.norm2_beta)
+
+	NET_BIAS(acc, w, params.mlp1_b)
+	for (uint c0 = 0u; c0 < wide; c0 += NET_MAX_WIDTH) {
+		uint cw = min(uint(NET_MAX_WIDTH), wide - c0);
+		vec4 piece[NET_ACC];
+		NET_BIAS(piece, cw, params.mlp0_b + c0)
+		NET_LINEAR_ACC(row_x, w, cw, params.mlp0_w + c0, wide, piece)
+		NET_MAP(piece, gelu)
+		NET_SYNC // the previous piece read
+		NET_STORE(piece, cw, row_c)
+		NET_SYNC
+		NET_LINEAR_ACC(row_c, cw, w, params.mlp1_w + c0 * w, w, acc)
+	}
+	for (uint a = 0u; a < NET_ACC; ++a) {
+		h[a] += acc[a];
+	}
+	NET_SYNC
+	NET_STORE(h, w, row_c)
+	NET_SYNC
+	for (uint k = tid; k < count * w; k += NET_GROUP) {
+		hidden[(first + k / w) * w + k % w] = NET_AT(row_c, k % w, k / w);
+	}
 	if (params.has_next != 0u) {
-		NET_LAYER_NORM(row_h, row_t, NET_MAX_WIDTH, w, params.next_norm1_gamma, params.next_norm1_beta)
+		NET_LAYER_NORM(row_c, row_c, w, params.next_norm1_gamma, params.next_norm1_beta)
 		for (uint k = tid; k < count * w; k += NET_GROUP) {
-			norm_out[(first + k / w) * w + k % w] = row_t[(k / w) * NET_MAX_WIDTH + k % w];
+			norm_out[(first + k / w) * w + k % w] = NET_AT(row_c, k % w, k / w);
 		}
 	}
 }

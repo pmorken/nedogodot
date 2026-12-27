@@ -33,9 +33,9 @@ layout(push_constant, std430) uniform Params {
 }
 params;
 
-shared float features[NET_TILE * NET_FEATURES];
-shared float row_a[NET_TILE * NET_MAX_WIDTH];
-shared float row_b[NET_TILE * NET_MAX_WIDTH];
+NET_BUFFER(features, NET_FEATURES);
+NET_BUFFER(row_a, NET_MAX_WIDTH);
+NET_BUFFER(row_b, NET_MAX_WIDTH);
 
 void main() {
 	uint first = NET_TILE_FIRST;
@@ -62,25 +62,24 @@ void main() {
 				value = (pin ? 0.0 : last_update[3u * v + axis]) / stats[1u + axis];
 			}
 		}
-		features[k] = soft_clip(value);
+		NET_AT(features, k % NET_FEATURES, t) = soft_clip(value);
 	}
 	NET_SYNC
-	// Every read of the old last_gradient is done; record the masked gradient for the next iteration.
 	for (uint k = tid; k < 3u * count; k += NET_GROUP) {
 		uint v = first + k / 3u;
 		last_gradient[3u * v + k % 3u] = pinned[v] != 0 ? 0.0 : gradient[3u * v + k % 3u];
 	}
 
-	NET_LINEAR(features, NET_FEATURES, row_a, NET_MAX_WIDTH, NET_FEATURES, w, params.encoder0_w, params.encoder0_b)
-	NET_APPLY(row_a, NET_MAX_WIDTH, w, silu)
-	NET_LINEAR(row_a, NET_MAX_WIDTH, row_b, NET_MAX_WIDTH, w, w, params.encoder1_w, params.encoder1_b)
+	NET_LINEAR(features, row_a, NET_FEATURES, w, params.encoder0_w, params.encoder0_b)
+	NET_APPLY(row_a, w, silu)
+	NET_LINEAR(row_a, row_b, w, w, params.encoder1_w, params.encoder1_b)
 	for (uint k = tid; k < count * w; k += NET_GROUP) {
-		hidden[(first + k / w) * w + k % w] = row_b[(k / w) * NET_MAX_WIDTH + k % w];
+		hidden[(first + k / w) * w + k % w] = NET_AT(row_b, k % w, k / w);
 	}
 	if (params.has_blocks != 0u) {
-		NET_LAYER_NORM(row_b, row_a, NET_MAX_WIDTH, w, params.norm1_gamma, params.norm1_beta)
+		NET_LAYER_NORM(row_b, row_a, w, params.norm1_gamma, params.norm1_beta)
 		for (uint k = tid; k < count * w; k += NET_GROUP) {
-			norm_out[(first + k / w) * w + k % w] = row_a[(k / w) * NET_MAX_WIDTH + k % w];
+			norm_out[(first + k / w) * w + k % w] = NET_AT(row_a, k % w, k / w);
 		}
 	}
 }
