@@ -10,6 +10,9 @@ extends SceneTree
 ## Phase 10 chunk 1: with "dispatches" among the arguments, each kernel's GPU ms in one substep
 ## instead of the stages (NedoGpuDiagnostics.set_dispatch_profiling: a window of dispatches timed one
 ## by one each frame, round the substep), with its dispatches a substep, longest first.
+## Phase 10 chunk 4: the unprofiled sample also gives the worst crossings (cloth with the body,
+## between the garments, within them) and body parts held back, sampled every 10 ticks as in
+## measure/character.gd, so finer garments can be compared with the character's.
 
 const WAIT := 1.5  # the T-pose (0.5 s) and the blend (1 s)
 const MEASURE := 5.0
@@ -41,8 +44,13 @@ func _run() -> void:
 	root.add_child(camera)
 	var character := NedoCharacter.new(true, NedoDeformable3D.BACKEND_GPU, garments)
 	character.animation = animation
+	# The character sets each animation's substeps and iterations as it starts it (its `solver`).
+	var setting: Array = (
+		NedoCharacter.SOLVER.get(animation, NedoCharacter.DEFAULT_SOLVER).duplicate()
+	)
+	setting[1] = iterations
+	character.solver[animation] = setting
 	for cloth in character.garments():
-		cloth.iterations = iterations
 		if query > 0.0:
 			cloth.query_radius = query
 		if substeps > 0:
@@ -50,8 +58,8 @@ func _run() -> void:
 	root.add_child(character)
 	for i in int(WAIT * 60):
 		await physics_frame
-	var plain := await _sample(character, false, false)
-	var profiled := await _sample(character, true, by_dispatch)
+	var plain := await _sample(character, false, false, true)
+	var profiled := await _sample(character, true, by_dispatch, false)
 	print(
 		(
 			(
@@ -74,6 +82,12 @@ func _run() -> void:
 		(
 			"pairs: vertex-triangle %d, edge-edge %d; detections %.1f a tick; iterations run %.1f"
 			% [plain["vt_pairs"], plain["ee_pairs"], plain["detections"], plain["iterations"]]
+		)
+	)
+	print(
+		(
+			"worst crossings: body %d, garments %d, self %d; held %d"
+			% [plain["body"], plain["garments"], plain["self"], plain["held"]]
 		)
 	)
 	if by_dispatch:
@@ -120,7 +134,9 @@ func _print_dispatches(profiled: Dictionary) -> void:
 	print("%-25s  %12.3f" % ["total", total])
 
 
-func _sample(character: NedoCharacter, profile: bool, by_dispatch: bool) -> Dictionary:
+func _sample(
+	character: NedoCharacter, profile: bool, by_dispatch: bool, crossings: bool
+) -> Dictionary:
 	NedoGpuDiagnostics.set_stage_profiling(profile)
 	NedoGpuDiagnostics.set_dispatch_profiling(by_dispatch)
 	for i in 10:
@@ -136,6 +152,10 @@ func _sample(character: NedoCharacter, profile: bool, by_dispatch: bool) -> Dict
 		"kernels": {},
 		"calls": {},
 		"dispatch_count": 0,
+		"body": 0,
+		"garments": 0,
+		"self": 0,
+		"held": 0,
 	}
 	var samples := 0
 	var stage_samples := 0
@@ -151,6 +171,11 @@ func _sample(character: NedoCharacter, profile: bool, by_dispatch: bool) -> Dict
 		out["ee_pairs"] = maxi(out["ee_pairs"], stats.get("ee_pairs", 0))
 		out["detections"] += float(stats.get("detections", 0)) / ticks
 		out["iterations"] += float(stats.get("iterations_run", 0)) / ticks
+		out["held"] = maxi(out["held"], stats.get("held_colliders", 0))
+		if crossings and i % 10 == 9:
+			out["body"] = maxi(out["body"], character.body_crossings())
+			out["garments"] = maxi(out["garments"], character.garment_crossings())
+			out["self"] = maxi(out["self"], character.self_intersections())
 		if stats.has("gpu_dispatches"):  # running means over the windows: the newest is the best
 			out["kernels"] = stats["gpu_dispatches"]
 			out["calls"] = stats["gpu_dispatch_calls"]
