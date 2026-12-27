@@ -1,20 +1,19 @@
 #version 450
 // Global step-size controller, one workgroup: the vertex mean of the output-normalised hidden state
-// (the head's per-tile sums added in SCALE_PARTS interleaved parts, the parts then in order; the CPU
-// sums vertices one by one, so results differ by rounding), Linear -> SiLU -> Linear(3), then
+// (the head's per-tile sums added in tile order, a thread per channel; the CPU sums vertices one by
+// one, so results differ by rounding), Linear -> SiLU -> Linear(3), then
 //   log_scale = max(log_scale + 2 tanh(c / 2) - 1, -20),  step = exp(log_scale),
 // and stores min(log_scale, max_log_scale) for the next iteration (the step uses the uncapped one;
 // upstream Solver.max_log_scale).
 // The tile-shaped layer macros are reused with only vertex 0 meaningful (the others are zero); the
-// workgroup is wider than theirs for the sum, and its threads past NET_GROUP sit the layers out.
+// workgroup has a thread per channel for the sum, and its threads past NET_GROUP sit the layers out.
 //
 // scale_state (in/out): [log_scale.xyz, step.xyz, unused, unused]
 
 #include "common.glsl"
 #include "network_math.glsl"
 
-#define SCALE_GROUP 1024
-#define SCALE_PARTS (SCALE_GROUP / NET_MAX_WIDTH)
+#define SCALE_GROUP NET_MAX_WIDTH
 
 layout(local_size_x = SCALE_GROUP) in;
 
@@ -39,7 +38,6 @@ const float NET_MIN_LOG_SCALE = -20.0;
 NET_BUFFER(pooled, NET_MAX_WIDTH);
 NET_BUFFER(hidden_row, NET_MAX_WIDTH);
 NET_BUFFER(controller, 3);
-shared float parts[SCALE_PARTS * NET_MAX_WIDTH];
 
 void main() {
 	uint tid = gl_LocalInvocationID.x;
@@ -47,21 +45,12 @@ void main() {
 	for (uint k = tid; k < NET_MAX_WIDTH * NET_COL4; k += SCALE_GROUP) {
 		pooled[k] = vec4(0.0);
 	}
-	uint i = tid % NET_MAX_WIDTH;
-	uint part = tid / NET_MAX_WIDTH;
-	if (i < w) {
-		float sum = 0.0;
-		uint tiles = (params.vertex_count + NET_TILE - 1u) / NET_TILE;
-		for (uint tile = part; tile < tiles; tile += SCALE_PARTS) {
-			sum += pool_tiles[tile * w + i];
-		}
-		parts[part * NET_MAX_WIDTH + i] = sum;
-	}
 	NET_SYNC
 	if (tid < w) {
 		float sum = 0.0;
-		for (uint p = 0u; p < SCALE_PARTS; ++p) {
-			sum += parts[p * NET_MAX_WIDTH + tid];
+		uint tiles = (params.vertex_count + NET_TILE - 1u) / NET_TILE;
+		for (uint tile = 0u; tile < tiles; ++tile) {
+			sum += pool_tiles[tile * w + tid];
 		}
 		NET_AT(pooled, tid, 0u) = sum / float(max(params.vertex_count, 1u));
 	}
