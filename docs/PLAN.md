@@ -2555,6 +2555,22 @@ tick on the GPU.
    choice: alone it only gets a ball down to about 0.25).
 2. CPU: the term in `cloth_energy` (gradient and energy), the per-edge coefficients built with the
    model and kept when models merge, unit tests.
+   *Done:* `TetMaterial::internal_damping` (a damping ratio, 0 by default, finite and not negative
+   or the build fails); `build_tet_model` fills `ClothModel::edge_damping`, one coefficient per
+   graph edge, `c = 2 zeta sqrt((lambda + 2 mu) L m)` from the rest length and the vertices' mean
+   mass (lambda after the shift, as the prototype; `stiffness_scale` does not change it), and
+   leaves it empty when undamped. `merge_models` keeps each part's coefficients and gives an
+   undamped part's edges 0 when any part is damped; the damping is not part of `models_mergeable`.
+   `cloth_gradient` adds the dashpot forces after the tets, `cloth_energy` reports them as a new
+   term, `kMaterialDamping`; edges of zero length at the step's start are skipped. Unit tests
+   (`test_material_damping.cpp`): the coefficients against the formula; the gradient against
+   central differences of the energy (double); an undamped model's gradient and energy bit for
+   bit those of a damped model with its coefficients removed; no force under a rigid translation,
+   and positive work against a deformation; merged models keeping each body's damping, a damped
+   body's force in a merge its own; and a CPU ball (radius 0.15 m, from 0.2 m, 300 Hz) rebounding
+   90 mm above its radius undamped, 28 mm at 0.3 and never lifting off at 3 (restitution about
+   0.67 and 0.38, as chunk 1's prototype). The GPU ignores the coefficients until chunk 3; no node
+   sets them until chunk 4.
 3. GPU: the term on the GPU (the tet edges and their lagged directions), kernel checks against the
    CPU, its cost.
 4. The setting on `NedoSoftBody3D` (and the presets), the rigs, the user notes' table.
