@@ -2394,6 +2394,33 @@ is left recorded with its causes.
    network is now the largest stage (2.66 ms of 8.26 a substep), then the contact gradient (1.77)
    and the body's copies (1.47).
 3. The other.
+   *Done (the network):* the layers' activations are kept in shared memory channel by channel
+   (`NET_AT`; a channel's 8 tile values are two vec4s, every thread reading the same ones), and
+   each of a tile's 64 threads computes two neighbouring output channels for the whole tile in
+   vec4 registers, reading its weights from global memory (coalesced, once per tile): each shared
+   read now feeds 8 multiply-adds, against 1 before. The block keeps h and mlp1's sums in
+   registers and makes the MLP's 384-wide layer 128 channels at a time, feeding each piece into
+   mlp1's sums (which carry on in input order), so a workgroup needs 12 KB of shared memory
+   instead of 28. Sums keep the CPU's order: the network checks' errors are unchanged, and the
+   rigs' trajectories are the same as before (an interleaved pooled sum in `network_scale` was
+   tried and dropped: its rounding alone turned the jog's worst sample from 41 body crossings to
+   104). Tried and dropped: staging the weights in shared memory (32-vertex tiles; twice as slow
+   as before, latency-bound on the staging with two workgroups an SM), larger tiles (16 or 32:
+   no faster in isolation, slower in the dance), four outputs a thread, prefetching the weights.
+   In isolation (`NedoGpuDiagnostics.benchmark`) the block costs 0.196 -> 0.143 ms an iteration
+   at 8,100 vertices and 0.100 -> 0.073 at 3,844 (the network 0.300 -> 0.255 and 0.168 -> 0.139);
+   with its loads replaced by constants it still costs 0.13, so its multiply-adds are most of it,
+   at about a third of the GPU's FP32 peak (no tensor cores from Godot's shaders). In the dance
+   the gain shows at 3.9K: the network 1.37 -> 1.17 ms a substep, the tick 22.1 -> 21.1 ms;
+   `measure/character.gd` dance 22.0 -> 20.9 (6 iterations 18.9 -> 18.2, collider off 13.9 ->
+   12.7), idle 19.2 -> 18.1, walk 22.9 -> 21.8, the jog 41.9 -> 40.1, the walking rig 24.6-29.0 ->
+   23.4-27.8, every count as in chunk 2. At 8K it does not: the network 2.66 -> 2.73, the tick
+   43.0 -> 43.3 (the block 1.68 -> 1.52 ms by dispatch, `network_scale` 0.24 -> 0.35, its
+   single-workgroup layers slower with two outputs a thread); why the 8K dance does not follow the
+   isolated benchmark is not established (not the neighbour gather, nor the weights' traffic:
+   16-vertex tiles were slower). Left for the exit: the 8K tick is 10 ms over 33.3; no single
+   stage holds it (the network 2.7 ms a substep, the contact gradient 1.8, detection 1.8, the
+   body's copies 1.4, DAT 0.6).
 4. Exit: the measurements, the user notes.
 
 ## Later: re-placing a garment that has crossed the body

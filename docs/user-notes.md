@@ -59,14 +59,14 @@ dance, one substep of five (RTX 5070 Ti; Phase 10):
 
 | Stage | 3,857 vertices (ms) | 8,081 vertices (ms) |
 |-------|---------------------|---------------------|
-| The network (8 iterations) | 1.37 | 2.66 |
-| Contact forces (`gradient`, 8 iterations) | 0.72 | 1.77 |
-| The body's copies: new pose and bounds, contact planes, refresh | 1.14 | 1.47 |
-| Contact detection: finding the pairs | 0.44 | 0.96 |
-| Contact detection: grid, incidence | 0.41 | 0.74 |
+| The network (8 iterations) | 1.17 | 2.73 |
+| Contact forces (`gradient`, 8 iterations) | 0.72 | 1.80 |
+| The body's copies: new pose and bounds, contact planes, refresh | 1.14 | 1.43 |
+| Contact detection: finding the pairs | 0.44 | 1.00 |
+| Contact detection: grid, incidence | 0.41 | 0.79 |
 | DAT projections | 0.40 | 0.63 |
-| A substep in all | 4.5 | 8.3 |
-| A tick (5 substeps) | 22.1 (41 fps) | 43.0 (22 fps) |
+| A substep in all | 4.3 | 8.4 |
+| A tick (5 substeps) | 21.1 (43 fps) | 43.3 (22 fps) |
 
 Detection runs in most substeps of the dance (the cloth moves past its motion budget), and finding
 the pairs is the testing of the candidates in the grid's cells around each vertex and edge. The
@@ -74,7 +74,9 @@ grid's cells are sized by the cloth; a body's triangles larger than the cloth's 
 they overlap rather than enlarging every cell (before Phase 10 they did, and each edge tested 5,500
 candidates to find 27 pairs: 2.5 ms of an 8K substep). A 1.5-2 cm `query_radius` costs the same
 (smaller ones detect more often, larger ones find more pairs); 6 iterations, or 4 or 3 substeps a
-tick, save less than their share, as detection runs more often.
+tick, save less than their share, as detection runs more often. The network's layers run at
+about a third of the GPU's 32-bit arithmetic peak; Godot's compute shaders cannot use the tensor
+cores, which is what would make them much cheaper.
 
 ## Bodies share one solver (and only then collide)
 
@@ -355,8 +357,8 @@ set-up). What it took:
   (see "When garments blow up") blew the garments up before the substeps could show.
 
 - **Cost** (RTX 5070 Ti, the dress and vest, 3,857 cloth vertices, 8 iterations): the dance about
-  22 ms of GPU per tick (38-41 fps), the idle 19 (42), the walk 23 (36), the jog at its 10 substeps
-  42 (21 fps; spikes past 70 while a copy is held); the walking rig 25-29.
+  21 ms of GPU per tick (40 fps), the idle 18 (42), the walk 22 (39), the jog at its 10 substeps
+  40 (22 fps; spikes to 70 while a copy is held); the walking rig 23-28.
   The same garments twice as fine (8,081 vertices) dance at 43 ms (22 fps); see "Where the GPU time
   goes" above. Smaller collider triangles do not make detection cheaper: a proxy split to 4 cm
   edges (12,480 triangles) cost more in all (the body's copies and contact pairs).
