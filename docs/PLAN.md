@@ -2440,11 +2440,15 @@ is left recorded with its causes.
    and the body's copies (1.4) were not taken up; detection (1.8) is now about half the pair
    search and half its grid and incidence.
 
-**Exit**: the 8K garments dance at 30 fps with 5 iterations (33.1 ms of GPU a tick) or 6
-iterations at 4 substeps (31.1 ms), as clean as the shipped garments; at the character's default 8
-iterations x 5 substeps they take 42 ms (21 fps), 10 ms over, the rest spread over the network
-(its arithmetic), the contact gradient, detection and the body's copies. The shipped character's
-animations are as clean as in Phase 9 and 1-11 ms a tick cheaper (the jog the most, 50.8 -> 40.1).
+**Exit**: met with the lighter settings (the user's choice). The 8K garments dance at 30 fps with
+5 iterations (33.1 ms of GPU a tick) or 6 iterations at 4 substeps (31.1 ms), as clean as the
+shipped garments; at the character's default 8 iterations x 5 substeps they take 42 ms (21 fps),
+10 ms over, the rest spread over the network (its arithmetic), the contact gradient, detection and
+the body's copies. The shipped character's animations are as clean as in Phase 9 and 1-11 ms a
+tick cheaper (the jog the most, 50.8 -> 40.1).
+
+**Status**: complete. Manual checklist signed off 2026-12-26 (`docs/manual-tests/phase10.md`). Exit
+met at 8K with 5 iterations, or 6 iterations at 4 substeps; the character's default stays 8 x 5.
 
 ## Later: re-placing a garment that has crossed the body
 
