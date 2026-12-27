@@ -13,6 +13,12 @@
 //                                                         grabbing; not part of upstream NeDO)
 //        + sum_s 0.5 * k_s |x_i - x_j - r_s (x_k - x_j)|^2  stitches (upstream StitchEnergy,
 //                                                         ClothModel::stitches)
+//        + sum_e c_e / (2 dt) ((d_i - d_j) . u_e)^2        material damping (not upstream): a
+//                                                         dashpot along graph edge e = (i, j),
+//                                                         d = x - current a vertex's motion over
+//                                                         the step, u_e the edge's direction at
+//                                                         the step's start, c_e =
+//                                                         ClothModel::edge_damping[e]
 #pragma once
 
 #include <array>
@@ -83,9 +89,10 @@ enum EnergyTerm : int {
   kBodyFriction,
   kClothContact,
   kClothFriction,
-  kTetElasticity, // not one of upstream's 8 cloth terms (TetEnergy adds it on top)
-  kAttachment,    // attachment springs (not upstream)
-  kStitch,        // stitches (upstream StitchEnergy, on top of the base energy)
+  kTetElasticity,   // not one of upstream's 8 cloth terms (TetEnergy adds it on top)
+  kAttachment,      // attachment springs (not upstream)
+  kStitch,          // stitches (upstream StitchEnergy, on top of the base energy)
+  kMaterialDamping, // dashpots on the graph edges (ClothModel::edge_damping; not upstream)
   kTermCount
 };
 using EnergyTerms = std::array<double, kTermCount>;

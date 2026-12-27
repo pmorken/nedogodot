@@ -26,6 +26,29 @@ template <typename T> struct BodyTerms {
   Vec3T<T> slip_gradient;
 };
 
+// Material damping: calls f(i, j, c, rate, u) for each damped graph edge (i, j), u its unit direction
+// at the step's start, rate = (d_i - d_j) . u its stretch over the step (d = x - current). Edges of
+// zero length at the step's start are skipped.
+template <typename T, typename F>
+void for_each_edge_damper(const ClothModel &model, const std::vector<Vec3T<T>> &x, const std::vector<Vec3T<T>> &current,
+                          F &&f) {
+  for (size_t e = 0; e < model.edge_damping.size(); ++e) {
+    const T c = T(model.edge_damping[e]);
+    if (c == T(0)) {
+      continue;
+    }
+    const auto i = static_cast<size_t>(model.graph_edges[e][0]);
+    const auto j = static_cast<size_t>(model.graph_edges[e][1]);
+    const Vec3T<T> edge = current[i] - current[j];
+    const T len = length(edge);
+    if (!(len > T(0))) {
+      continue;
+    }
+    const Vec3T<T> u = edge / len;
+    f(i, j, c, dot((x[i] - current[i]) - (x[j] - current[j]), u), u);
+  }
+}
+
 template <typename T>
 BodyTerms<T> body_contact_terms(size_t i, const Vec3T<T> &x_i, const Vec3T<T> &current_i, const BodyPlanes &body,
                                 const PhysicsParams &params, T friction, T epsilon) {
@@ -140,6 +163,12 @@ void cloth_gradient(const ClothModel &model, const PhysicsParams &params, const 
     }
   }
 
+  for_each_edge_damper(model, x, current, [&](size_t i, size_t j, T c, T rate, const Vec3T<T> &u) {
+    const Vec3T<T> force = (c * rate / dt) * u;
+    gradient[i] += force;
+    gradient[j] -= force;
+  });
+
   // Stitches after the base energy, as upstream StitchEnergy adds them.
   for (size_t s = 0; s < model.stitches.size(); ++s) {
     const auto &[i, j, k] = model.stitches[s];
@@ -216,6 +245,9 @@ EnergyTerms cloth_energy(const ClothModel &model, const PhysicsParams &params, c
                        T(model.tet_lambda), true, false);
     terms[kTetElasticity] += static_cast<double>(e.value);
   }
+  for_each_edge_damper(model, x, current, [&](size_t, size_t, T c, T rate, const Vec3T<T> &) {
+    terms[kMaterialDamping] += static_cast<double>(c * rate * rate / (T(2) * T(params.dt)));
+  });
   if (attachments != nullptr) {
     for (size_t a = 0; a < attachments->size(); ++a) {
       const Vec3T<T> d = x[static_cast<size_t>(attachments->vertices[a])] - Vec3T<T>(attachments->targets[a]);

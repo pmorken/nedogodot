@@ -45,6 +45,10 @@ struct ClothModel {
   std::vector<std::array<int32_t, 2>> graph_edges;  // network graph (tet edges); empty: `edges`
   float tet_mu = 0.0F;                              // Lame parameters (lambda after the optional shift)
   float tet_lambda = 0.0F;
+  // Material damping (not upstream): a dashpot along each graph edge, its coefficient c (N s / m)
+  // here, one per graph edge (cloth_energy.h). Empty: none, and nothing else changes. Each body's
+  // own (build_tet_model, from TetMaterial::internal_damping), kept by merge_models.
+  std::vector<float> edge_damping;
   // Several bodies in one model (merge_tet_models): the body of each vertex. Empty: one body. Rest
   // exclusions (SolverConfig::rest_exclusion_radius) apply only within a body.
   std::vector<int32_t> component;

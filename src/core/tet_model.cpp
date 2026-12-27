@@ -72,6 +72,9 @@ Status build_tet_model(const std::vector<Vec3> &rest, const std::vector<std::arr
       material.poisson_ratio >= 0.5F) {
     return Status::error("tet model: Young's modulus must be positive and Poisson's ratio in (-1, 0.5)");
   }
+  if (!std::isfinite(material.internal_damping) || material.internal_damping < 0.0F) {
+    return Status::error("tet model: internal damping must be finite and not negative");
+  }
   double mu = 0.0;
   double lambda = 0.0;
   material.lame(mu, lambda);
@@ -180,6 +183,18 @@ Status build_tet_model(const std::vector<Vec3> &rest, const std::vector<std::arr
     model.rest_edge_length.push_back(length(rest[static_cast<size_t>(e[1])] - rest[static_cast<size_t>(e[0])]));
   }
   model.graph_edges = unique_edges(tets);
+  if (material.internal_damping > 0.0F) {
+    const double modulus = lambda + 2.0 * mu;
+    model.edge_damping.reserve(model.graph_edges.size());
+    for (const auto &e : model.graph_edges) {
+      const auto a = static_cast<size_t>(e[0]);
+      const auto b = static_cast<size_t>(e[1]);
+      const double rest_length = length(Vec3d(rest[b]) - Vec3d(rest[a]));
+      const double mass = 0.5 * (static_cast<double>(model.vertex_mass[a]) + static_cast<double>(model.vertex_mass[b]));
+      model.edge_damping.push_back(
+          static_cast<float>(2.0 * material.internal_damping * std::sqrt(modulus * rest_length * mass)));
+    }
+  }
 
   out = std::move(model);
   return {};
@@ -261,6 +276,8 @@ Status merge_models(const std::vector<const ClothModel *> &parts, ClothModel &ou
     }
     any_tets = any_tets || part->is_volumetric();
   }
+  const bool any_damping =
+      std::any_of(parts.begin(), parts.end(), [](const ClothModel *p) { return !p->edge_damping.empty(); });
   ClothModel merged;
   merged.material = (cloth_ref != nullptr ? cloth_ref : parts[0])->material;
   if (tet_ref != nullptr) {
@@ -322,6 +339,13 @@ Status merge_models(const std::vector<const ClothModel *> &parts, ClothModel &ou
         merged.face_tet.insert(merged.face_tet.end(), part.faces.size(), -1);
       }
       append_shifted(merged.graph_edges, part.network_edges(), shift);
+      if (any_damping) {
+        if (part.edge_damping.empty()) {
+          merged.edge_damping.insert(merged.edge_damping.end(), part.network_edges().size(), 0.0F);
+        } else {
+          append(merged.edge_damping, part.edge_damping);
+        }
+      }
     }
     merged.component.insert(merged.component.end(), part.vertex_count(), static_cast<int32_t>(k));
   }

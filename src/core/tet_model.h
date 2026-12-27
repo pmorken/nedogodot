@@ -21,6 +21,11 @@ struct TetMaterial {
   float friction = 0.6F;        // against colliders
   float cloth_friction = -1.0F; // self-contact; negative means "same as friction"
   bool lame_shift = true;       // lambda -> lambda + mu (Stable Neo-Hookean's rest-stable form)
+  // Damping ratio of the material (not upstream): each tet edge (a, b) gets a dashpot of
+  // coefficient c = 2 zeta sqrt(k m), k = (lambda + 2 mu) L its axial stiffness (lambda after the
+  // shift, L its rest length) and m = (m_a + m_b) / 2 (ClothModel::edge_damping). 0: none.
+  // TetOverrides::stiffness_scale does not change it.
+  float internal_damping = 0.0F;
 
   // Lame parameters in double, lambda including the shift (upstream TetMaterial.lame).
   void lame(double &mu, double &lambda) const;
@@ -47,6 +52,8 @@ Status build_tet_model(const std::vector<Vec3> &rest, const std::vector<std::arr
 // cloth stiffness (face areas scaled by tri_ke relative to the first cloth part's: stretching is
 // linear in (tri_ke, tri_ka) at a fixed ratio), but not in mu / lambda, tri_ka / tri_ke or
 // friction. With any tets, the network graph is each part's own (tet edges, cloth mesh edges).
+// Parts may differ in material damping (ClothModel::edge_damping: each edge keeps its own; with any
+// part damped, the undamped parts' graph edges get 0).
 // `vertex_offsets` and `tet_offsets` (optional) receive the first vertex and tet of each part.
 Status merge_models(const std::vector<const ClothModel *> &parts, ClothModel &out,
                     std::vector<size_t> *vertex_offsets = nullptr, std::vector<size_t> *tet_offsets = nullptr);
