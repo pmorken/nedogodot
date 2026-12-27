@@ -2454,89 +2454,103 @@ met at 8K with 5 iterations, or 6 iterations at 4 substeps; the character's defa
 
 The plan's "Later" notes put inelastic collisions first (the user's choice): bodies that land
 without bouncing, or bounce a set amount. Today how much a body bounces is not a setting. Implicit
-Euler loses some energy at each contact, but how much depends on the time step, the iterations, the
-contact stiffness and the convergence gate, and not on anything the user can set for that purpose.
-A soft ball dropped on the floor bounces back to a good part of its height (`soft_drop`: from
-0.55 m, apexes about 178 mm above its resting height, Phase 4 chunk 7), and a pile of soft bodies
-keeps jostling before it sleeps. This phase adds a contact damping term: a dissipation potential on
-the normal relative motion of each contact, lagged like friction, which gives a restitution setting
-per body and per collider.
+Euler loses some energy at each contact, but how much depends on the time step and the body's
+stiffness, not on anything the user can set for that purpose: a soft ball dropped 0.5 m onto the
+floor comes back up at 0.65 of its impact speed and is still wobbling 6 s later (chunk 1). The
+notes proposed a contact damper; chunk 1 found it cannot stop a soft ball bouncing (the bounce is
+stored in the ball's own deformation, not in the contact), and the phase was replanned around a
+damping of the material itself (the user's choice): soft bodies that lose energy as they deform,
+as rubber and foam do, so they land without bouncing, bounce a set amount, and stop wobbling.
 
 **Where things stand**
 - *Contact* is a cubic penalty on penetration within a radius (`contact_potential`: bodies against
-  colliders' per-vertex contact planes, 2 mm and 1,000 N/m by default; cloth and soft-body pairs,
-  VT and EE, within a solver), with smoothed Coulomb friction on the tangential relative
-  displacement over the step (`friction_work`; the collider surface's own motion in
-  `BodyPlanes::displacement`). The CPU (`cloth_energy.cpp`, `cloth_contact.h`) is the reference;
-  the GPU computes the same in `cloth_gradient.glsl` (bodies) and `contact_terms.glsl` (pairs).
-- *What damps a bounce now:* implicit Euler's own dissipation (more at larger steps), the fixed
-  iteration count (an unconverged step loses or gains energy), the convergence gate (at 0.25 the
-  ball's apexes are about 1 % lower, Phase 4 chunk 7) and sleep, which ends small bounces only once
-  every vertex is under 2 cm/s for half a second.
-- *Settings:* friction is a body's material (`friction`, `self_friction`), and bodies must match in
-  material to share a solver (`BodyGroup::settings_mismatch`). Colliders are Godot's own
-  `CollisionObject3D` shapes and `NedoSkinnedCollider3D`; Godot's `PhysicsMaterial` already has
-  `bounce` and `absorbent` for its rigid bodies.
+  colliders' per-vertex contact planes; cloth and soft-body pairs, VT and EE, within a solver),
+  with smoothed Coulomb friction on the tangential relative displacement over the step. A soft
+  body's elasticity is Stable Neo-Hookean on its tets (`tet_elasticity`); the network's graph runs
+  on the tet edges (`ClothModel::graph_edges`, on the GPU too). The CPU (`cloth_energy.cpp`) is the
+  reference; the GPU computes the same in `cloth_gradient.glsl` and its siblings.
+- *What damps a bounce now* (chunk 1): implicit Euler's own dissipation (the ball's restitution
+  0.53 at 3 substeps, 0.65 at 5, 0.76 at 10) and stiffness (0.53 at 1 MPa); iterations, the
+  convergence gate and the contact stiffness barely move it (0.64-0.65); sleep never comes, as
+  the ball keeps wobbling. `damping` (the solver's velocity damping) slows all motion, falling too.
+- *Settings:* a body's material (`friction`, `self_friction`) must match for bodies to share a
+  solver (`BodyGroup::settings_mismatch`).
 - *Constraints that stay:* with the damping off (the default), every trajectory is what it is today
   (the golden and kernel checks unchanged, bit for bit on the CPU), DAT's guarantee, the network's
   inputs (the term only adds to the gradient, as stitches and tets did: no retraining), and the GPU
   matching the CPU within the kernel checks' tolerance.
 
-**The term (to confirm in chunk 1)**: for each active contact, a quadratic in the normal part of the
-relative displacement over the step, `d / (2 dt) (n . delta)^2` (delta: a body vertex's motion less
-the collider surface's, or a pair's weighted corner motions), whose gradient is the dashpot force
-`d (n . delta) / dt` along the normal. Its normal and its damping coefficient `d` are taken at the
-step's start, as friction lags its load, so the energy is smooth in x within a step. `d` scales with
-the contact's stiffness and mass at that state (a damping ratio `zeta`: `d = 2 zeta sqrt(k m)`, k
-the penalty's slope at the lagged penetration, m the vertex's or pair's mass), so one setting means
-the same on a light cloth and a heavy soft body. It damps approach and separation alike. It can only
-remove energy, so the setting runs from today's bounce (0) down to none; a bouncier contact than
-implicit Euler gives is out of reach. Contacts that begin within a step are damped from the next
-step (at 300 Hz a few milliseconds).
+**The term** (chunk 1's prototype): a dashpot along each tet edge (the graph edges),
+`c / (2 dt) ((delta_i - delta_j) . e)^2`, delta a vertex's motion over the step and e the edge's
+direction at the step's start, so it damps how fast the body deforms and not its rigid motion
+(translation exactly, rotation to first order). `c = 2 zeta sqrt(k m)`: `zeta` the setting (a
+damping ratio), k the edge's axial stiffness `(lambda + 2 mu) L`, m its vertices' mean mass, so one
+setting means the same at any stiffness, size and density. Its gradient is the dashpot force
+`c (delta_ij . e) / dt` along the edge. It damps a body's wobble in the air as well as its impacts,
+as a lossy material does. Cloth is left out: it bounces little already (0.11 off a sphere).
 
 **Deliverables**
-- A measure of restitution (`measure/bounce.gd`): bodies dropped onto the floor and onto each other
-  (the soft ball and box at two stiffnesses, a cloth onto a sphere, a ball onto a resting ball), the
-  ratio of rebound to impact speed of the centroid, at several drop heights, time steps, iteration
-  counts and gate settings, with the damping off and at several settings; the time to sleep.
-- The damping term on the CPU, for collider contacts and pairs, with finite-difference checks of its
-  gradient, and on the GPU, matching the CPU within the kernel checks' tolerance.
-- The setting: `contact_damping` on `NedoCloth3D` and `NedoSoftBody3D` (part of the material: bodies
-  sharing a solver must match, as for friction), and a per-collider factor read from the collision
-  object's `PhysicsMaterial` (`absorbent`, or `bounce`; chosen in chunk 1 from how Godot combines
-  them) and a property on `NedoSkinnedCollider3D`. A table in the user notes of the restitution each
-  setting gives; if chunk 1 finds the mapping steady across sizes, stiffness and drop heights, a
-  `bounce` setting (the restitution itself) instead.
-- Rigs: `soft_drop` with keys for the damping, and a rig of balls dropped side by side at different
-  settings onto the floor and onto bouncy and absorbent colliders.
+- `measure/bounce.gd` (chunk 1): soft bodies dropped onto the floor and onto each other, a sheet
+  onto a sphere; per bounce the restitution (from the centroid's apexes), the time to settle and to
+  sleep, at several drop heights, stiffnesses, time steps, iteration counts and gate settings.
+- The material damping on the CPU, with finite-difference checks of its gradient, and on the GPU,
+  matching the CPU within the kernel checks' tolerance.
+- The setting: `internal_damping` on `NedoSoftBody3D` (part of the material: bodies sharing a solver
+  must match, as for friction; the material presets may get values of their own), and a table in
+  the user notes of the restitution, settle and sleep time each value gives.
+- Rigs: `soft_drop` with keys for the damping, and a rig of soft bodies dropped side by side at
+  different settings.
 - User notes: a section on bounce, what the setting does and doesn't do.
 
-**Automated tests**: unit: the term's gradient against finite differences (collider contacts, VT and
-EE pairs, a moving collider), zero damping leaving the gradient bit for bit unchanged, and a ball's
-rebound falling monotonically with the setting; the GPU kernel checks extended to a damped variant
-(bodies and pairs) against the CPU; GPU suite: a soft ball at full damping does not rebound above a
-few millimetres and sleeps sooner than undamped; settings mismatch splits a group.
+**Automated tests**: unit: the term's gradient against finite differences, zero damping leaving the
+gradient bit for bit unchanged, no force under rigid translation, and a ball's rebound falling
+monotonically with the setting; the GPU kernel checks extended to a damped variant against the CPU;
+GPU suite: a soft ball at high damping does not rebound above a few millimetres and sleeps sooner
+than undamped; a damping mismatch splits a group.
 
 **Manual tests / rigs**: the new rig and `soft_drop` (bounce, settle, a pile coming to rest); the
 existing rigs and the character unchanged with the damping off.
 
-**Exit**: a soft ball dropped on the floor can be set to land without bouncing (rebound under 5 % of
-its impact speed) or to bounce a chosen amount between that and today's (within the user notes'
-table across drop heights), against the floor and against another body; damped piles sleep sooner;
-with the damping off nothing changes (golden and kernel checks, the character's measures); the term
-costs under 3 % of a tick on the GPU.
+**Exit**: a soft ball dropped on the floor can be set to land without bouncing (no apex above
+3 mm) or to bounce a chosen amount between that and today's (within the user notes' table across
+drop heights and stiffness); damped bodies and piles settle and sleep sooner; with the damping off
+nothing changes (golden and kernel checks, the character's measures); the term costs under 3 % of a
+tick on the GPU.
 
 **Chunks** (one checklist section each in `docs/manual-tests/phase11.md`)
 1. Measure: `measure/bounce.gd`, today's restitution and how the time step, iterations, gate and
    stiffness move it; how close the gate and sleep already come to "no bounce"; the term's form
-   confirmed (lagged coefficient, mass and stiffness scaling, approach and separation) with a CPU
-   prototype on the ball; the setting's name and range, and how colliders' `PhysicsMaterial`
-   combines with it, chosen.
-2. CPU: the term in `cloth_energy` and `cloth_contact` (collider contacts and pairs), the material
-   field and the group match, unit tests.
-3. GPU: the term in `cloth_gradient.glsl` and `contact_terms.glsl` (the lagged coefficients in a
-   buffer filled at the step's start), kernel checks against the CPU, its cost.
-4. The settings on the nodes and colliders, the rigs, the user notes' table.
+   confirmed with a CPU prototype on the ball; the setting's name and range chosen.
+   *Done:* `measure/bounce.gd` (windowed; case labels as arguments, `cpu` for the CPU backend).
+   Restitution is the square root of each apex of the centroid over the one before, above its
+   resting height (the centroid's fastest rise over its fastest fall read the wobble of a ball in
+   contact as rebound). Today, GPU, the soft ball (radius 0.15 m, default material) from 0.5 m:
+   0.65, 0.70, 0.72 for its first three bounces, a 214 mm first apex, still moving at 6 s, never
+   asleep; from 0.25 m 0.69, from 1 m 0.58 (faster impacts lose more); 30 kPa 0.60, 300 kPa 0.61
+   (asleep at 3.3 s), 1 MPa 0.53; 3 substeps 0.53, 10 substeps 0.76 (implicit Euler's own loss);
+   5 iterations 0.61, 20 0.65; gate 0 0.65, 0.5 0.64; collider stiffness 1e5 (the soft body's
+   default is 1e4) 0.64; the box 0.50 (asleep at 4.5 s); a sheet onto a sphere 0.11 (cloth hardly
+   bounces); a ball onto a resting ball 0.39, but the upper ball rolls off, so its heights mislead.
+   The CPU agrees within 0.01. So neither the gate nor sleep comes near "no bounce", and nothing a
+   user sets for it moves it far. The prototypes (CPU, an environment variable each, not kept):
+   *a contact damper* (the plan's: `c = 2 zeta sqrt(k' m)` on the normal relative motion of each
+   collider contact, k' the penalty's slope at the penetration) takes the ball from 0.65 to 0.57 at
+   zeta 5 and levels off at 0.24-0.27 from 20 up (a 30 mm apex): the vertices in contact are at rest
+   while the ball's body compresses and springs back, so a damper on them only holds them down as
+   the ball lifts off. *A material damper* (the term above): restitution 0.62 at 0.02, 0.54 at 0.1,
+   0.42 at 0.3 (settled at 1.4 s, asleep 1.9 s), 0.22 at 1 (one bounce, a 24 mm apex; asleep 1.2 s),
+   none at 3 or 10 (settled 0.5 s, asleep 1.0 s); at 0.3 it is 0.44 from 0.25 m and 0.39 from 1 m,
+   0.44 at 300 kPa and 1 MPa, the box 0.30; with the contact damper on top it adds nothing. Damped
+   bodies converge sooner: the gate ends their steps after 2-4 iterations where the undamped ball
+   runs 9. The setting: `internal_damping` (a damping ratio, 0 by default; `damping` is taken by the
+   solver's velocity damping), 0-10 in the inspector; a table rather than a `bounce` setting, as
+   the same value gives 0.30-0.44 across shapes. Per-collider absorbency left out (the user's
+   choice: alone it only gets a ball down to about 0.25).
+2. CPU: the term in `cloth_energy` (gradient and energy), the material field and the group match,
+   unit tests.
+3. GPU: the term on the GPU (the tet edges and their lagged directions), kernel checks against the
+   CPU, its cost.
+4. The setting on `NedoSoftBody3D` (and the presets), the rigs, the user notes' table.
 5. Exit: the measurements, the user notes.
 
 ## Later: re-placing a garment that has crossed the body
@@ -2562,8 +2576,9 @@ garment looks worse than one that visibly jumps back, so:
 
 ## Later: inelastic contact, compression and fracture
 
-Inelastic contact is taken up in Phase 11; compression and fracture are not scheduled. Notes for a
-future phase. None of it is in upstream's code. Each is a new energy or
+Inelastic contact is taken up in Phase 11, as a damping of soft bodies' material (a contact damper
+cannot stop a soft ball bouncing: Phase 11 chunk 1); compression and fracture are not scheduled.
+Notes for a future phase. None of it is in upstream's code. Each is a new energy or
 a topology change; the learned optimizer only proposes steps on the energy we hand it, so new
 energies need no retraining (as tets and stitches showed), though fine-tuning against them becomes
 possible with upstream's self-supervised training (see "Upstream sync").
