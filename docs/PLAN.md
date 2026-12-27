@@ -2573,6 +2573,25 @@ tick on the GPU.
    sets them until chunk 4.
 3. GPU: the term on the GPU (the tet edges and their lagged directions), kernel checks against the
    CPU, its cost.
+   *Done:* no kernel of its own: the per-vertex gather (`cloth_gradient.glsl`) adds, last, the
+   dashpot forces of the vertex's damped edges from a per-vertex list (`DamperGather`: its
+   neighbours ascending, each with its edge's coefficient; built with the model's buffers, empty
+   and unbound when undamped). Each edge's force is computed at both ends from the edge's own
+   orientation and negated at its second vertex, so each end adds what the CPU adds; the CPU's
+   term moved after the stitches, and its mirror (`gather_dampers`) reproduces `cloth_gradient`
+   bit for bit. A first version gave each edge a kernel and two gradient slots, like the stitches:
+   the kernel was cheap (about 1 % of a substep) but the gather's extra slots cost more (2.2K ball:
+   0.10 to 0.16-0.18 ms a substep), 3.4-3.9 % of a substep on a 5K ball, over budget; computing
+   each edge twice in the gather, its vertex's own positions loaded once, costs less. Kernel
+   checks: a damped variant of the tet check (its step start drifted from x), within tolerance at
+   every size (error 1.1e-4 to 2.2e-4, tolerance 6e-4 to 9e-4). Cost (a ball resting on the
+   floor, damping 1 against 0, the gate off so both run 15 iterations; the setting set by an
+   uncommitted probe): 2.2K vertices 12.41 to 12.72 ms a tick (+2.5 %, the gather 0.11 to 0.17 ms
+   a substep), 4.9K +0.5 to 2.5 %, 9.3K within noise. With the gate on, a resting damped ball's
+   steps often end after 1 iteration where the undamped ball runs 13-15. Found on the way: with
+   dispatch profiling on, an undamped 5K or 9K ball stalls once it reaches the floor (the
+   damped one does not, and nothing else changes for undamped bodies, so it predates this phase;
+   not investigated).
 4. The setting on `NedoSoftBody3D` (and the presets), the rigs, the user notes' table.
 5. Exit: the measurements, the user notes.
 
