@@ -51,3 +51,18 @@ extension is loaded.
 | 3 | Run `godot --path project -s res://measure/character.gd` (windowed), then with `-- Idle`, `-- Walk` and `-- Jog_Fwd`. | Dance rows about 21, 18 and 13 ms; idle about 18, walk about 22, the jog about 40; counts 0 but the jog's (41 body crossings and 1 held at its worst sample, as in chunk 2). | ✅ |
 | 4 | Run `godot --path project -s res://measure/character_walk.gd` (windowed). | Five rows, body, garments and self 0; GPU about 23 ms at 1.06 m/s, about 28 at 1.59. | ✅ |
 | 5 | Run `python tools/check.py` (editor closed). | Every step ok. | ✅ |
+
+## Chunk 4: exit
+
+No solver changes: `measure/character_profile.gd` now prints the worst crossings, and its
+iterations argument takes effect (the character overrode it before). The 8K garments reach 30 fps
+with fewer iterations; at the default they stay at about 42 ms.
+
+| # | Step | Expected | Pass? |
+|---|------|----------|-------|
+| 1 | Run `godot --path project -s res://measure/character_profile.gd -- Dance 8 0 res://scratch/g8k/` (windowed). | GPU about 42-44 ms a tick; "iterations run 8.0"; "worst crossings: body 0, garments 0, self 0; held 0". | |
+| 2 | The same with `-- Dance 5 0 res://scratch/g8k/`, then `-- Dance 6 0 res://scratch/g8k/ 4`. | GPU about 33 and 31 ms a tick (30 fps); "iterations run" 5.0 and 6.0; crossings 0 and held 0 in both. | |
+| 3 | The same with `-- Dance 8 0 -` (the shipped garments). | GPU about 21 ms; crossings 0 and held 0. | |
+| 4 | Open **Character Dress** and watch each animation (**A**) for a minute. | As in chunk 3: GPU about 21, 18, 22 and 40 ms; counts 0 and held 0 but the jog's moments; nothing re-placed. | |
+| 5 | Read "Where the GPU time goes" and the character's **Cost** in `docs/user-notes.md`. | They match what you saw, and say how to reach 30 fps at 8K. | |
+| 6 | Run `python tools/check.py` (editor closed). | Every step ok. | |

@@ -2422,6 +2422,29 @@ is left recorded with its causes.
    stage holds it (the network 2.7 ms a substep, the contact gradient 1.8, detection 1.8, the
    body's copies 1.4, DAT 0.6).
 4. Exit: the measurements, the user notes.
+   *Done:* the code is chunk 3's. `measure/character_profile.gd` now gives the worst crossings and
+   held copies of its unprofiled sample (every 10 ticks, as `measure/character.gd`), and passes its
+   iterations through the character's `solver` (since Phase 9 the character set each animation's
+   iterations as it started it, so the argument had no effect; the records above were made with
+   `measure/character.gd`, which set it, and are unaffected). The dance over 60 s (RTX 5070 Ti),
+   GPU ms a tick and worst crossings (body, garments, self; held): the 8K garments (8,081
+   vertices) at the default 8 iterations x 5 substeps 42.0 (20.8 fps), 0 0 0, 0; at 5 iterations
+   33.1 (just under 33.3), 0 0 0, 0; at 6 iterations x 4 substeps 31.1, 0 0 0, 0; the shipped
+   garments (3,857) at 8 x 5 21.0, 0 0 0, 0. Over 5 s: 8K at 6 x 5 37.2; the 8K idle 37.4 and
+   walk 44.4, clean. 8K is as clean as 3.9K at every setting tried. Against Phase 8's figures, GPU
+   ms a tick: the 8K dance 48.8 -> 42-43.6, the shipped dance 24.5 -> 20.9, idle 19.6 -> 18.1, walk
+   26.4 -> 21.8, the jog 50.8 -> 40.1, the walking rig 29-36 -> 23.4-27.8, all as clean as in
+   Phase 9 (chunk 3's measures). What is left at the default setting (8.4 ms a substep, 6.7 the
+   target): no one stage holds it. The network (2.7 ms) is its multiply-adds at about a third of
+   the FP32 peak, which Godot's shaders cannot take to the tensor cores; the contact gradient (1.8)
+   and the body's copies (1.4) were not taken up; detection (1.8) is now about half the pair
+   search and half its grid and incidence.
+
+**Exit**: the 8K garments dance at 30 fps with 5 iterations (33.1 ms of GPU a tick) or 6
+iterations at 4 substeps (31.1 ms), as clean as the shipped garments; at the character's default 8
+iterations x 5 substeps they take 42 ms (21 fps), 10 ms over, the rest spread over the network
+(its arithmetic), the contact gradient, detection and the body's copies. The shipped character's
+animations are as clean as in Phase 9 and 1-11 ms a tick cheaper (the jog the most, 50.8 -> 40.1).
 
 ## Later: re-placing a garment that has crossed the body
 

@@ -74,9 +74,11 @@ grid's cells are sized by the cloth; a body's triangles larger than the cloth's 
 they overlap rather than enlarging every cell (before Phase 10 they did, and each edge tested 5,500
 candidates to find 27 pairs: 2.5 ms of an 8K substep). A 1.5-2 cm `query_radius` costs the same
 (smaller ones detect more often, larger ones find more pairs); 6 iterations, or 4 or 3 substeps a
-tick, save less than their share, as detection runs more often. The network's layers run at
-about a third of the GPU's 32-bit arithmetic peak; Godot's compute shaders cannot use the tensor
-cores, which is what would make them much cheaper.
+tick, save less than their share, as detection runs more often. Still, for 30 fps at 8K: the dance
+at 5 iterations takes 33.1 ms a tick, at 6 iterations and 4 substeps 31.1, both as clean as the
+default (set them in `NedoCharacter.solver`, which applies each animation's when it starts). The
+network's layers run at about a third of the GPU's 32-bit arithmetic peak; Godot's compute
+shaders cannot use the tensor cores, which is what would make them much cheaper.
 
 ## Bodies share one solver (and only then collide)
 
@@ -359,8 +361,9 @@ set-up). What it took:
 - **Cost** (RTX 5070 Ti, the dress and vest, 3,857 cloth vertices, 8 iterations): the dance about
   21 ms of GPU per tick (40 fps), the idle 18 (42), the walk 22 (39), the jog at its 10 substeps
   40 (22 fps; spikes to 70 while a copy is held); the walking rig 23-28.
-  The same garments twice as fine (8,081 vertices) dance at 43 ms (22 fps); see "Where the GPU time
-  goes" above. Smaller collider triangles do not make detection cheaper: a proxy split to 4 cm
+  The same garments twice as fine (8,081 vertices) dance at 42 ms (21 fps), as clean; 33 ms at 5
+  iterations, 31 at 6 iterations and 4 substeps (30 fps); see "Where the GPU time goes" above.
+  Smaller collider triangles do not make detection cheaper: a proxy split to 4 cm
   edges (12,480 triangles) cost more in all (the body's copies and contact pairs).
 
 ### When garments blow up
