@@ -2473,8 +2473,10 @@ as rubber and foam do, so they land without bouncing, bounce a set amount, and s
   0.53 at 3 substeps, 0.65 at 5, 0.76 at 10) and stiffness (0.53 at 1 MPa); iterations, the
   convergence gate and the contact stiffness barely move it (0.64-0.65); sleep never comes, as
   the ball keeps wobbling. `damping` (the solver's velocity damping) slows all motion, falling too.
-- *Settings:* a body's material (`friction`, `self_friction`) must match for bodies to share a
-  solver (`BodyGroup::settings_mismatch`).
+- *Settings:* a body's material (`friction`, `self_friction`, Poisson's ratio) must match for bodies
+  to share a solver (`BodyGroup::settings_mismatch`), and only bodies sharing a solver collide; a
+  body's stiffness need not (each tet carries its own weight, `tet_weight`, kept by
+  `merge_tet_models`).
 - *Constraints that stay:* with the damping off (the default), every trajectory is what it is today
   (the golden and kernel checks unchanged, bit for bit on the CPU), DAT's guarantee, the network's
   inputs (the term only adds to the gradient, as stitches and tets did: no retraining), and the GPU
@@ -2488,6 +2490,10 @@ damping ratio), k the edge's axial stiffness `(lambda + 2 mu) L`, m its vertices
 setting means the same at any stiffness, size and density. Its gradient is the dashpot force
 `c (delta_ij . e) / dt` along the edge. It damps a body's wobble in the air as well as its impacts,
 as a lossy material does. Cloth is left out: it bounces little already (0.11 off a sphere).
+Each edge carries its own `c`, worked out from its body's setting, stiffness and masses when the
+model is built (`ClothModel::edge_damping`, one per graph edge, empty with no damping) and kept by
+`merge_tet_models`, as `tet_weight` is: so bodies with different damping share a solver and collide
+(a damped ball lands on an undamped one), and the setting is not part of the group match.
 
 **Deliverables**
 - `measure/bounce.gd` (chunk 1): soft bodies dropped onto the floor and onto each other, a sheet
@@ -2495,9 +2501,9 @@ as a lossy material does. Cloth is left out: it bounces little already (0.11 off
   sleep, at several drop heights, stiffnesses, time steps, iteration counts and gate settings.
 - The material damping on the CPU, with finite-difference checks of its gradient, and on the GPU,
   matching the CPU within the kernel checks' tolerance.
-- The setting: `internal_damping` on `NedoSoftBody3D` (part of the material: bodies sharing a solver
-  must match, as for friction; the material presets may get values of their own), and a table in
-  the user notes of the restitution, settle and sleep time each value gives.
+- The setting: `internal_damping` on `NedoSoftBody3D` (per body; bodies with different values share
+  a solver; the material presets may get values of their own), and a table in the user notes of
+  the restitution, settle and sleep time each value gives.
 - Rigs: `soft_drop` with keys for the damping, and a rig of soft bodies dropped side by side at
   different settings.
 - User notes: a section on bounce, what the setting does and doesn't do.
@@ -2506,7 +2512,8 @@ as a lossy material does. Cloth is left out: it bounces little already (0.11 off
 gradient bit for bit unchanged, no force under rigid translation, and a ball's rebound falling
 monotonically with the setting; the GPU kernel checks extended to a damped variant against the CPU;
 GPU suite: a soft ball at high damping does not rebound above a few millimetres and sleeps sooner
-than undamped; a damping mismatch splits a group.
+than undamped; bodies with different damping share a solver, and a damped ball dropped onto an
+undamped one lands on it.
 
 **Manual tests / rigs**: the new rig and `soft_drop` (bounce, settle, a pile coming to rest); the
 existing rigs and the character unchanged with the damping off.
@@ -2546,8 +2553,8 @@ tick on the GPU.
    solver's velocity damping), 0-10 in the inspector; a table rather than a `bounce` setting, as
    the same value gives 0.30-0.44 across shapes. Per-collider absorbency left out (the user's
    choice: alone it only gets a ball down to about 0.25).
-2. CPU: the term in `cloth_energy` (gradient and energy), the material field and the group match,
-   unit tests.
+2. CPU: the term in `cloth_energy` (gradient and energy), the per-edge coefficients built with the
+   model and kept when models merge, unit tests.
 3. GPU: the term on the GPU (the tet edges and their lagged directions), kernel checks against the
    CPU, its cost.
 4. The setting on `NedoSoftBody3D` (and the presets), the rigs, the user notes' table.
