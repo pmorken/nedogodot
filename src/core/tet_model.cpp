@@ -278,6 +278,8 @@ Status merge_models(const std::vector<const ClothModel *> &parts, ClothModel &ou
   }
   const bool any_damping =
       std::any_of(parts.begin(), parts.end(), [](const ClothModel *p) { return !p->edge_damping.empty(); });
+  const bool any_contact_damping =
+      std::any_of(parts.begin(), parts.end(), [](const ClothModel *p) { return !p->contact_damping.empty(); });
   ClothModel merged;
   merged.material = (cloth_ref != nullptr ? cloth_ref : parts[0])->material;
   if (tet_ref != nullptr) {
@@ -348,6 +350,13 @@ Status merge_models(const std::vector<const ClothModel *> &parts, ClothModel &ou
       }
     }
     merged.component.insert(merged.component.end(), part.vertex_count(), static_cast<int32_t>(k));
+    if (any_contact_damping) {
+      if (part.contact_damping.empty()) {
+        merged.contact_damping.insert(merged.contact_damping.end(), part.vertex_count(), 0.0F);
+      } else {
+        append(merged.contact_damping, part.contact_damping);
+      }
+    }
   }
   out = std::move(merged);
   return {};

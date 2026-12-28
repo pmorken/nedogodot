@@ -49,6 +49,10 @@ struct ClothModel {
   // here, one per graph edge (cloth_energy.h). Empty: none, and nothing else changes. Each body's
   // own (build_tet_model, from TetMaterial::internal_damping), kept by merge_models.
   std::vector<float> edge_damping;
+  // Contact damping (not upstream): a damping ratio on each vertex's collider contacts' normal
+  // motion (cloth_energy.h), one per vertex. Empty: none, and nothing else changes. Each body's own
+  // (NedoDeformable3D::collider_damping, set by its group), kept by merge_models.
+  std::vector<float> contact_damping;
   // Several bodies in one model (merge_tet_models): the body of each vertex. Empty: one body. Rest
   // exclusions (SolverConfig::rest_exclusion_radius) apply only within a body.
   std::vector<int32_t> component;

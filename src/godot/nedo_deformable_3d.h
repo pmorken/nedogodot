@@ -163,9 +163,10 @@ public:
   [[nodiscard]] float get_collider_stiffness() const { return physics_.body_contact_stiffness; }
   // A damping ratio on collider contacts' motion along the contact normal (0, the default: none).
   // Takes out the bounce off the collider's penalty spring that stiff, heavily damped soft bodies
-  // keep (internal_damping takes out the body's own).
+  // keep (internal_damping takes out the body's own). Per body (ClothModel::contact_damping): bodies
+  // with different values share a solver and collide as usual.
   void set_collider_damping(float v);
-  [[nodiscard]] float get_collider_damping() const { return physics_.body_contact_damping; }
+  [[nodiscard]] float get_collider_damping() const { return collider_damping_; }
   void set_contact_stiffness(float v);
   [[nodiscard]] float get_contact_stiffness() const { return physics_.cloth_contact_stiffness; }
   void set_query_radius(float v);
@@ -355,6 +356,9 @@ protected:
   // Applies a rebuilt model with the same topology to the running solver (state kept), or to the
   // model the group will build with.
   void replace_running_model(const nedo::ClothModel &model);
+  // The running group takes up a change to this body's part of the merged model (or, if it cannot,
+  // the body regroups, keeping its state).
+  void running_model_changed();
   // A solver setting changed: applied to the running solver, or the body moves to another group,
   // at the next use.
   void settings_changed();
@@ -366,6 +370,7 @@ protected:
   PackedInt32Array pinned_vertices_;
   nedo::PhysicsParams physics_;
   nedo::SolverConfig config_;
+  float collider_damping_ = 0.0F; // per body: the group fills ClothModel::contact_damping with it
 
   // Built by the subclass in build_model.
   nedo::ClothModel model_;

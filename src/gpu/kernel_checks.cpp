@@ -449,7 +449,8 @@ std::vector<Vec3d> widen(const std::vector<Vec3> &v) {
   return out;
 }
 
-// With `contact_damping`, the collider contacts' dampers too (the step's start drifted from x).
+// With `contact_damping`, the collider contacts' dampers too (the step's start drifted from x): a
+// ratio per vertex, up to twice `contact_damping`, a quarter of the vertices undamped.
 CheckResult check_cloth_gradient(Device &device, uint32_t vertex_count, bool with_body, float friction,
                                  std::mt19937 &rng, float contact_damping = 0.0F) {
   CheckResult result;
@@ -484,7 +485,13 @@ CheckResult check_cloth_gradient(Device &device, uint32_t vertex_count, bool wit
   }
   PhysicsParams params;
   params.external_acceleration = {0.5F, 0.0F, 2.0F};
-  params.body_contact_damping = contact_damping;
+  if (contact_damping > 0.0F) {
+    std::uniform_real_distribution<float> ratio(0.0F, 2.0F * contact_damping);
+    model.contact_damping.resize(n);
+    for (size_t v = 0; v < n; ++v) {
+      model.contact_damping[v] = v % 4 == 3 ? 0.0F : ratio(rng);
+    }
+  }
   const BodyPlanes planes = with_body ? random_contacts(x, 2, params, rng) : BodyPlanes{};
   const BodyPlanes *body = with_body ? &planes : nullptr;
 

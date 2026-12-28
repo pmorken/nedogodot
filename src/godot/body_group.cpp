@@ -320,7 +320,6 @@ PackedStringArray BodyGroup::settings_mismatch(const NedoDeformable3D *a, const 
   differ("contact_stiffness", a->physics_.cloth_contact_stiffness, b->physics_.cloth_contact_stiffness);
   differ("collider_radius", a->physics_.body_contact_radius, b->physics_.body_contact_radius);
   differ("collider_stiffness", a->physics_.body_contact_stiffness, b->physics_.body_contact_stiffness);
-  differ("collider_damping", a->physics_.body_contact_damping, b->physics_.body_contact_damping);
   differ("gravity_scale", a->gravity_scale_, b->gravity_scale_);
   differ("external_acceleration", a->external_acceleration_, b->external_acceleration_);
   differ("inertia_scale", a->inertia_scale_, b->inertia_scale_);
@@ -473,7 +472,7 @@ void BodyGroup::set_full_state(const nedo::SolverState &state) {
 
 bool BodyGroup::merge_models(nedo::ClothModel &out, std::vector<size_t> &offsets) const {
   // Compliant pins (pin_stiffness > 0) are springs, not the solver's hard pins; hard surface
-  // attachments are.
+  // attachments are. Each member's collider_damping goes into its vertices' contact damping.
   std::vector<nedo::ClothModel> repinned;
   repinned.reserve(members_.size());
   std::vector<const nedo::ClothModel *> parts;
@@ -481,12 +480,18 @@ bool BodyGroup::merge_models(nedo::ClothModel &out, std::vector<size_t> &offsets
   for (const NedoDeformable3D *member : members_) {
     const std::vector<uint8_t> hard = member->hard_attached();
     const bool any_hard = std::any_of(hard.begin(), hard.end(), [](uint8_t h) { return h != 0; });
-    if (member->pin_stiffness_ > 0.0F || any_hard) {
+    const bool repin = member->pin_stiffness_ > 0.0F || any_hard;
+    if (repin || member->collider_damping_ > 0.0F) {
       repinned.push_back(member->model_);
-      std::vector<uint8_t> &pinned = repinned.back().pinned;
-      pinned.resize(hard.size(), 0);
-      for (size_t v = 0; v < pinned.size(); ++v) {
-        pinned[v] = static_cast<uint8_t>((member->pin_stiffness_ > 0.0F ? 0 : pinned[v]) | hard[v]);
+      if (repin) {
+        std::vector<uint8_t> &pinned = repinned.back().pinned;
+        pinned.resize(hard.size(), 0);
+        for (size_t v = 0; v < pinned.size(); ++v) {
+          pinned[v] = static_cast<uint8_t>((member->pin_stiffness_ > 0.0F ? 0 : pinned[v]) | hard[v]);
+        }
+      }
+      if (member->collider_damping_ > 0.0F) {
+        repinned.back().contact_damping.assign(member->model_.vertex_count(), member->collider_damping_);
       }
       parts.push_back(&repinned.back());
     } else {

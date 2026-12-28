@@ -27,25 +27,32 @@ func test_collider_damping_stops_a_stiff_ball_bouncing_off_the_contact() -> void
 	check(_lowest_y(damped) > -0.002, "sank into the floor: %f" % _lowest_y(damped))
 
 
-func test_collider_damping_is_part_of_the_solver_match() -> void:
-	# Like collider_stiffness, a solver setting: bodies with different values get solvers of their
-	# own, keeping their state; the same value shares again. Negative values become 0.
-	var a := _make_ball(0.1, 4, 0.5)
-	var b := _make_ball(0.1, 4, 0.5)
-	b.position.x = 0.5
-	add_to_tree(a)
-	add_to_tree(b)
-	check(a.simulate_steps(5), a.get_last_error())
-	check_eq(a.get_last_step_stats().get("group_bodies", 0), 2, "shared")
-	var fallen := b.get_simulated_positions()
-	b.collider_damping = 3.0
-	check_eq(b.collider_damping, 3.0, "collider_damping")
-	check(a.simulate_steps(0) and b.simulate_steps(0), "regroup")
-	check_eq(a.get_last_step_stats().get("group_bodies", 0), 1, "a alone")
-	check_eq(b.get_last_step_stats().get("group_bodies", 0), 1, "b alone")
-	check(b.get_simulated_positions()[0].is_equal_approx(fallen[0]), "b kept its position")
-	a.collider_damping = 3.0
-	check(a.simulate_steps(0), a.get_last_error())
-	check_eq(a.get_last_step_stats().get("group_bodies", 0), 2, "shared again")
-	a.collider_damping = -1.0
-	check_eq(a.collider_damping, 0.0, "negative collider_damping clamps to 0")
+func test_mixed_collider_damping_shares_a_solver_and_is_set_live() -> void:
+	# Per body, like internal_damping: a ball with collider_damping dropped onto an undamped one
+	# resting on the floor shares its solver and lands on it. Changes on a running body keep its
+	# state and its solver; negative values become 0.
+	_add_floor()
+	var lower := _make_ball(0.1, 4, 0.1)
+	var upper := _make_ball(0.1, 4, 0.33)
+	upper.collider_damping = 3.0
+	check_eq(upper.collider_damping, 3.0, "collider_damping")
+	add_to_tree(lower)
+	add_to_tree(upper)
+	check(lower.simulate_steps(1), lower.get_last_error())
+	check_eq(lower.get_last_step_stats().get("group_bodies", 0), 2, "mixed values share a solver")
+	for i in 3:  # 0.6 s
+		check(upper.simulate_steps(60), upper.get_last_error())
+	var gap := _centroid(upper).y - _centroid(lower).y
+	check(
+		gap > 0.18 and gap < 0.21,
+		"the damped ball should rest on the undamped one: centres %f apart" % gap
+	)
+
+	var before := lower.get_simulated_positions()
+	lower.collider_damping = 10.0
+	upper.collider_damping = -1.0
+	check_eq(upper.collider_damping, 0.0, "negative collider_damping clamps to 0")
+	check(lower.simulate_steps(0), lower.get_last_error())
+	check_eq(lower.get_simulated_positions(), before, "a change keeps the simulation")
+	check(lower.simulate_steps(1), lower.get_last_error())
+	check_eq(lower.get_last_step_stats().get("group_bodies", 0), 2, "still one solver")

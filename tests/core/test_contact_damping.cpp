@@ -1,5 +1,5 @@
 // Contact damping (Phase 11 chunk 6): a dashpot on each collider contact's normal motion
-// (PhysicsParams::body_contact_damping).
+// (ClothModel::contact_damping, a ratio per vertex).
 #include <algorithm>
 #include <cmath>
 #include <random>
@@ -70,6 +70,14 @@ Contact random_contact(const ClothModel &model, const PhysicsParams &params) {
   return c;
 }
 
+// `model` with every vertex's contact damping ratio `zeta` (0: none, the field left empty).
+ClothModel damped(ClothModel model, float zeta) {
+  if (zeta > 0.0F) {
+    model.contact_damping.assign(model.vertex_count(), zeta);
+  }
+  return model;
+}
+
 const NetworkWeights &weights() {
   static const NetworkWeights w = [] {
     TensorArchive archive;
@@ -96,9 +104,9 @@ double rebound(float collider_damping) {
   material.internal_damping = 10.0F;
   ClothModel model;
   REQUIRE(build_tet_model(mesh.vertices, mesh.tets, {}, material, model).ok());
+  model = damped(model, collider_damping);
   PhysicsParams physics;
   physics.body_contact_stiffness = 1.0e4F;
-  physics.body_contact_damping = collider_damping;
   SolverConfig config;
   config.iterations = 15;
   config.self_collision = false;
@@ -146,23 +154,26 @@ TEST_CASE("contact damping: without it the gradient and energy are unchanged, wi
   const EnergyTerms plain_terms = cloth_energy(model, params, c.x, c.current, c.current, &c.planes);
   CHECK(plain_terms[kContactDamping] == 0.0);
 
-  PhysicsParams damped = params;
-  damped.body_contact_damping = 2.0F;
+  // Damped vertices but every third (each vertex its own ratio).
+  ClothModel some = damped(model, 2.0F);
+  for (size_t v = 0; v < some.contact_damping.size(); v += 3) {
+    some.contact_damping[v] = 0.0F;
+  }
   std::vector<Vec3d> with;
-  cloth_gradient(model, damped, c.x, c.current, c.current, &c.planes, with);
-  const EnergyTerms damped_terms = cloth_energy(model, damped, c.x, c.current, c.current, &c.planes);
+  cloth_gradient(some, params, c.x, c.current, c.current, &c.planes, with);
+  const EnergyTerms damped_terms = cloth_energy(some, params, c.x, c.current, c.current, &c.planes);
   CHECK(damped_terms[kContactDamping] > 0.0);
   for (int t = 0; t < kTermCount; ++t) {
     if (t != kContactDamping) {
       CHECK(damped_terms[t] == plain_terms[t]); // the other terms as they were
     }
   }
-  // Only vertices in contact feel it, and only along their contact's normal.
+  // Only damped vertices in contact feel it, and only along their contact's normal.
   int touched = 0;
   for (size_t v = 0; v < with.size(); ++v) {
     const Vec3d extra = with[v] - plain[v];
     const double gap = dot(c.x[v] - Vec3d(c.planes.points[v]), Vec3d(c.planes.normals[v]));
-    if (gap >= static_cast<double>(params.body_contact_radius)) {
+    if (gap >= static_cast<double>(params.body_contact_radius) || some.contact_damping[v] == 0.0F) {
       CHECK(length(extra) == 0.0);
       continue;
     }
@@ -177,17 +188,19 @@ TEST_CASE("contact damping gradient is the energy's, its coefficient lagged (dou
   // friction's load). x fixed, the energy's dependence on the step's start is the damping's alone
   // (frictionless, the inertia's target given apart), and holds the coefficient fixed: so the
   // damping's gradient in x is minus the energy's derivative in the step's start.
-  const ClothModel model = box_model(small_box(), 0.0F);
+  const ClothModel off = box_model(small_box(), 0.0F);
+  // Ratios 1-4 across the vertices.
+  ClothModel model = damped(off, 1.0F);
+  for (size_t v = 0; v < model.contact_damping.size(); ++v) {
+    model.contact_damping[v] = 1.0F + static_cast<float>(v % 4);
+  }
   PhysicsParams params;
   params.body_contact_stiffness = 1.0e4F;
-  params.body_contact_damping = 3.0F;
   const Contact c = random_contact(model, params);
-  PhysicsParams off = params;
-  off.body_contact_damping = 0.0F;
   std::vector<Vec3d> with;
   std::vector<Vec3d> without;
   cloth_gradient(model, params, c.x, c.current, c.current, &c.planes, with);
-  cloth_gradient(model, off, c.x, c.current, c.current, &c.planes, without);
+  cloth_gradient(off, params, c.x, c.current, c.current, &c.planes, without);
   double scale = 0.0;
   for (size_t v = 0; v < with.size(); ++v) {
     scale = std::max(scale, length(with[v] - without[v]));
@@ -209,7 +222,7 @@ TEST_CASE("contact damping gradient is the energy's, its coefficient lagged (dou
   }
   CHECK(worst <= 1e-6 * scale);
 
-  // The coefficient: c = 2 zeta sqrt(k' m), k' = 2 k p / radius.
+  // The coefficient: c = 2 zeta sqrt(k' m), k' = 2 k p / radius, zeta the vertex's own.
   for (size_t v = 0; v < c.x.size(); ++v) {
     const Vec3d n(c.planes.normals[v]);
     const double gap = dot(c.x[v] - Vec3d(c.planes.points[v]), n);
@@ -218,7 +231,7 @@ TEST_CASE("contact damping gradient is the energy's, its coefficient lagged (dou
       continue;
     }
     const double slope = 2.0 * params.body_contact_stiffness * (radius - gap) / radius;
-    const double coefficient = 2.0 * 3.0 * std::sqrt(slope * model.vertex_mass[v]);
+    const double coefficient = 2.0 * model.contact_damping[v] * std::sqrt(slope * model.vertex_mass[v]);
     const double normal_motion = dot(c.x[v] - c.current[v] - Vec3d(c.planes.displacement[v]), n);
     const Vec3d expected = (coefficient * normal_motion / params.dt) * n;
     CHECK(length(with[v] - without[v] - expected) <= 1e-9 * std::max(1.0, length(expected)));
@@ -226,17 +239,15 @@ TEST_CASE("contact damping gradient is the energy's, its coefficient lagged (dou
 }
 
 TEST_CASE("contact damping resists motion against the collider, not motion with it") {
-  const ClothModel model = box_model(small_box(), 0.6F);
+  const ClothModel off = box_model(small_box(), 0.6F);
+  const ClothModel model = damped(off, 2.0F);
   PhysicsParams params;
   params.body_contact_stiffness = 1.0e4F;
-  params.body_contact_damping = 2.0F;
   Contact c = random_contact(model, params);
-  PhysicsParams off = params;
-  off.body_contact_damping = 0.0F;
   std::vector<Vec3d> with;
   std::vector<Vec3d> without;
   cloth_gradient(model, params, c.x, c.current, c.current, &c.planes, with);
-  cloth_gradient(model, off, c.x, c.current, c.current, &c.planes, without);
+  cloth_gradient(off, params, c.x, c.current, c.current, &c.planes, without);
   double work = 0.0;
   for (size_t v = 0; v < with.size(); ++v) {
     work += dot(with[v] - without[v], c.x[v] - c.current[v] - Vec3d(c.planes.displacement[v]));
@@ -250,11 +261,30 @@ TEST_CASE("contact damping resists motion against the collider, not motion with 
     c.x[v] = c.current[v] + Vec3d(c.planes.displacement[v]) + (slide - dot(slide, n) * n);
   }
   cloth_gradient(model, params, c.x, c.current, c.current, &c.planes, with);
-  cloth_gradient(model, off, c.x, c.current, c.current, &c.planes, without);
+  cloth_gradient(off, params, c.x, c.current, c.current, &c.planes, without);
   for (size_t v = 0; v < with.size(); ++v) {
     CHECK(length(with[v] - without[v]) <= 1e-5); // the planes' float rounding (1 um normal: 0.03)
   }
   CHECK(cloth_energy(model, params, c.x, c.current, c.current, &c.planes)[kContactDamping] <= 1e-15);
+}
+
+TEST_CASE("merge_models keeps each part's contact damping, 0 for undamped parts") {
+  const TetMesh mesh = small_box();
+  const ClothModel plain = box_model(mesh, 0.6F);
+  const ClothModel a = damped(plain, 3.0F);
+  const ClothModel b = damped(plain, 10.0F);
+  ClothModel merged;
+  std::vector<size_t> offsets;
+  REQUIRE(merge_models({&a, &plain, &b}, merged, &offsets).ok());
+  const size_t n = plain.vertex_count();
+  REQUIRE(merged.contact_damping.size() == 3 * n);
+  for (size_t v = 0; v < n; ++v) {
+    CHECK(merged.contact_damping[offsets[0] + v] == 3.0F);
+    CHECK(merged.contact_damping[offsets[1] + v] == 0.0F);
+    CHECK(merged.contact_damping[offsets[2] + v] == 10.0F);
+  }
+  REQUIRE(merge_models({&plain, &plain}, merged).ok());
+  CHECK(merged.contact_damping.empty()); // none damped: none
 }
 
 TEST_CASE("contact damping stops a stiff, damped ball bouncing off the floor's contact") {

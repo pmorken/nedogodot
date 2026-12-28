@@ -276,6 +276,11 @@ ClothBuffers ClothBuffers::upload(Device &device, const ClothModel &model) {
   out.has_dampers = !dampers.empty();
   out.damper_offsets = Buffer::from_ints(device, dampers.offsets);
   out.damper_entries = Buffer::from_ints(device, dampers.entries);
+  out.has_contact_damping =
+      std::any_of(model.contact_damping.begin(), model.contact_damping.end(), [](float zeta) { return zeta > 0.0F; });
+  if (out.has_contact_damping) {
+    out.contact_damping = Buffer::from_floats(device, model.contact_damping);
+  }
   return out;
 }
 

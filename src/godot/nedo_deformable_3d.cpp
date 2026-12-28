@@ -319,6 +319,10 @@ void NedoDeformable3D::keep_state_for_rebuild() {
 
 void NedoDeformable3D::replace_running_model(const nedo::ClothModel &model) {
   model_ = model;
+  running_model_changed();
+}
+
+void NedoDeformable3D::running_model_changed() {
   if (!is_running()) {
     return; // joined, not built yet: the group builds with it
   }
@@ -1308,8 +1312,8 @@ void NedoDeformable3D::set_collider_stiffness(float v) {
 }
 
 void NedoDeformable3D::set_collider_damping(float v) {
-  physics_.body_contact_damping = std::isfinite(v) ? std::max(v, 0.0F) : 0.0F;
-  settings_changed();
+  collider_damping_ = std::isfinite(v) ? std::max(v, 0.0F) : 0.0F;
+  running_model_changed(); // the state is kept
 }
 
 void NedoDeformable3D::set_contact_stiffness(float v) {

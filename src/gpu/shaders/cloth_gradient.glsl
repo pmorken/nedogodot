@@ -1,6 +1,6 @@
 #version 450
 // Per-vertex gradient of the incremental potential: inertia, gravity and external acceleration,
-// body contact, its damping (when body_damping > 0) and lagged friction against the per-vertex
+// body contact, its damping (when has_contact_damping, per vertex) and lagged friction against the per-vertex
 // collider planes, then the vertex's
 // stretching / bending element slots summed in the CPU's order, and (when has_contacts) its cloth
 // self-contact sum (contact_gather.glsl). Attachment springs add k (x - target) after body contact
@@ -29,6 +29,7 @@ layout(set = 0, binding = 12, std430) restrict readonly buffer AttachSlot { int 
 layout(set = 0, binding = 13, std430) restrict readonly buffer AttachData { vec4 attach_data[]; };
 layout(set = 0, binding = 14, std430) restrict readonly buffer DamperOffsets { int damper_offsets[]; };
 layout(set = 0, binding = 15, std430) restrict readonly buffer DamperEntries { ivec2 damper_entries[]; };
+layout(set = 0, binding = 16, std430) restrict readonly buffer ContactDamping { float contact_damping[]; };
 
 layout(push_constant, std430) uniform Params {
 	uint vertex_count;
@@ -45,7 +46,7 @@ layout(push_constant, std430) uniform Params {
 	uint has_contacts;
 	uint has_attachments;
 	uint has_dampers;
-	float body_damping; // contact damping ratio (PhysicsParams::body_contact_damping)
+	uint has_contact_damping; // contact_damping holds each vertex's ratio (ClothModel::contact_damping)
 	uint pad;
 }
 params;
@@ -65,6 +66,7 @@ void main() {
 		vec3 contact = vec3(0.0);
 		vec3 slip = vec3(0.0);
 		vec3 ci = LOAD3(current, i);
+		float zeta = params.has_contact_damping != 0u ? contact_damping[i] : 0.0;
 		for (uint s = 0u; s < params.body_shapes; ++s) {
 			uint idx = i * params.body_shapes + s;
 			vec3 normal = LOAD3(body_normals, idx);
@@ -77,10 +79,10 @@ void main() {
 				// losing ~3 digits in friction's smoothing region.
 				precise vec3 relative = (xi - ci) - LOAD3(body_displacement, idx);
 				slip += friction_gradient(relative, normal, params.friction * load, params.friction_epsilon);
-				if (params.body_damping > 0.0) {
+				if (zeta > 0.0) {
 					// c = 2 zeta sqrt(k' m), k' = 2 k p / radius the penalty's slope, held fixed.
 					float slope = 2.0 * params.body_stiffness * ((params.body_radius - gap) / params.body_radius);
-					float c = 2.0 * params.body_damping * sqrt(slope * mass);
+					float c = 2.0 * zeta * sqrt(slope * mass);
 					float normal_motion = dot(relative, normal);
 					contact += (c * normal_motion / params.dt) * normal;
 				}

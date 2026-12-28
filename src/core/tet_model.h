@@ -53,7 +53,8 @@ Status build_tet_model(const std::vector<Vec3> &rest, const std::vector<std::arr
 // linear in (tri_ke, tri_ka) at a fixed ratio), but not in mu / lambda, tri_ka / tri_ke or
 // friction. With any tets, the network graph is each part's own (tet edges, cloth mesh edges).
 // Parts may differ in material damping (ClothModel::edge_damping: each edge keeps its own; with any
-// part damped, the undamped parts' graph edges get 0).
+// part damped, the undamped parts' graph edges get 0) and in contact damping
+// (ClothModel::contact_damping, likewise per vertex).
 // `vertex_offsets` and `tet_offsets` (optional) receive the first vertex and tet of each part.
 Status merge_models(const std::vector<const ClothModel *> &parts, ClothModel &out,
                     std::vector<size_t> *vertex_offsets = nullptr, std::vector<size_t> *tet_offsets = nullptr);

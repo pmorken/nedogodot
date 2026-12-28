@@ -52,9 +52,8 @@ void for_each_edge_damper(const ClothModel &model, const std::vector<Vec3T<T>> &
 
 template <typename T>
 BodyTerms<T> body_contact_terms(size_t i, const Vec3T<T> &x_i, const Vec3T<T> &current_i, const BodyPlanes &body,
-                                const PhysicsParams &params, T friction, T epsilon, T mass) {
+                                const PhysicsParams &params, T friction, T epsilon, T mass, T zeta) {
   BodyTerms<T> out;
-  const T zeta = T(params.body_contact_damping);
   for (size_t s = 0; s < body.shapes; ++s) {
     const size_t idx = i * body.shapes + s;
     const Vec3T<T> normal(body.normals[idx]);
@@ -101,7 +100,8 @@ void cloth_gradient(const ClothModel &model, const PhysicsParams &params, const 
     g.y += T(params.gravity) * mass;
     g -= mass * Vec3T<T>(params.external_acceleration);
     if (body != nullptr && body->shapes > 0) {
-      const BodyTerms<T> bt = body_contact_terms(i, x[i], current[i], *body, params, friction, epsilon, mass);
+      const BodyTerms<T> bt = body_contact_terms(i, x[i], current[i], *body, params, friction, epsilon, mass,
+                                                 T(model.contact_damping.empty() ? 0.0F : model.contact_damping[i]));
       g += bt.contact_gradient + bt.slip_gradient;
     }
     gradient[i] = g;
@@ -210,7 +210,8 @@ EnergyTerms cloth_energy(const ClothModel &model, const PhysicsParams &params, c
     terms[kGravity] += static_cast<double>(T(params.gravity) * mass * x[i].y -
                                            mass * dot(Vec3T<T>(params.external_acceleration), x[i]));
     if (body != nullptr && body->shapes > 0) {
-      const BodyTerms<T> bt = body_contact_terms(i, x[i], current[i], *body, params, friction, epsilon, mass);
+      const BodyTerms<T> bt = body_contact_terms(i, x[i], current[i], *body, params, friction, epsilon, mass,
+                                                 T(model.contact_damping.empty() ? 0.0F : model.contact_damping[i]));
       terms[kBodyContact] += static_cast<double>(bt.energy);
       terms[kBodyFriction] += static_cast<double>(bt.work);
       terms[kContactDamping] += static_cast<double>(bt.damping);
