@@ -726,6 +726,8 @@ freely hanging cloth a little faster, 2026-12-05 handles cloth landing on collid
   energy each time it is squashed or wobbles; see "Soft bodies: bounce and internal_damping" below.
 - **Contact:** the floor and other colliders push with `collider_stiffness` per vertex (10000 by
   default for soft bodies); heavy or coarse bodies press further in, so raise it if they sink.
+  `collider_damping` (0 by default) damps that push, for stiff bodies that bounce off it (see
+  "Stiff bodies" below).
 - **Cost:** on the GPU (the default) a small body (100-700 vertices) takes about 7.5 ms of GPU
   time per physics tick at 5 substeps x 15 iterations, nearly independent of its size, plus about
   2 ms of CPU; several bodies add up. On the CPU (or without a RenderingDevice) the same bodies
@@ -776,22 +778,43 @@ exactly:
   15 s, and at 0.3 they settle at 9.4 s without sleeping by 15 s. (Balls that roll off the heap
   keep rolling a while: the damping does not slow rolling.)
 
-**Stiff bodies: raise `collider_stiffness` too.** A heavily damped body hits the floor almost
-rigid, and then bounces off the contact itself: colliders push with a spring
-(`collider_stiffness`, 10000 by default for soft bodies), which no setting damps. Raising the damping
-further then makes it worse, not better. A stiffer contact fixes it: at `collider_stiffness`
-100000 the 1 MPa ball lands without bouncing at 10 (0.15 at 3), and the box and the Soft Rubber
-ball at 3; a softer contact (3000) bounces more (0.33 at 3 for the 1 MPa ball). More iterations
-hardly help (0.26 -> 0.24 at 40). The Rubber preset (1 MPa and Poisson 0.45, stiffer still) hops
-35-50 mm at 3 or 10 with the default contact and about 12 mm at 100000. `rigs/soft_bounce.tscn`
-switches the contact with C.
+**Stiff bodies: damp the contact too.** A heavily damped body hits the floor almost rigid, and
+then bounces off the contact itself: colliders push with a spring (`collider_stiffness`, 10000 by
+default for soft bodies). Raising internal_damping further then makes it worse, not better (more
+iterations hardly help: 0.26 -> 0.24 at 40). `collider_damping` (a damping ratio, 0 by default, 0
+to 10 in the inspector or more) adds a dashpot to each vertex's contact with a collider, resisting
+its motion towards or away from the collider (not sliding along it, which is friction's). 10 is
+the value to start from:
+
+| 30 cm ball, from 0.5 m | collider_damping 0 | 1 | 3 | 10 | 30 |
+|---|---|---|---|---|---|
+| 1 MPa, internal_damping 3 | 0.25 (31 mm) | 0.20 | 0.14 | no bounce | no bounce |
+| 1 MPa, internal_damping 10 | 0.26 (35 mm) | | 0.10 | no bounce | |
+| Rubber preset, internal_damping 3 | 35-50 mm | | | no bounce | |
+| Rubber preset, internal_damping 10 | 35-50 mm | | | 5 mm | no bounce |
+
+At 10 the 1 MPa ball lands from 1 m without bouncing too, the 30 cm box at internal_damping 3 as
+well, and the 1 MPa ball at 3 falls asleep at 0.9 s instead of 1.4 s. Soft bodies that the material
+damping already stops (Soft Rubber at 3) are unchanged. It takes energy out of every contact, so
+less damped bodies bounce less too: at collider_damping 10 the undamped Soft Rubber ball keeps 0.44
+(0.65 without), 0.23 at internal_damping 0.3 (0.41) and a 6 mm hop at 1 (22 mm); the table above
+is at 0. Alone it cannot stop a soft body bouncing, as its bounce is stored in the body's own
+squash. A pile at internal_damping 3 settles at 2.9-3.2 s with it (3.7-4.2 s without); when the
+pile falls asleep varies from run to run (5.5-10.7 s, with or without). It costs nothing
+measurable on the GPU, and nothing when 0.
+
+A stiffer contact works too: at `collider_stiffness` 100000 the 1 MPa ball lands without bouncing
+at 10 (0.15 at 3), and the box and the Soft Rubber ball at 3, but the Rubber preset still hops
+about 12 mm; a softer contact (3000) bounces more (0.33 at 3 for the 1 MPa ball). Both are solver
+settings: bodies share a solver (and collide with each other) only with the same values.
+`rigs/soft_bounce.tscn` steps the collider stiffness with C and the collider damping with K.
 
 Choosing a value:
 - **0**: as before (lively, keeps bouncing; never sleeps on its own in the 6 s above).
 - **0.1 to 0.3**: a rubber ball, a few bounces that die out in 2 to 3 s.
 - **1**: one small hop, then still. A good default for "squishy but not bouncy".
 - **3**: a soft body (up to about 100 kPa) lands and stays (no apex above 3 mm). For boxes and
-  stiffer bodies, raise `collider_stiffness` to 100000 as well (above), rather than the damping.
+  stiffer bodies, set `collider_damping` to 10 as well (above), rather than raising this.
   Up to 3 the damped body's steps converge sooner than an undamped one's (6-7 iterations a substep
   while it moves, against 9); at 10 a little later (11).
 
@@ -799,6 +822,6 @@ It does not change how soft the body looks at rest or how far it sags, only how 
 its shape: a heavily damped body springs back from a squeeze slowly, like foam. It damps the
 body's own wobble, not its fall: for air drag use `damping` (which bodies must share to share a
 solver). Bodies with different internal_damping share a solver and collide as usual. Changing it
-on a running body takes effect at once, keeping the body's state. It costs about 2.5 % of a tick on the GPU for a small ball, and nothing when 0.
-The material presets leave it as it is. `rigs/soft_bounce.tscn` drops five balls side by side at
-0, 0.3, 1, 3 and 10.
+on a running body takes effect at once, keeping the body's state. It costs about 2.5 % of a tick
+on the GPU for a small ball, and nothing when 0. The material presets leave it as it is.
+`rigs/soft_bounce.tscn` drops five balls side by side at 0, 0.3, 1, 3 and 10.

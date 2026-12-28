@@ -64,3 +64,18 @@ The exit's measurements, the stiff-body advice in the user notes, and C (collide
 | 4 | Optional: run `godot --path project -s res://measure/bounce.gd -- pile` (windowed, about a minute). | The undamped pile is still moving at 15 s (settle 15.00s, asleep -); damped 1 and 3 settle in under 5 s and sleep (about 11 s and 5.5 s). | |
 | 5 | Optional: run `godot --path project -s res://measure/character.gd`. | The dance about 21 ms a tick at 8 iterations, all crossings 0, as in Phase 10. | |
 | 6 | Read "Stiff bodies: raise `collider_stiffness` too" in `docs/user-notes.md`, and chunk 5, the exit and the status of Phase 11 in `docs/PLAN.md`. | They match what you saw; the exit is met with the stiffer contact for stiff bodies. | |
+
+## Chunk 6: contact damping
+
+`collider_damping` (a damper on each collider contact's normal motion), K in `soft_bounce`, the
+`contact damped` measure cases.
+
+| # | Step | Expected | Pass? |
+|---|------|----------|-------|
+| 1 | Run `rigs/soft_bounce.tscn`, press P twice (Rubber) and let the balls settle. | As in chunk 5: the damping 3 and 10 balls hop a few centimetres (labels about 35-50 mm). | |
+| 2 | Press K (the HUD reads collider damping 10). | They drop again; the damping 3 and 10 balls land without bouncing (0-1 mm); the others bounce much less than in step 1 (the undamped one about 17 mm instead of about 140). Nothing passes into the floor. | |
+| 3 | Press K again (30). | All five 0-7 mm. Press K again to go back to 0. | |
+| 4 | Press P back to Soft Rubber, then K (10). | The damping 3 and 10 balls land as before (0-3 mm); the undamped one now bounces about 85 mm instead of about 210, damping 1 about 6 mm instead of 22. | |
+| 5 | Select a soft body in the editor (e.g. in `rigs/soft_drop.tscn`). | `collider_damping` under Contact, 0 by default, 0-10 on the slider (higher typed in). | |
+| 6 | Optional: run `godot --path project -s res://measure/bounce.gd -- "contact damped"` (windowed, a few minutes). | The 1 MPa ball at internal_damping 3: about 0.20 / 0.14 at collider_damping 1 / 3, no bounce at 10 and 30; the box and Rubber at 3 no bounce at 10; Rubber at 10 about 5 mm at 10 and none at 30; the undamped ball about 0.44. | |
+| 7 | Read "Stiff bodies: damp the contact too" in `docs/user-notes.md`, and chunk 6, the exit and the status of Phase 11 in `docs/PLAN.md`. | They match what you saw. | |

@@ -2621,8 +2621,8 @@ tick on the GPU.
    none at 3), 3e3 makes it worse (0.37 at 10), 40 iterations hardly help (0.24). The Rubber preset
    (Poisson 0.45 too) still hops about 12 mm at 1e5. So stiff bodies need the stiffer contact as
    well, which the user notes say and `soft_bounce` shows (C); a contact damper (chunk 1's first
-   prototype, useless while the body itself bounced) would address this regime and is left for a
-   later phase. *Piles:* six balls (four on the floor, two dropped onto them; one solver), 15 s:
+   prototype, useless while the body itself bounced) would address this regime: added as chunk 6
+   (the user's choice). *Piles:* six balls (four on the floor, two dropped onto them; one solver), 15 s:
    undamped still moving at 15 s, 0.3 settled at 9.4 s (not asleep by 15), 1 settled 4.7 s and
    asleep 10.9 s, 3 settled 4.2 s and asleep 5.5 s (balls rolling off the heap set the times;
    every substep runs all 15 iterations while the heap is awake). *Off:* the golden, kernel and
@@ -2632,14 +2632,51 @@ tick on the GPU.
    crossings, 1 held, as in Phases 9 and 10). *Cost:* chunk 3's, 2.5 % of a tick at 2.2K vertices,
    within noise at 9.3K, nothing when off. The table and the stiff-body advice are in the user
    notes.
+6. Contact damping (added after the exit, the user's choice): stiff, heavily damped bodies bounce
+   off the collider's penalty spring (chunk 5). A dashpot on each collider contact's normal motion,
+   `c / (2 dt) (r . n)^2`, r the vertex's motion over the step relative to the collider's
+   (`BodyPlanes::displacement`), n the contact plane's normal; `c = 2 zeta sqrt(k' m)`, k' the
+   penalty's slope at the penetration (`2 k p / radius`) and m the vertex's mass, so it fades to
+   nothing as the contact opens (no pull as the body lifts off). The coefficient is held fixed in
+   the gradient, as friction's load is (chunk 1's prototype). A solver setting, as
+   `collider_stiffness` (part of the group match); on the CPU and in the GPU's per-vertex gather;
+   unit tests, a kernel check, node tests on both backends; `bounce.gd`'s cases, a key in
+   `soft_bounce`, the user notes.
+   *Done:* `PhysicsParams::body_contact_damping`, `NedoDeformable3D.collider_damping` (Contact
+   group, 0-10 in the inspector or greater; negative or non-finite values become 0; a change
+   regroups, keeping the state). `cloth_energy` reports it as `kContactDamping`; on the GPU,
+   `cloth_gradient.glsl` adds it after each contact's penalty, from a push constant (the old
+   padding): no buffer, no kernel. Off (0, the default) its branch is skipped, so nothing changes
+   bit for bit. Unit tests (`test_contact_damping.cpp`): off, the energy and gradient unchanged;
+   on, a term of its own, along each contact's normal only and only for vertices in contact; its
+   gradient minus the energy's derivative in the step's start (where the lagged coefficient is
+   constant) and the formula; positive work, and no force on a vertex moving or sliding with its
+   collider; a CPU ball (0.1 m, 1 MPa, internal_damping 10, from 0.2 m) rising 20 mm above its
+   radius without, 11 mm at 1, 1 mm at 3, never above it at 10. Kernel check: a damped variant of
+   the body contact check (error 1.9e-6 to 7.8e-6, tolerance 1.8e-5 to 2.9e-5). Node tests
+   (`test_collider_damping.gd`, the soft body tests' helpers moved to `soft_body_case.gd`, as
+   `test_soft_body.gd` had reached gdlint's 20 public methods; a GPU twin): a Rubber ball at
+   internal_damping 10 rebounds 27-29 mm without and 0.3 mm at 10 on both backends, not sinking;
+   a differing value separates the solvers and keeps the state, the same value shares again,
+   negative clamps. Measured (`bounce.gd`'s `contact damped` cases, GPU, the 30 cm ball from
+   0.5 m): the 1 MPa ball at internal_damping 3 0.25 / 0.20 / 0.14 / none / none at collider_damping
+   0 / 1 / 3 / 10 / 30 (asleep 1.42 s against 0.93 s at 10); at internal_damping 10 0.10 at 3 and
+   none at 10, from 1 m too; the box at 3 none at 10; the Rubber preset at internal_damping 3 none
+   at 10, at 10 5 mm at 10 and none at 30 (asleep 1.2 s); Soft Rubber at 3 unchanged. It damps
+   less damped bodies' bounce too (collider_damping 10: undamped 0.65 to 0.44, 0.3 0.41 to 0.23, 1
+   0.21 to 0.11), so the user notes' table is at 0, and alone it still cannot stop a soft ball (as
+   chunk 1). A pile at internal_damping 3 settles at 2.9-3.2 s with it against 3.7-4.2 s without;
+   its sleep time varies between runs (5.5-10.7 s, with or without). Cost: within noise at 0.7K,
+   2.2K and 4.9K vertices (a resting ball, the gate off, 10 against 0).
 
-**Exit**: met, with the contact raised for stiff bodies. A soft ball (up to about 100 kPa) lands
-without bouncing at internal_damping 3 from every drop height tried, and bounces a chosen amount
-below that (0.1-1, the user notes' table, within a few hundredths across heights and stiffness up
-to 100 kPa); boxes and stiffer bodies also need `collider_stiffness` 1e5 (the 1 MPa ball at 10).
-Damped bodies settle and sleep sooner (the ball 1-3 s instead of never; a pile 5.5 s at 3, never
-undamped). With the damping off nothing changes (golden and kernel checks, the character's
-measures as in Phase 10). The term costs 2.5 % of a tick on the GPU at its worst.
+**Exit**: met. A soft ball (up to about 100 kPa) lands without bouncing at internal_damping 3
+from every drop height tried, and bounces a chosen amount below that (0.1-1, the user notes'
+table, within a few hundredths across heights and stiffness up to 100 kPa); boxes and stiffer
+bodies also need `collider_damping` 10 (30 for the Rubber preset at internal_damping 10), or
+`collider_stiffness` 1e5. Damped bodies settle and sleep sooner (the ball 1-3 s instead of never;
+a pile 5.5 s at 3, never undamped). With the damping off nothing changes (golden and kernel
+checks, the character's measures as in Phase 10). The material damping costs 2.5 % of a tick on
+the GPU at its worst, the contact damping nothing measurable.
 
 **Status**: exit met; awaiting the manual checklist (`docs/manual-tests/phase11.md`).
 
@@ -2668,9 +2705,8 @@ garment looks worse than one that visibly jumps back, so:
 
 Inelastic contact is taken up in Phase 11, as a damping of soft bodies' material (a contact damper
 cannot stop a soft ball bouncing: Phase 11 chunk 1); compression and fracture are not scheduled.
-Left from Phase 11: stiff, heavily damped bodies bounce off the collider's penalty spring (chunk 5);
-a stiffer contact removes it, and a contact damper (chunk 1's prototype) would too, for bodies
-whose own bounce the material damping has already taken out.
+Stiff, heavily damped bodies bouncing off the collider's penalty spring (found in Phase 11 chunk 5)
+was taken up in chunk 6 as `collider_damping`.
 Notes for a future phase. None of it is in upstream's code. Each is a new energy or
 a topology change; the learned optimizer only proposes steps on the energy we hand it, so new
 energies need no retraining (as tets and stitches showed), though fine-tuning against them becomes
