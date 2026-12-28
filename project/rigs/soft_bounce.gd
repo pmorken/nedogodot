@@ -4,12 +4,14 @@ extends NedoRig
 ## rebound (its centroid's highest rise after its deepest point, above where it is now: read it
 ## once the ball has settled) and whether it sleeps; the labels lie on the floor in front of the
 ## balls. They share one solver (they never touch), so the HUD lists one of them, with the preset
-## and drop height. H steps the drop height, P the material preset.
+## and drop height. H steps the drop height, P the material preset, C the collider stiffness
+## (10000, the soft body default, or 100000: stiff, damped bodies bounce off a soft contact).
 
 const HELP := (
 	"Space: drop again | H: drop height 0.25 / 0.5 / 1 m | P: preset Soft Rubber / Gel / Rubber"
-	+ " / Foam"
+	+ " / Foam | C: collider stiffness 10000 / 100000"
 )
+const CONTACT := [1.0e4, 1.0e5]
 const DAMPING := [0.0, 0.3, 1.0, 3.0, 10.0]
 const SPACING := 0.6
 const RADIUS := 0.15
@@ -26,6 +28,7 @@ var _balls: Array[NedoSoftBody3D] = []
 var _hud: NedoClothHud
 var _height := 0
 var _preset := 0
+var _contact := 0
 
 
 func _ready() -> void:
@@ -63,11 +66,15 @@ func _ready() -> void:
 func _drop() -> void:
 	for ball in _balls:
 		ball.material_preset = PRESETS[_preset]
+		ball.collider_stiffness = CONTACT[_contact]
 		ball.position.y = HEIGHTS[_height] + RADIUS
 		ball.reset_simulation()
 		ball.set_meta("low", INF)
 		ball.set_meta("apex", -INF)
-	_hud.help_text = "%s, dropped from %s m\n%s" % [PRESET_NAMES[_preset], HEIGHTS[_height], HELP]
+	_hud.help_text = (
+		"%s, dropped from %s m, collider stiffness %d\n%s"
+		% [PRESET_NAMES[_preset], HEIGHTS[_height], CONTACT[_contact], HELP]
+	)
 
 
 func _process(_delta: float) -> void:
@@ -110,4 +117,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			_drop()
 		KEY_P:
 			_preset = (_preset + 1) % PRESETS.size()
+			_drop()
+		KEY_C:
+			_contact = (_contact + 1) % CONTACT.size()
 			_drop()

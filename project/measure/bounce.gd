@@ -4,8 +4,10 @@ extends SceneTree
 ## stepped with real frames: per bounce, the restitution (the square root of the centroid's apex
 ## over the one before, both above its resting height: rebound over impact speed), the first apex,
 ## and when the body settles (its mean vertex speed stays under 2 cm/s) and falls asleep. The
-## `damped` cases (Phase 11 chunk 4) give the user notes' table of internal_damping. `run` is the
-## mean of the iterations run per substep while the body is awake.
+## `damped` cases (Phase 11 chunk 4) give the user notes' table of internal_damping; the `pile`
+## cases (six balls in one heap, 15 s: settle and sleep are the whole pile's) and the `stiff
+## contact` / `soft contact` ones (collider_stiffness against stiff, damped bodies) the exit's. `run`
+## is the mean of the iterations run per substep while the body is awake.
 ##   godot --path project -s res://measure/bounce.gd [-- <case label prefix>...] [cpu] (windowed:
 ##   GPU; every case by default, else those whose label starts with one of the prefixes)
 
@@ -15,9 +17,9 @@ const BOUNCES := 3
 const APEX_MIN := 0.003
 const SETTLE_SPEED := 0.02
 
-## label: {shape (ball, box, ball_on_ball, cloth), drop (m, the body's lowest point above what it
+## label: {shape (ball, box, ball_on_ball, pile, cloth), drop (m, the body's lowest point above what it
 ## falls on), young (Pa, 0: the default), substeps, iterations (0: the default), gate (-1: the
-## default), collider_stiffness, damping (internal_damping)}
+## default), collider_stiffness, damping (internal_damping), duration (s, DURATION if absent)}
 const CASES := [
 	["ball 0.25 m", {"drop": 0.25}],
 	["ball 0.5 m", {"drop": 0.5}],
@@ -51,7 +53,41 @@ const CASES := [
 	["damped 1 1 MPa", {"drop": 0.5, "young": 1.0e6, "damping": 1.0}],
 	["damped 0.3 box", {"drop": 0.5, "shape": "box", "damping": 0.3}],
 	["damped 1 box", {"drop": 0.5, "shape": "box", "damping": 1.0}],
+	["damped 3 30 kPa", {"drop": 0.5, "young": 3.0e4, "damping": 3.0}],
+	["damped 3 1 MPa", {"drop": 0.5, "young": 1.0e6, "damping": 3.0}],
+	["damped 3 1 MPa from 1 m", {"drop": 1.0, "young": 1.0e6, "damping": 3.0}],
+	["damped 3 box", {"drop": 0.5, "shape": "box", "damping": 3.0}],
+	["damped 10 1 MPa", {"drop": 0.5, "young": 1.0e6, "damping": 10.0}],
+	["damped 10 1 MPa from 1 m", {"drop": 1.0, "young": 1.0e6, "damping": 10.0}],
+	["damped 30 1 MPa", {"drop": 0.5, "young": 1.0e6, "damping": 30.0}],
+	["damped 10 box", {"drop": 0.5, "shape": "box", "damping": 10.0}],
+	[
+		"stiff contact 3 1 MPa",
+		{"drop": 0.5, "young": 1.0e6, "damping": 3.0, "collider_stiffness": 1.0e5}
+	],
+	[
+		"stiff contact 3 1 MPa from 1 m",
+		{"drop": 1.0, "young": 1.0e6, "damping": 3.0, "collider_stiffness": 1.0e5}
+	],
+	[
+		"stiff contact 10 1 MPa",
+		{"drop": 0.5, "young": 1.0e6, "damping": 10.0, "collider_stiffness": 1.0e5}
+	],
+	[
+		"stiff contact 3 box",
+		{"drop": 0.5, "shape": "box", "damping": 3.0, "collider_stiffness": 1.0e5}
+	],
+	["stiff contact 3", {"drop": 0.5, "damping": 3.0, "collider_stiffness": 1.0e5}],
+	["stiff contact 1", {"drop": 0.5, "damping": 1.0, "collider_stiffness": 1.0e5}],
+	[
+		"soft contact 3 1 MPa",
+		{"drop": 0.5, "young": 1.0e6, "damping": 3.0, "collider_stiffness": 3.0e3}
+	],
 	["damped 1 on ball", {"drop": 0.3, "shape": "ball_on_ball", "damping": 1.0}],
+	["pile", {"drop": 0.3, "shape": "pile", "duration": 15.0}],
+	["pile damped 0.3", {"drop": 0.3, "shape": "pile", "damping": 0.3, "duration": 15.0}],
+	["pile damped 1", {"drop": 0.3, "shape": "pile", "damping": 1.0, "duration": 15.0}],
+	["pile damped 3", {"drop": 0.3, "shape": "pile", "damping": 3.0, "duration": 15.0}],
 ]
 
 var _started := false
@@ -132,7 +168,18 @@ func _simulate(setup: Dictionary, backend: int) -> Dictionary:
 		var drop: float = setup.get("drop", 0.5)
 		var soft := _soft_body(shape, setup)
 		var base := 0.0
-		if shape == "ball_on_ball":
+		if shape == "pile":
+			# Four balls just above the floor in a square, a fifth dropped onto their middle and a
+			# sixth onto it: one solver. The bounces are the top ball's; settle and sleep the pile's.
+			for corner in [Vector2(-1, -1), Vector2(1, -1), Vector2(-1, 1), Vector2(1, 1)]:
+				var under := _soft_body("ball", setup)
+				under.position = Vector3(0.16 * corner.x, under.radius + 0.01, 0.16 * corner.y)
+				scene.add_child(under)
+			var middle := _soft_body("ball", setup)
+			middle.position = Vector3(0, 2.0 * middle.radius + 0.12 + middle.radius, 0)
+			scene.add_child(middle)
+			base = middle.position.y + middle.radius
+		elif shape == "ball_on_ball":
 			var lower := _soft_body("ball", setup)
 			lower.position = Vector3(0, lower.radius, 0)
 			scene.add_child(lower)
@@ -152,27 +199,31 @@ func _simulate(setup: Dictionary, backend: int) -> Dictionary:
 			b.convergence_tolerance = setup["gate"]
 		if setup.has("collider_stiffness"):
 			b.collider_stiffness = setup["collider_stiffness"]
+	# What settles and sleeps: the pile's every body, else the dropped one.
+	var watched: Array[NedoDeformable3D] = [body]
+	if shape == "pile":
+		watched.assign(scene.find_children("*", "NedoDeformable3D", true, false))
 	var dt := 1.0 / Engine.physics_ticks_per_second
 	await physics_frame
-	var previous := body.get_simulated_positions()
+	var previous := _positions(watched)
 	var heights := PackedFloat32Array()
 	var speeds := PackedFloat32Array()
 	var asleep := -1.0
 	var iterations := 0.0
 	var awake_ticks := 0
-	var ticks := int(DURATION / dt)
+	var ticks := int(setup.get("duration", DURATION) / dt)
 	for tick in ticks:
 		await physics_frame
-		var now := body.get_simulated_positions()
-		var c := _centroid(now)
-		heights.append(c.y)
+		var now := _positions(watched)
+		heights.append(_centroid(body.get_simulated_positions()).y)
 		var speed := 0.0
 		for i in now.size():
 			speed += (now[i] - previous[i]).length() / dt
 		speeds.append(speed / maxi(now.size(), 1))
-		if asleep < 0.0 and body.is_sleeping():
+		var all_asleep := watched.all(func(b: NedoDeformable3D) -> bool: return b.is_sleeping())
+		if asleep < 0.0 and all_asleep:
 			asleep = (tick + 1) * dt
-		if not body.is_sleeping():  # asleep, the stats repeat its last step's
+		if not all_asleep:  # asleep, the stats repeat its last step's
 			var stats := body.get_last_step_stats()
 			iterations += stats.get("iterations_run", stats.get("iterations", 0))
 			awake_ticks += 1
@@ -192,6 +243,13 @@ func _simulate(setup: Dictionary, backend: int) -> Dictionary:
 	out["iterations_run"] = iterations / maxi(awake_ticks, 1)  # per awake tick
 	scene.queue_free()
 	await process_frame
+	return out
+
+
+func _positions(bodies: Array[NedoDeformable3D]) -> PackedVector3Array:
+	var out := PackedVector3Array()
+	for b in bodies:
+		out.append_array(b.get_simulated_positions())
 	return out
 
 
