@@ -2612,6 +2612,36 @@ tick on the GPU.
    shares its solver and rests on it; a live change keeps the positions and the solver, and a
    negative value clamps to 0.
 5. Exit: the measurements, the user notes.
+   *Done:* `measure/bounce.gd` gained the exit's cases (GPU, RTX 5070 Ti). *No bounce:* at 3 the
+   Soft Rubber ball does not bounce from 0.25, 0.5 or 1 m, nor at 30 kPa (no apex above 3 mm), but
+   the box hops 4.5 mm and a 1 MPa ball keeps 0.25 (31 mm), 0.26 at 10 and 0.38 at 30: more
+   damping, more bounce. The cause is the contact: heavily damped, the body lands almost rigid and
+   bounces off the collider's penalty spring (`collider_stiffness`, 1e4 for soft bodies), which
+   nothing damps. 1e5 removes it (the 1 MPa ball none at 10 and 0.15 at 3, the box and the ball
+   none at 3), 3e3 makes it worse (0.37 at 10), 40 iterations hardly help (0.24). The Rubber preset
+   (Poisson 0.45 too) still hops about 12 mm at 1e5. So stiff bodies need the stiffer contact as
+   well, which the user notes say and `soft_bounce` shows (C); a contact damper (chunk 1's first
+   prototype, useless while the body itself bounced) would address this regime and is left for a
+   later phase. *Piles:* six balls (four on the floor, two dropped onto them; one solver), 15 s:
+   undamped still moving at 15 s, 0.3 settled at 9.4 s (not asleep by 15), 1 settled 4.7 s and
+   asleep 10.9 s, 3 settled 4.2 s and asleep 5.5 s (balls rolling off the heap set the times;
+   every substep runs all 15 iterations while the heap is awake). *Off:* the golden, kernel and
+   suite checks pass (chunk 4's gate); the character as in Phase 10: the dance 20.9 / 26.1 ms a
+   tick (Phase 10 20.9), at 6 iterations 18.2, without the collider 12.8, idle 18.0 (18.1), walk
+   21.9 (21.8), the jog 40.7 (40.1), all 0 crossings but the jog's known worst sample (41 body
+   crossings, 1 held, as in Phases 9 and 10). *Cost:* chunk 3's, 2.5 % of a tick at 2.2K vertices,
+   within noise at 9.3K, nothing when off. The table and the stiff-body advice are in the user
+   notes.
+
+**Exit**: met, with the contact raised for stiff bodies. A soft ball (up to about 100 kPa) lands
+without bouncing at internal_damping 3 from every drop height tried, and bounces a chosen amount
+below that (0.1-1, the user notes' table, within a few hundredths across heights and stiffness up
+to 100 kPa); boxes and stiffer bodies also need `collider_stiffness` 1e5 (the 1 MPa ball at 10).
+Damped bodies settle and sleep sooner (the ball 1-3 s instead of never; a pile 5.5 s at 3, never
+undamped). With the damping off nothing changes (golden and kernel checks, the character's
+measures as in Phase 10). The term costs 2.5 % of a tick on the GPU at its worst.
+
+**Status**: exit met; awaiting the manual checklist (`docs/manual-tests/phase11.md`).
 
 ## Later: re-placing a garment that has crossed the body
 
@@ -2638,6 +2668,9 @@ garment looks worse than one that visibly jumps back, so:
 
 Inelastic contact is taken up in Phase 11, as a damping of soft bodies' material (a contact damper
 cannot stop a soft ball bouncing: Phase 11 chunk 1); compression and fracture are not scheduled.
+Left from Phase 11: stiff, heavily damped bodies bounce off the collider's penalty spring (chunk 5);
+a stiffer contact removes it, and a contact damper (chunk 1's prototype) would too, for bodies
+whose own bounce the material damping has already taken out.
 Notes for a future phase. None of it is in upstream's code. Each is a new energy or
 a topology change; the learned optimizer only proposes steps on the energy we hand it, so new
 energies need no retraining (as tets and stitches showed), though fine-tuning against them becomes
