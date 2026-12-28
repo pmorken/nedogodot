@@ -2685,7 +2685,8 @@ a pile 5.5 s at 3, never undamped). With the damping off nothing changes (golden
 checks, the character's measures as in Phase 10). The material damping costs 2.5 % of a tick on
 the GPU at its worst, the contact damping nothing measurable.
 
-**Status**: exit met; awaiting the manual checklist (`docs/manual-tests/phase11.md`).
+**Status**: complete. Manual checklist signed off 2026-12-28 (`docs/manual-tests/phase11.md`). Exit
+met: internal_damping 3 stops a soft body bouncing, and stiff bodies also take collider_damping 10.
 
 ## Later: re-placing a garment that has crossed the body
 
