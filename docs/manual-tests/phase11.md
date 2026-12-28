@@ -34,3 +34,19 @@ nothing changes in the editor or the rigs.
 | 2 | Run `python tools/check.py` (editor closed). | Every step ok; the GPU step includes the kernel checks' new `cloth_gradient/tets, damped` rows. | ✅ |
 | 3 | Open `rigs/soft_drop.tscn` and drop the bodies as before. | They bounce and settle as before (the damping is off). | ✅ |
 | 4 | Read chunk 3 in Phase 11 of `docs/PLAN.md`. | The design, the checks and the cost read as planned. | ✅ |
+
+## Chunk 4: the setting, the rigs, the user notes
+
+`internal_damping` on `NedoSoftBody3D`, the `soft_bounce` rig, the D key in `soft_drop`, and the
+bounce section of the user notes.
+
+| # | Step | Expected | Pass? |
+|---|------|----------|-------|
+| 1 | In the editor, select a `NedoSoftBody3D` (e.g. the Body in `rigs/soft_drop.tscn`) and look at the Material group. | `internal_damping` sits after `lame_shift`, 0 by default, with a slider from 0 to 10. Changing the material preset leaves it as it is. | |
+| 2 | Run `rigs/soft_bounce.tscn` (F6, or from the rig launcher). | Five balls fall side by side. From left to right (damping 0, 0.3, 1, 3, 10): the first keeps bouncing high, the second bounces a few times lower, the third hops once, the last two land without bouncing. Once settled the labels read roughly 210, 85, 20, 0 and 0 mm, and every ball but the first shows `asleep` within a few seconds. | |
+| 3 | In `soft_bounce`, press H a few times (drop height 1 m, 0.25 m, back to 0.5 m), then P through the presets. | Each press drops them again. Higher drops bounce higher, but the order stays the same; damping 3 and 10 never bounce visibly. Rubber (stiff) bounces more at the same setting; Gel and Foam less. No ball crumples or passes through the floor. | |
+| 4 | Grab a resting damped ball (damping 3) with the mouse, squash or fling it, and let go. | It moves freely while held, and springs back to its shape slowly without wobbling; the undamped ball wobbles. | |
+| 5 | Run `rigs/soft_drop.tscn` and press D a few times, watching the HUD's soft body line. | `damping` in the HUD steps through 0.00, 0.30, 1.00, 3.00 and back; each press drops the body again, and it bounces less at each step. Tab (other shapes) keeps the setting. | |
+| 6 | Run the other soft rigs (`soft_side_by_side`, `soft_jelly`, `soft_beam`) and `character_walk`. | As before (their damping is 0). | |
+| 7 | Run `python tools/check.py` (editor closed). | Every step ok, including the two new `internal_damping` tests in both the godot and gpu steps. | |
+| 8 | Read "Soft bodies: bounce and internal_damping" at the end of `docs/user-notes.md` and chunk 4 in the plan. | The table and the advice match what you saw in the rigs. | |

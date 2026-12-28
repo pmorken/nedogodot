@@ -2593,6 +2593,24 @@ tick on the GPU.
    damped one does not, and nothing else changes for undamped bodies, so it predates this phase;
    not investigated).
 4. The setting on `NedoSoftBody3D` (and the presets), the rigs, the user notes' table.
+   *Done:* `NedoSoftBody3D.internal_damping` (Material group, 0-10 in the inspector or greater;
+   negative or non-finite values become 0); a change rebuilds the coefficients and replaces the
+   running model, keeping the state and the solver (the GPU re-uploads the body's buffers, the
+   damper list among them). The presets leave it alone: it is a choice of bounce, not of material,
+   and giving Soft Rubber (the default) a value would change every existing scene. The HUD's soft
+   body line shows it. Rigs: `soft_drop` steps it with D (0, 0.3, 1, 3); `soft_bounce` drops five
+   30 cm balls side by side at 0, 0.3, 1, 3 and 10, labelled with their rebound and sleep, with keys
+   for the drop height and the preset. `measure/bounce.gd` gained the `damped` cases, and its `run`
+   column now averages the awake ticks only (asleep, the stats repeat the last step's). The user
+   notes' table (GPU, from 0.5 m): restitution 0.65 / 0.54 / 0.41 / 0.21 / none / none at 0 / 0.1 /
+   0.3 / 1 / 3 / 10, first apex 213 / 149 / 86 / 22 / 0 / 0 mm, asleep never / 2.9 / 2.0 / 1.3 /
+   1.1 / 1.0 s; at 1 the ball hops once from every height (0.21-0.22), a 1 MPa ball keeps 0.33 and
+   the box 0.18; iterations per substep while awake 9.4 undamped, 6.1 at 1, 7.2 at 3, 10.9 at 10.
+   Tests (`test_soft_body.gd`, so both backends): a 0.1 m ball from 0.2 m rises under 3 mm at 3
+   (1.7 mm measured) and sleeps within 2 s, undamped rebounds over 50 mm (80 measured) and is still
+   awake then; damping set in flight damps the landing; a damped ball dropped on an undamped one
+   shares its solver and rests on it; a live change keeps the positions and the solver, and a
+   negative value clamps to 0.
 5. Exit: the measurements, the user notes.
 
 ## Later: re-placing a garment that has crossed the body

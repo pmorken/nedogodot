@@ -91,7 +91,7 @@ with each other only within one solver.**
 - **Which bodies share:** same backend, weights, time step, substeps, iterations, damping,
   self-collision, query radius, filter rings, contact and collider settings, gravity scale,
   external acceleration, collision mask and friction (soft bodies also Poisson's ratio, Lame shift
-  and rest exclusion radius; cloths the ratio of stretch to area stiffness), in the same World3D,
+  and rest exclusion radius, but not internal_damping; cloths the ratio of stretch to area stiffness), in the same World3D,
   and not overlapping each other when they join. Cloths may lie inside each other's bounds (a vest
   over a dress) as long as neither passes through the other; a soft body may not overlap another
   body's bounds (it could lie wholly inside it without any crossing). Density, Young's modulus,
@@ -722,6 +722,8 @@ freely hanging cloth a little faster, 2026-12-05 handles cloth landing on collid
 - **Per tet / per vertex:** `NedoTetMesh.tet_density` and `tet_stiffness_scale` vary the material
   inside one body (the banded beams in `rigs/soft_beam.tscn`); `vertex_colors` paints the surface
   for a material with vertex colours as albedo.
+- **Bounce:** `internal_damping` (0 by default) damps the material's own motion, so the body loses
+  energy each time it is squashed or wobbles; see "Soft bodies: bounce and internal_damping" below.
 - **Contact:** the floor and other colliders push with `collider_stiffness` per vertex (10000 by
   default for soft bodies); heavy or coarse bodies press further in, so raise it if they sink.
 - **Cost:** on the GPU (the default) a small body (100-700 vertices) takes about 7.5 ms of GPU
@@ -736,3 +738,50 @@ freely hanging cloth a little faster, 2026-12-05 handles cloth landing on collid
   crossing itself in the new positions, and keep the body out of the other bodies of its solver: a
   crossing that exists at the start stays, and intersecting bodies stay stuck in each other.
 
+### Soft bodies: bounce and internal_damping
+
+Undamped, a soft body bounces a lot: the 30 cm Soft Rubber ball dropped from 0.5 m rebounds to
+two thirds of its impact speed and is still bouncing 6 s later. The time step, iterations,
+convergence gate and stiffness move this little. `internal_damping` (a damping ratio per body,
+0 to 10 in the inspector) adds a dashpot along each tet edge: it resists the material stretching
+or squashing (not moving or turning as a whole, so the body still falls and rolls freely), and
+takes energy out of every impact and wobble.
+
+The 30 cm Soft Rubber ball dropped from 0.5 m onto the floor (GPU, 300 Hz, 15 iterations;
+`measure/bounce.gd`'s `damped` cases). Restitution is the rebound speed over the impact speed, per
+bounce; apex is how high the first rebound lifts the centre above where it rests; settled is
+when the mean vertex speed stays under 2 cm/s.
+
+| internal_damping | Restitution (bounces) | First apex | Settled | Asleep |
+|---|---|---|---|---|
+| 0 | 0.65, 0.70, 0.72, ... | 213 mm | not within 6 s | no |
+| 0.1 | 0.54, 0.59, 0.64 | 149 mm | 2.3 s | 2.9 s |
+| 0.3 | 0.41, 0.47, 0.58 | 86 mm | 1.4 s | 2.0 s |
+| 1 | 0.21 (one bounce) | 22 mm | 0.7 s | 1.3 s |
+| 3 | no bounce | 0 | 0.5 s | 1.1 s |
+| 10 | no bounce | 0 | 0.5 s | 1.0 s |
+
+The same value gives about the same bounce across drop heights, stiffness and shape, but not
+exactly:
+- **Drop height** (0.25 / 0.5 / 1 m): restitution 0.43 / 0.41 / 0.38 at 0.3, and 0.22 / 0.21 / 0.21
+  at 1 (apex 12 / 22 / 43 mm). Faster impacts lose a little more. At 3 the ball does not bounce
+  from 1 m either.
+- **Stiffness** (30 kPa / 100 kPa / 1 MPa): 0.35 / 0.41 / 0.43 at 0.3, 0.17 / 0.21 / 0.33 at 1.
+  Stiffer bodies keep more of their bounce for the same value; a 1 MPa ball needs about 3 to stop.
+- **Shape**: the 30 cm box bounces less than the ball for the same value: 0.30 at 0.3, 0.18 at 1.
+
+Choosing a value:
+- **0**: as before (lively, keeps bouncing; never sleeps on its own in the 6 s above).
+- **0.1 to 0.3**: a rubber ball, a few bounces that die out in 2 to 3 s.
+- **1**: one small hop, then still. A good default for "squishy but not bouncy".
+- **3**: lands and stays (no apex above 3 mm). Higher values hardly change the landing; up to 3 the
+  damped body's steps converge sooner than an undamped one's (6-7 iterations a substep while it
+  moves, against 9), at 10 a little later (11).
+
+It does not change how soft the body looks at rest or how far it sags, only how fast it moves to
+its shape: a heavily damped body springs back from a squeeze slowly, like foam. It damps the
+body's own wobble, not its fall: for air drag use `damping` (which bodies must share to share a
+solver). Bodies with different internal_damping share a solver and collide as usual. Changing it on a running body takes effect at once, keeping the
+body's state. It costs about 2.5 % of a tick on the GPU for a small ball, and nothing when 0.
+The material presets leave it as it is. `rigs/soft_bounce.tscn` drops five balls side by side at
+0, 0.3, 1, 3 and 10.
