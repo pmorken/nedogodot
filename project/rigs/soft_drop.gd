@@ -2,12 +2,14 @@ extends NedoRig
 ## Phase 3 rig: a NedoSoftBody3D (set up in soft_drop.tscn, upstream's squishy-ball configuration)
 ## dropped onto the floor. 1-3 set Young's modulus to 30 / 100 / 300 kPa, 4 the Gel preset; Tab
 ## switches the body between the generated ball and box and the example meshes imported from
-## Gmsh (.msh), TetGen (.node / .ele) and JSON files.
+## Gmsh (.msh), TetGen (.node / .ele) and JSON files. D steps internal_damping through 0, 0.3, 1
+## and 3 (shown in the HUD) and drops the body again.
 
 const HELP := (
 	"1 / 2 / 3: E = 30 / 100 / 300 kPa | 4: Gel preset | Tab: ball / box / torus .msh / torus"
-	+ " .node / bracket .json | Space: drop again"
+	+ " .node / bracket .json | D: internal_damping 0 / 0.3 / 1 / 3 | Space: drop again"
 )
+const DAMPING := [0.0, 0.3, 1.0, 3.0]
 const SHAPES := [
 	"ball",
 	"box",
@@ -17,6 +19,7 @@ const SHAPES := [
 ]
 
 var _shape := 0
+var _damping := 0
 
 @onready var _body: NedoSoftBody3D = $Body
 
@@ -56,5 +59,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_TAB:
 			_shape = (_shape + 1) % SHAPES.size()
 			_apply_shape()
+		KEY_D:
+			_damping = (_damping + 1) % DAMPING.size()
+			_body.internal_damping = DAMPING[_damping]
+			_body.reset_simulation()
 		KEY_SPACE:
 			_body.reset_simulation()

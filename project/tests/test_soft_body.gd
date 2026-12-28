@@ -449,6 +449,87 @@ func test_shared_bodies_regroup_when_settings_change_and_keep_their_state() -> v
 	check(a.get_simulated_positions()[0].y < moved[0].y + 0.001, "a carries on from where it was")
 
 
+## Drops `ball` (on the floor already added) for up to `ticks` ticks, one step each; returns its
+## centroid's highest rise above its resting height after its deepest point, in metres, and the
+## ticks until it slept (ticks + 1: awake throughout).
+func _drop(ball: NedoSoftBody3D, ticks: int) -> Vector2:
+	var low := INF
+	var apex := -INF
+	var slept := ticks + 1
+	for i in ticks:
+		check(ball.simulate_steps(1), ball.get_last_error())
+		RenderingServer.force_draw(false)  # the GPU's speed for sleeping arrives with the frames
+		var y := _centroid(ball).y
+		if y < low:
+			low = y
+			apex = -INF
+		apex = maxf(apex, y)
+		if ball.is_sleeping():
+			slept = i + 1
+			break
+	return Vector2(apex - _centroid(ball).y, slept)
+
+
+func test_internal_damping_stops_the_bounce_and_sleeps_sooner() -> void:
+	# A 0.1 m ball from 0.2 m above the floor: undamped it rebounds about 80 mm and is awake
+	# for 2.4 s or more; at internal_damping 3 it rises under 2 mm above its resting height and
+	# sleeps in under 1.4 s (either backend).
+	_add_floor()
+	var damped := _make_ball(0.1, 4, 0.3)
+	damped.internal_damping = 3.0
+	check_eq(damped.internal_damping, 3.0, "internal_damping")
+	add_to_tree(damped)
+	var settled := _drop(damped, 600)
+	check(settled.x < 0.003, "damped ball rebounded %.1f mm" % (settled.x * 1000.0))
+	check(settled.y <= 600, "the damped ball should sleep within 2 s")
+	damped.free()
+
+	var undamped := _make_ball(0.1, 4, 0.3)
+	check_eq(undamped.internal_damping, 0.0, "default internal_damping")
+	add_to_tree(undamped)
+	var bounced := _drop(undamped, int(settled.y))
+	check(bounced.x > 0.05, "undamped ball rebounded only %.1f mm" % (bounced.x * 1000.0))
+	check(bounced.y > settled.y, "the undamped ball slept as soon as the damped one")
+
+	# Damped while running (mid-air): the next landing is damped too.
+	var switched := _make_ball(0.1, 4, 0.3)
+	add_to_tree(switched)
+	check(switched.simulate_steps(30), switched.get_last_error())
+	switched.internal_damping = 3.0
+	var landed := _drop(switched, 600)
+	check(landed.x < 0.003, "ball damped in flight rebounded %.1f mm" % (landed.x * 1000.0))
+
+
+func test_internal_damping_is_set_live_and_mixed_bodies_share_a_solver() -> void:
+	# A damped ball dropped onto an undamped one resting on the floor: one solver, and it lands on
+	# it. internal_damping changes on a running body keep its state and its solver.
+	_add_floor()
+	var lower := _make_ball(0.1, 4, 0.1)
+	var upper := _make_ball(0.1, 4, 0.33)
+	upper.internal_damping = 3.0
+	add_to_tree(lower)
+	add_to_tree(upper)
+	check(lower.simulate_steps(1), lower.get_last_error())
+	check_eq(lower.get_last_step_stats().get("group_bodies", 0), 2, "mixed damping shares a solver")
+	for i in 3:  # 0.6 s
+		check(upper.simulate_steps(60), upper.get_last_error())
+	var gap := _centroid(upper).y - _centroid(lower).y
+	check(
+		gap > 0.18 and gap < 0.21,
+		"the damped ball should rest on the undamped one: centres %f apart" % gap
+	)
+	check_eq(lower.count_inverted_tets() + upper.count_inverted_tets(), 0, "inverted tets")
+
+	var before := lower.get_simulated_positions()
+	lower.internal_damping = 1.0
+	upper.internal_damping = -2.0
+	check_eq(upper.internal_damping, 0.0, "negative damping clamps to 0")
+	check(lower.simulate_steps(0), lower.get_last_error())
+	check_eq(lower.get_simulated_positions(), before, "a damping change keeps the simulation")
+	check(lower.simulate_steps(1), lower.get_last_error())
+	check_eq(lower.get_last_step_stats().get("group_bodies", 0), 2, "still one solver")
+
+
 func test_bodies_added_in_one_frame_build_their_solver_once() -> void:
 	# Each body joining used to rebuild the shared solver at once (N builds for N bodies); the build
 	# now waits for the end of the frame.

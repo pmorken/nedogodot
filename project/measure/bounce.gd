@@ -3,7 +3,9 @@ extends SceneTree
 ## from rest onto the floor, onto a resting soft ball, or a sheet onto a sphere (cloth_drop_sphere),
 ## stepped with real frames: per bounce, the restitution (the square root of the centroid's apex
 ## over the one before, both above its resting height: rebound over impact speed), the first apex,
-## and when the body settles (its mean vertex speed stays under 2 cm/s) and falls asleep.
+## and when the body settles (its mean vertex speed stays under 2 cm/s) and falls asleep. The
+## `damped` cases (Phase 11 chunk 4) give the user notes' table of internal_damping. `run` is the
+## mean of the iterations run per substep while the body is awake.
 ##   godot --path project -s res://measure/bounce.gd [-- <case label prefix>...] [cpu] (windowed:
 ##   GPU; every case by default, else those whose label starts with one of the prefixes)
 
@@ -15,7 +17,7 @@ const SETTLE_SPEED := 0.02
 
 ## label: {shape (ball, box, ball_on_ball, cloth), drop (m, the body's lowest point above what it
 ## falls on), young (Pa, 0: the default), substeps, iterations (0: the default), gate (-1: the
-## default), collider_stiffness}
+## default), collider_stiffness, damping (internal_damping)}
 const CASES := [
 	["ball 0.25 m", {"drop": 0.25}],
 	["ball 0.5 m", {"drop": 0.5}],
@@ -33,6 +35,23 @@ const CASES := [
 	["box 0.5 m", {"drop": 0.5, "shape": "box"}],
 	["ball on ball", {"drop": 0.3, "shape": "ball_on_ball"}],
 	["cloth on sphere", {"shape": "cloth"}],
+	["damped 0.1", {"drop": 0.5, "damping": 0.1}],
+	["damped 0.3", {"drop": 0.5, "damping": 0.3}],
+	["damped 1", {"drop": 0.5, "damping": 1.0}],
+	["damped 3", {"drop": 0.5, "damping": 3.0}],
+	["damped 10", {"drop": 0.5, "damping": 10.0}],
+	["damped 0.3 from 0.25 m", {"drop": 0.25, "damping": 0.3}],
+	["damped 0.3 from 1 m", {"drop": 1.0, "damping": 0.3}],
+	["damped 1 from 0.25 m", {"drop": 0.25, "damping": 1.0}],
+	["damped 1 from 1 m", {"drop": 1.0, "damping": 1.0}],
+	["damped 3 from 1 m", {"drop": 1.0, "damping": 3.0}],
+	["damped 0.3 30 kPa", {"drop": 0.5, "young": 3.0e4, "damping": 0.3}],
+	["damped 0.3 1 MPa", {"drop": 0.5, "young": 1.0e6, "damping": 0.3}],
+	["damped 1 30 kPa", {"drop": 0.5, "young": 3.0e4, "damping": 1.0}],
+	["damped 1 1 MPa", {"drop": 0.5, "young": 1.0e6, "damping": 1.0}],
+	["damped 0.3 box", {"drop": 0.5, "shape": "box", "damping": 0.3}],
+	["damped 1 box", {"drop": 0.5, "shape": "box", "damping": 1.0}],
+	["damped 1 on ball", {"drop": 0.3, "shape": "ball_on_ball", "damping": 1.0}],
 ]
 
 var _started := false
@@ -140,6 +159,7 @@ func _simulate(setup: Dictionary, backend: int) -> Dictionary:
 	var speeds := PackedFloat32Array()
 	var asleep := -1.0
 	var iterations := 0.0
+	var awake_ticks := 0
 	var ticks := int(DURATION / dt)
 	for tick in ticks:
 		await physics_frame
@@ -152,8 +172,10 @@ func _simulate(setup: Dictionary, backend: int) -> Dictionary:
 		speeds.append(speed / maxi(now.size(), 1))
 		if asleep < 0.0 and body.is_sleeping():
 			asleep = (tick + 1) * dt
-		var stats := body.get_last_step_stats()
-		iterations += stats.get("iterations_run", stats.get("iterations", 0))
+		if not body.is_sleeping():  # asleep, the stats repeat its last step's
+			var stats := body.get_last_step_stats()
+			iterations += stats.get("iterations_run", stats.get("iterations", 0))
+			awake_ticks += 1
 		previous = now
 
 	var out := _bounces(heights)
@@ -167,7 +189,7 @@ func _simulate(setup: Dictionary, backend: int) -> Dictionary:
 	out["substeps"] = roundi(dt / body.time_step)
 	out["iterations"] = body.iterations
 	out["gate"] = body.convergence_tolerance
-	out["iterations_run"] = iterations / ticks
+	out["iterations_run"] = iterations / maxi(awake_ticks, 1)  # per awake tick
 	scene.queue_free()
 	await process_frame
 	return out
@@ -178,6 +200,7 @@ func _soft_body(shape: String, setup: Dictionary) -> NedoSoftBody3D:
 	soft.shape = NedoSoftBody3D.SHAPE_BOX if shape == "box" else NedoSoftBody3D.SHAPE_BALL
 	if setup.get("young", 0.0) > 0.0:
 		soft.young_modulus = setup["young"]
+	soft.internal_damping = setup.get("damping", 0.0)
 	return soft
 
 

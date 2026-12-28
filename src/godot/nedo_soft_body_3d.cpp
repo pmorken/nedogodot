@@ -474,6 +474,11 @@ void NedoSoftBody3D::set_lame_shift(bool enabled) {
   apply_material_to_model();
 }
 
+void NedoSoftBody3D::set_internal_damping(float v) {
+  material_.internal_damping = std::isfinite(v) ? std::max(v, 0.0F) : 0.0F;
+  apply_material_to_model();
+}
+
 void NedoSoftBody3D::set_friction(float v) {
   material_.friction = std::max(v, 0.0F);
   apply_material_to_model();
@@ -527,6 +532,8 @@ void NedoSoftBody3D::_bind_methods() {
   ClassDB::bind_method(D_METHOD("get_density"), &NedoSoftBody3D::get_density);
   ClassDB::bind_method(D_METHOD("set_lame_shift", "enabled"), &NedoSoftBody3D::set_lame_shift);
   ClassDB::bind_method(D_METHOD("get_lame_shift"), &NedoSoftBody3D::get_lame_shift);
+  ClassDB::bind_method(D_METHOD("set_internal_damping", "value"), &NedoSoftBody3D::set_internal_damping);
+  ClassDB::bind_method(D_METHOD("get_internal_damping"), &NedoSoftBody3D::get_internal_damping);
   ClassDB::bind_method(D_METHOD("set_friction", "value"), &NedoSoftBody3D::set_friction);
   ClassDB::bind_method(D_METHOD("get_friction"), &NedoSoftBody3D::get_friction);
   ClassDB::bind_method(D_METHOD("set_self_friction", "value"), &NedoSoftBody3D::set_self_friction);
@@ -579,6 +586,8 @@ void NedoSoftBody3D::_bind_methods() {
   ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "density", PROPERTY_HINT_RANGE, "1,20000,1,or_greater,suffix:kg/m³"),
                "set_density", "get_density");
   ADD_PROPERTY(PropertyInfo(Variant::BOOL, "lame_shift"), "set_lame_shift", "get_lame_shift");
+  ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "internal_damping", PROPERTY_HINT_RANGE, "0,10,0.01,or_greater"),
+               "set_internal_damping", "get_internal_damping");
   ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "friction", PROPERTY_HINT_RANGE, "0,2,0.01"), "set_friction",
                "get_friction");
   ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "self_friction", PROPERTY_HINT_RANGE, "-1,2,0.01"), "set_self_friction",

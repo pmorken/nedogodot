@@ -117,13 +117,14 @@ func _process(_delta: float) -> void:
 				lines
 				. append(
 					(
-						"    %d tets, inverted %d | E %.0f kPa, Poisson %.2f, %.0f kg/m3"
+						"    %d tets, inverted %d | E %.0f kPa, Poisson %.2f, %.0f kg/m3, damping %.2f"
 						% [
 							soft.get_tet_count(),
 							_inverted.get(id, 0),
 							soft.young_modulus / 1000.0,
 							soft.poisson_ratio,
 							soft.density,
+							soft.internal_damping,
 						]
 					)
 				)

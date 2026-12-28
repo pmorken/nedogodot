@@ -8,7 +8,8 @@
 // boundary surface with `surface_material`; a Mesh keeps its own surface materials unless
 // `surface_material` is set, and `show_tets` draws its tets instead. `pinned_vertices` index the
 // tet mesh's vertices. Material presets set Young's modulus, Poisson's ratio and density; editing one
-// of them switches the preset to Custom.
+// of them switches the preset to Custom. `internal_damping` (a damping ratio, 0 by default) damps the
+// material's motion so the body bounces less; the presets leave it as it is.
 //
 // Bodies of the same settings share one solver (NedoDeformable3D.share_solver).
 #pragma once
@@ -72,6 +73,8 @@ public:
   [[nodiscard]] float get_density() const { return material_.density; }
   void set_lame_shift(bool enabled);
   [[nodiscard]] bool get_lame_shift() const { return material_.lame_shift; }
+  void set_internal_damping(float v);
+  [[nodiscard]] float get_internal_damping() const { return material_.internal_damping; }
   void set_friction(float v);
   [[nodiscard]] float get_friction() const { return material_.friction; }
   void set_self_friction(float v);
