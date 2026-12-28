@@ -2638,27 +2638,33 @@ tick on the GPU.
    (`BodyPlanes::displacement`), n the contact plane's normal; `c = 2 zeta sqrt(k' m)`, k' the
    penalty's slope at the penetration (`2 k p / radius`) and m the vertex's mass, so it fades to
    nothing as the contact opens (no pull as the body lifts off). The coefficient is held fixed in
-   the gradient, as friction's load is (chunk 1's prototype). A solver setting, as
-   `collider_stiffness` (part of the group match); on the CPU and in the GPU's per-vertex gather;
-   unit tests, a kernel check, node tests on both backends; `bounce.gd`'s cases, a key in
-   `soft_bounce`, the user notes.
-   *Done:* `PhysicsParams::body_contact_damping`, `NedoDeformable3D.collider_damping` (Contact
-   group, 0-10 in the inspector or greater; negative or non-finite values become 0; a change
-   regroups, keeping the state). `cloth_energy` reports it as `kContactDamping`; on the GPU,
-   `cloth_gradient.glsl` adds it after each contact's penalty, from a push constant (the old
-   padding): no buffer, no kernel. Off (0, the default) its branch is skipped, so nothing changes
-   bit for bit. Unit tests (`test_contact_damping.cpp`): off, the energy and gradient unchanged;
-   on, a term of its own, along each contact's normal only and only for vertices in contact; its
-   gradient minus the energy's derivative in the step's start (where the lagged coefficient is
-   constant) and the formula; positive work, and no force on a vertex moving or sliding with its
-   collider; a CPU ball (0.1 m, 1 MPa, internal_damping 10, from 0.2 m) rising 20 mm above its
-   radius without, 11 mm at 1, 1 mm at 3, never above it at 10. Kernel check: a damped variant of
-   the body contact check (error 1.9e-6 to 7.8e-6, tolerance 1.8e-5 to 2.9e-5). Node tests
-   (`test_collider_damping.gd`, the soft body tests' helpers moved to `soft_body_case.gd`, as
-   `test_soft_body.gd` had reached gdlint's 20 public methods; a GPU twin): a Rubber ball at
-   internal_damping 10 rebounds 27-29 mm without and 0.3 mm at 10 on both backends, not sinking;
-   a differing value separates the solvers and keeps the state, the same value shares again,
-   negative clamps. Measured (`bounce.gd`'s `contact damped` cases, GPU, the 30 cm ball from
+   the gradient, as friction's load is (chunk 1's prototype). First a solver setting, as
+   `collider_stiffness` (part of the group match), then per body, as internal_damping (the user's
+   choice: bodies with different values would not collide); on the CPU and in the GPU's
+   per-vertex gather; unit tests, a kernel check, node tests on both backends; `bounce.gd`'s cases,
+   a key in `soft_bounce`, the user notes.
+   *Done:* `ClothModel::contact_damping` (a ratio per vertex, empty when none; kept by
+   `merge_models`, 0 for undamped parts), `NedoDeformable3D.collider_damping` (Contact group, 0-10
+   in the inspector or greater; negative or non-finite values become 0), which the group writes
+   into its body's vertices when it merges the models; not part of the group match, and a change
+   on a running body keeps its state and its solver. `cloth_energy` reports it as
+   `kContactDamping`; on the GPU, `cloth_gradient.glsl` adds it after each contact's penalty, the
+   ratio from a per-vertex buffer (uploaded only when some vertex is damped, flagged in the push
+   constant's old padding): no kernel. Off (0, the default) its branch is skipped, so nothing
+   changes bit for bit. Unit tests (`test_contact_damping.cpp`): off, the energy and gradient
+   unchanged; on, a term of its own, along each contact's normal only and only for damped
+   vertices in contact; its gradient minus the energy's derivative in the step's start (where the
+   lagged coefficient is constant) and the formula, ratios varying by vertex; positive work, and no
+   force on a vertex moving or sliding with its collider; merging keeps each part's ratios; a CPU
+   ball (0.1 m, 1 MPa, internal_damping 10, from 0.2 m) rising 20 mm above its radius without,
+   11 mm at 1, 1 mm at 3, never above it at 10. Kernel check: a damped variant of the body contact
+   check, a ratio per vertex up to 6 and a quarter of them 0 (error 1.3e-6 to 6.8e-6, tolerance
+   1.6e-5 to 3.5e-5). Node tests (`test_collider_damping.gd`, the soft body tests' helpers moved
+   to `soft_body_case.gd`, as `test_soft_body.gd` had reached gdlint's 20 public methods; a GPU
+   twin): a Rubber ball at internal_damping 10 rebounds 27-29 mm without and 0.3 mm at 10 on both
+   backends, not sinking; a damped ball dropped on an undamped one shares its solver and rests on
+   it, a change on the running bodies keeps their state and the shared solver, negative clamps
+   (and set on a running Rubber ball, it rebounds 0.5 mm). Measured (`bounce.gd`'s `contact damped` cases, GPU, the 30 cm ball from
    0.5 m): the 1 MPa ball at internal_damping 3 0.25 / 0.20 / 0.14 / none / none at collider_damping
    0 / 1 / 3 / 10 / 30 (asleep 1.42 s against 0.93 s at 10); at internal_damping 10 0.10 at 3 and
    none at 10, from 1 m too; the box at 3 none at 10; the Rubber preset at internal_damping 3 none
@@ -2667,7 +2673,8 @@ tick on the GPU.
    0.21 to 0.11), so the user notes' table is at 0, and alone it still cannot stop a soft ball (as
    chunk 1). A pile at internal_damping 3 settles at 2.9-3.2 s with it against 3.7-4.2 s without;
    its sleep time varies between runs (5.5-10.7 s, with or without). Cost: within noise at 0.7K,
-   2.2K and 4.9K vertices (a resting ball, the gate off, 10 against 0).
+   2.2K and 4.9K vertices (a resting ball, the gate off, 10 against 0), as a solver setting and
+   again per body.
 
 **Exit**: met. A soft ball (up to about 100 kPa) lands without bouncing at internal_damping 3
 from every drop height tried, and bounces a chosen amount below that (0.1-1, the user notes'

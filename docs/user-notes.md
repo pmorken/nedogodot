@@ -801,12 +801,14 @@ less damped bodies bounce less too: at collider_damping 10 the undamped Soft Rub
 is at 0. Alone it cannot stop a soft body bouncing, as its bounce is stored in the body's own
 squash. A pile at internal_damping 3 settles at 2.9-3.2 s with it (3.7-4.2 s without); when the
 pile falls asleep varies from run to run (5.5-10.7 s, with or without). It costs nothing
-measurable on the GPU, and nothing when 0.
+measurable on the GPU, and nothing when 0. Like internal_damping it is per body: bodies with
+different values share a solver and collide as usual, so damp only the stiff ones. Changing it on
+a running body takes effect at once, keeping the body's state.
 
 A stiffer contact works too: at `collider_stiffness` 100000 the 1 MPa ball lands without bouncing
 at 10 (0.15 at 3), and the box and the Soft Rubber ball at 3, but the Rubber preset still hops
-about 12 mm; a softer contact (3000) bounces more (0.33 at 3 for the 1 MPa ball). Both are solver
-settings: bodies share a solver (and collide with each other) only with the same values.
+about 12 mm; a softer contact (3000) bounces more (0.33 at 3 for the 1 MPa ball). That one is a
+solver setting: bodies share a solver (and collide with each other) only with the same value.
 `rigs/soft_bounce.tscn` steps the collider stiffness with C and the collider damping with K.
 
 Choosing a value:
