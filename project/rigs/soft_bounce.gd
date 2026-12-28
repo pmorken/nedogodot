@@ -2,15 +2,16 @@ extends NedoRig
 ## Phase 11 rig: five soft balls (30 cm, the Soft Rubber preset) dropped side by side onto the
 ## floor at internal_damping 0, 0.3, 1, 3 and 10. Each label shows the ball's setting, its
 ## rebound (its centroid's highest rise after its deepest point, above where it is now: read it
-## once the ball has settled) and whether it sleeps. They share one solver (they never touch).
-## H steps the drop height, P the material preset.
+## once the ball has settled) and whether it sleeps; the labels lie on the floor in front of the
+## balls. They share one solver (they never touch), so the HUD lists one of them, with the preset
+## and drop height. H steps the drop height, P the material preset.
 
 const HELP := (
 	"Space: drop again | H: drop height 0.25 / 0.5 / 1 m | P: preset Soft Rubber / Gel / Rubber"
 	+ " / Foam"
 )
 const DAMPING := [0.0, 0.3, 1.0, 3.0, 10.0]
-const SPACING := 0.45
+const SPACING := 0.6
 const RADIUS := 0.15
 const HEIGHTS := [0.5, 1.0, 0.25]
 const PRESETS := [
@@ -22,6 +23,7 @@ const PRESETS := [
 const PRESET_NAMES := ["Soft Rubber", "Gel", "Rubber", "Foam"]
 
 var _balls: Array[NedoSoftBody3D] = []
+var _hud: NedoClothHud
 var _height := 0
 var _preset := 0
 
@@ -29,10 +31,12 @@ var _preset := 0
 func _ready() -> void:
 	NedoRigUtil.add_environment(self)
 	NedoRigUtil.add_floor(self)
-	var camera := NedoRigUtil.add_camera(self, Vector3(0, 0.35, 0), 2.6)
+	# Framed low and from above, so the balls and their floor labels sit below the HUD.
+	var camera := NedoRigUtil.add_camera(self, Vector3(0, 0.62, 0.2), 2.0)
 	camera.yaw = 0.0
-	camera.pitch = -0.25
-	NedoRigUtil.add_hud(self, HELP)
+	camera.pitch = -0.45
+	_hud = NedoRigUtil.add_hud(self, HELP)
+	_hud.max_bodies = 1  # they share one solver: the same stats; each label has its setting
 	for i in DAMPING.size():
 		var ball := NedoSoftBody3D.new()
 		ball.name = "Damping%s" % str(DAMPING[i]).replace(".", "_")
@@ -44,9 +48,13 @@ func _ready() -> void:
 		ball.position = Vector3((i - (DAMPING.size() - 1) / 2.0) * SPACING, 0.0, 0)
 		add_child(ball)
 		_balls.append(ball)
+		# Flat on the floor in front of the ball, out of its way.
 		var label := Label3D.new()
-		label.font_size = 28
-		label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		label.font_size = 48
+		label.pixel_size = 0.0014
+		label.outline_size = 12
+		label.position = Vector3(ball.position.x, 0.002, RADIUS + 0.15)
+		label.rotation = Vector3(-PI / 2.0, 0.0, 0.0)
 		add_child(label)
 		ball.set_meta("label", label)
 	_drop()
@@ -59,8 +67,7 @@ func _drop() -> void:
 		ball.reset_simulation()
 		ball.set_meta("low", INF)
 		ball.set_meta("apex", -INF)
-		var label: Label3D = ball.get_meta("label")
-		label.position = Vector3(ball.position.x, HEIGHTS[_height] + 2.0 * RADIUS + 0.15, 0)
+	_hud.help_text = "%s, dropped from %s m\n%s" % [PRESET_NAMES[_preset], HEIGHTS[_height], HELP]
 
 
 func _process(_delta: float) -> void:
@@ -82,10 +89,9 @@ func _process(_delta: float) -> void:
 		ball.set_meta("apex", apex)
 		var label: Label3D = ball.get_meta("label")
 		label.text = (
-			"damping %s\n%s\nrebound %.0f mm%s"
+			"damping %s\nrebound %.0f mm%s"
 			% [
 				DAMPING[_balls.find(ball)],
-				PRESET_NAMES[_preset],
 				maxf(apex - y, 0.0) * 1000.0,
 				"\nasleep" if ball.is_sleeping() else "",
 			]

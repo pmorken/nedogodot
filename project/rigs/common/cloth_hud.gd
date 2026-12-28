@@ -6,6 +6,9 @@ extends CanvasLayer
 
 @export var help_text := ""
 @export var intersection_interval := 15
+## Bodies listed (-1: all); the rest are counted on one line. Self-intersections are still counted
+## for every body.
+@export var max_bodies := -1
 
 var _label: Label
 var _frame := 0
@@ -32,6 +35,8 @@ func _process(_delta: float) -> void:
 			% Engine.get_frames_per_second()
 		)
 	)
+	var listed := 0
+	var hidden := 0
 	for node in get_tree().root.find_children("*", "NedoDeformable3D", true, false):
 		var cloth := node as NedoDeformable3D
 		var id := cloth.get_instance_id()
@@ -40,6 +45,10 @@ func _process(_delta: float) -> void:
 			_max_intersections = maxi(_max_intersections, _intersections[id])
 			if cloth is NedoSoftBody3D:
 				_inverted[id] = (cloth as NedoSoftBody3D).count_inverted_tets()
+		if max_bodies >= 0 and listed >= max_bodies:
+			hidden += 1
+			continue
+		listed += 1
 		var s := cloth.get_last_step_stats()
 		if s.is_empty():
 			lines.append("%s: not running  %s" % [cloth.name, cloth.get_last_error()])
@@ -129,6 +138,8 @@ func _process(_delta: float) -> void:
 					)
 				)
 			)
+	if hidden > 0:
+		lines.append("(%d more bodies not listed)" % hidden)
 	lines.append("max self-intersections seen: %d (must stay 0)" % _max_intersections)
 	if not help_text.is_empty():
 		lines.append(help_text)
