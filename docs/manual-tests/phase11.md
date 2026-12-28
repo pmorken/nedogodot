@@ -30,7 +30,7 @@ nothing changes in the editor or the rigs.
 
 | # | Step | Expected | Pass? |
 |---|------|----------|-------|
-| 1 | Run `bin/nedo_tests.exe --no-intro -tc="*material damping*,*damper*,*rebound*"`. | 7 test cases pass (the rest reported skipped). | |
-| 2 | Run `python tools/check.py` (editor closed). | Every step ok; the GPU step includes the kernel checks' new `cloth_gradient/tets, damped` rows. | |
-| 3 | Open `rigs/soft_drop.tscn` and drop the bodies as before. | They bounce and settle as before (the damping is off). | |
-| 4 | Read chunk 3 in Phase 11 of `docs/PLAN.md`. | The design, the checks and the cost read as planned. | |
+| 1 | Run `bin/nedo_tests.exe --no-intro -tc="*material damping*,*damper*,*rebound*"`. | 7 test cases pass (the rest reported skipped). | ✅ |
+| 2 | Run `python tools/check.py` (editor closed). | Every step ok; the GPU step includes the kernel checks' new `cloth_gradient/tets, damped` rows. | ✅ |
+| 3 | Open `rigs/soft_drop.tscn` and drop the bodies as before. | They bounce and settle as before (the damping is off). | ✅ |
+| 4 | Read chunk 3 in Phase 11 of `docs/PLAN.md`. | The design, the checks and the cost read as planned. | ✅ |
