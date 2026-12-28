@@ -58,12 +58,12 @@ The exit's measurements, the stiff-body advice in the user notes, and C (collide
 
 | # | Step | Expected | Pass? |
 |---|------|----------|-------|
-| 1 | Run `rigs/soft_bounce.tscn`, press P twice (Rubber) and let the balls settle. | The damping 3 and 10 balls still hop a few centimetres (labels about 35-50 mm); 10 no better than 3. | |
-| 2 | Press C (the HUD reads collider stiffness 100000). | They drop again; the damping 3 and 10 balls now hop about 12 mm, the others less than before too. Press C again to go back to 10000. | |
-| 3 | Press P back to Soft Rubber, with C at 100000. | The damping 3 and 10 balls land without bouncing (0 mm); nothing passes into the floor. | |
-| 4 | Optional: run `godot --path project -s res://measure/bounce.gd -- pile` (windowed, about a minute). | The undamped pile is still moving at 15 s (settle 15.00s, asleep -); damped 1 and 3 settle in under 5 s and sleep (about 11 s and 5.5 s). | |
-| 5 | Optional: run `godot --path project -s res://measure/character.gd`. | The dance about 21 ms a tick at 8 iterations, all crossings 0, as in Phase 10. | |
-| 6 | Read "Stiff bodies: raise `collider_stiffness` too" in `docs/user-notes.md`, and chunk 5, the exit and the status of Phase 11 in `docs/PLAN.md`. | They match what you saw; the exit is met with the stiffer contact for stiff bodies. | |
+| 1 | Run `rigs/soft_bounce.tscn`, press P twice (Rubber) and let the balls settle. | The damping 3 and 10 balls still hop a few centimetres (labels about 35-50 mm); 10 no better than 3. | ✅ |
+| 2 | Press C (the HUD reads collider stiffness 100000). | They drop again; the damping 3 and 10 balls now hop about 12 mm, the others less than before too. Press C again to go back to 10000. | ✅ |
+| 3 | Press P back to Soft Rubber, with C at 100000. | The damping 3 and 10 balls land without bouncing (0 mm); nothing passes into the floor. | ✅ |
+| 4 | Optional: run `godot --path project -s res://measure/bounce.gd -- pile` (windowed, about a minute). | The undamped pile is still moving at 15 s (settle 15.00s, asleep -); damped 1 and 3 settle in under 5 s and sleep (about 11 s and 5.5 s). | ✅ |
+| 5 | Optional: run `godot --path project -s res://measure/character.gd`. | The dance about 21 ms a tick at 8 iterations, all crossings 0, as in Phase 10. | ✅ |
+| 6 | Read "Stiff bodies: raise `collider_stiffness` too" in `docs/user-notes.md`, and chunk 5, the exit and the status of Phase 11 in `docs/PLAN.md`. | They match what you saw; the exit is met with the stiffer contact for stiff bodies. | ✅ |
 
 ## Chunk 6: contact damping
 
