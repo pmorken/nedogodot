@@ -6,8 +6,9 @@ extends SceneTree
 ## and when the body settles (its mean vertex speed stays under 2 cm/s) and falls asleep. The
 ## `damped` cases (Phase 11 chunk 4) give the user notes' table of internal_damping; the `pile`
 ## cases (six balls in one heap, 15 s: settle and sleep are the whole pile's) and the `stiff
-## contact` / `soft contact` ones (collider_stiffness against stiff, damped bodies) the exit's. `run`
-## is the mean of the iterations run per substep while the body is awake.
+## contact` / `soft contact` ones (collider_stiffness against stiff, damped bodies) the exit's; the
+## `contact damped` ones (chunk 6) collider_damping's. `run` is the mean of the iterations run per
+## substep while the body is awake.
 ##   godot --path project -s res://measure/bounce.gd [-- <case label prefix>...] [cpu] (windowed:
 ##   GPU; every case by default, else those whose label starts with one of the prefixes)
 
@@ -19,7 +20,8 @@ const SETTLE_SPEED := 0.02
 
 ## label: {shape (ball, box, ball_on_ball, pile, cloth), drop (m, the body's lowest point above what it
 ## falls on), young (Pa, 0: the default), substeps, iterations (0: the default), gate (-1: the
-## default), collider_stiffness, damping (internal_damping), duration (s, DURATION if absent)}
+## default), collider_stiffness, collider_damping, damping (internal_damping), poisson (0: the
+## default), duration (s, DURATION if absent)}
 const CASES := [
 	["ball 0.25 m", {"drop": 0.25}],
 	["ball 0.5 m", {"drop": 0.5}],
@@ -88,6 +90,62 @@ const CASES := [
 	["pile damped 0.3", {"drop": 0.3, "shape": "pile", "damping": 0.3, "duration": 15.0}],
 	["pile damped 1", {"drop": 0.3, "shape": "pile", "damping": 1.0, "duration": 15.0}],
 	["pile damped 3", {"drop": 0.3, "shape": "pile", "damping": 3.0, "duration": 15.0}],
+	[
+		"contact damped 1 3 1 MPa",
+		{"drop": 0.5, "young": 1.0e6, "damping": 3.0, "collider_damping": 1.0}
+	],
+	[
+		"contact damped 3 3 1 MPa",
+		{"drop": 0.5, "young": 1.0e6, "damping": 3.0, "collider_damping": 3.0}
+	],
+	[
+		"contact damped 10 3 1 MPa",
+		{"drop": 0.5, "young": 1.0e6, "damping": 3.0, "collider_damping": 10.0}
+	],
+	[
+		"contact damped 30 3 1 MPa",
+		{"drop": 0.5, "young": 1.0e6, "damping": 3.0, "collider_damping": 30.0}
+	],
+	[
+		"contact damped 3 10 1 MPa",
+		{"drop": 0.5, "young": 1.0e6, "damping": 10.0, "collider_damping": 3.0}
+	],
+	[
+		"contact damped 10 10 1 MPa",
+		{"drop": 0.5, "young": 1.0e6, "damping": 10.0, "collider_damping": 10.0}
+	],
+	[
+		"contact damped 10 10 1 MPa from 1 m",
+		{"drop": 1.0, "young": 1.0e6, "damping": 10.0, "collider_damping": 10.0}
+	],
+	[
+		"contact damped 10 3 rubber",
+		{"drop": 0.5, "young": 1.0e6, "poisson": 0.45, "damping": 3.0, "collider_damping": 10.0}
+	],
+	[
+		"contact damped 10 10 rubber",
+		{"drop": 0.5, "young": 1.0e6, "poisson": 0.45, "damping": 10.0, "collider_damping": 10.0}
+	],
+	[
+		"contact damped 30 10 rubber",
+		{"drop": 0.5, "young": 1.0e6, "poisson": 0.45, "damping": 10.0, "collider_damping": 30.0}
+	],
+	[
+		"contact damped 10 3 box",
+		{"drop": 0.5, "shape": "box", "damping": 3.0, "collider_damping": 10.0}
+	],
+	["contact damped 10 3", {"drop": 0.5, "damping": 3.0, "collider_damping": 10.0}],
+	["contact damped 10 1", {"drop": 0.5, "damping": 1.0, "collider_damping": 10.0}],
+	["contact damped 10 0.3", {"drop": 0.5, "damping": 0.3, "collider_damping": 10.0}],
+	["contact damped 10 0", {"drop": 0.5, "collider_damping": 10.0}],
+	[
+		"contact damped 3 pile 3",
+		{"drop": 0.3, "shape": "pile", "damping": 3.0, "collider_damping": 3.0, "duration": 15.0}
+	],
+	[
+		"contact damped 10 pile 3",
+		{"drop": 0.3, "shape": "pile", "damping": 3.0, "collider_damping": 10.0, "duration": 15.0}
+	],
 ]
 
 var _started := false
@@ -199,6 +257,7 @@ func _simulate(setup: Dictionary, backend: int) -> Dictionary:
 			b.convergence_tolerance = setup["gate"]
 		if setup.has("collider_stiffness"):
 			b.collider_stiffness = setup["collider_stiffness"]
+		b.collider_damping = setup.get("collider_damping", 0.0)
 	# What settles and sleeps: the pile's every body, else the dropped one.
 	var watched: Array[NedoDeformable3D] = [body]
 	if shape == "pile":
@@ -258,6 +317,8 @@ func _soft_body(shape: String, setup: Dictionary) -> NedoSoftBody3D:
 	soft.shape = NedoSoftBody3D.SHAPE_BOX if shape == "box" else NedoSoftBody3D.SHAPE_BALL
 	if setup.get("young", 0.0) > 0.0:
 		soft.young_modulus = setup["young"]
+	if setup.get("poisson", 0.0) > 0.0:
+		soft.poisson_ratio = setup["poisson"]
 	soft.internal_damping = setup.get("damping", 0.0)
 	return soft
 

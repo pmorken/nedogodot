@@ -19,6 +19,15 @@
 //                                                         the step, u_e the edge's direction at
 //                                                         the step's start, c_e =
 //                                                         ClothModel::edge_damping[e]
+//        + sum c_i / (2 dt) (r_i . n)^2                   contact damping (not upstream): a
+//                                                         dashpot on each collider contact's
+//                                                         normal motion over the step, r_i the
+//                                                         vertex's motion relative to the
+//                                                         collider's, c_i = 2 zeta sqrt(k' m_i),
+//                                                         zeta = body_contact_damping and k' the
+//                                                         penalty's slope at the penetration
+//                                                         (2 k p / radius), lagged as friction's
+//                                                         load is (the gradient holds c fixed)
 #pragma once
 
 #include <array>
@@ -37,7 +46,8 @@ struct PhysicsParams {
   float gravity = 9.81F;
   float body_contact_radius = 0.002F;
   float body_contact_stiffness = 1000.0F;
-  float friction_eps = 0.01F; // friction smoothing epsilon is friction_eps * dt (a velocity * dt)
+  float body_contact_damping = 0.0F; // a damping ratio on collider contacts' normal motion (not upstream)
+  float friction_eps = 0.01F;        // friction smoothing epsilon is friction_eps * dt (a velocity * dt)
   float cloth_contact_radius = 0.002F;
   float cloth_contact_stiffness = 1000.0F;
   float edge_epsilon = 1e-5F; // squared-length threshold for degenerate edges in EE closest points
@@ -93,6 +103,7 @@ enum EnergyTerm : int {
   kAttachment,      // attachment springs (not upstream)
   kStitch,          // stitches (upstream StitchEnergy, on top of the base energy)
   kMaterialDamping, // dashpots on the graph edges (ClothModel::edge_damping; not upstream)
+  kContactDamping,  // dashpots on collider contacts (PhysicsParams::body_contact_damping; not upstream)
   kTermCount
 };
 using EnergyTerms = std::array<double, kTermCount>;

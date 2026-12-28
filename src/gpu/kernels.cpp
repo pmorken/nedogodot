@@ -56,7 +56,8 @@ struct GradientPush {
   uint32_t has_contacts;
   uint32_t has_attachments;
   uint32_t has_dampers;
-  uint32_t pad[2];
+  float body_damping;
+  uint32_t pad;
 };
 static_assert(sizeof(GradientPush) % 16 == 0, "push constants must be padded to 16 bytes");
 
@@ -201,7 +202,8 @@ bool cloth_gradient(Device &device, Commands &commands, const ClothBuffers &clot
                           contacts != nullptr ? 1U : 0U,
                           has_attachments ? 1U : 0U,
                           cloth.has_dampers ? 1U : 0U,
-                          {0, 0}};
+                          params.body_contact_damping,
+                          0};
   commands.dispatch(*gather,
                     {inputs.x, inputs.inertial, inputs.current, &cloth.vertex_mass, &cloth.gather_offsets,
                      &cloth.gather_slots, &cloth.element_slots, or_placeholder(device, inputs.body.points),

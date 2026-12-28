@@ -320,6 +320,7 @@ PackedStringArray BodyGroup::settings_mismatch(const NedoDeformable3D *a, const 
   differ("contact_stiffness", a->physics_.cloth_contact_stiffness, b->physics_.cloth_contact_stiffness);
   differ("collider_radius", a->physics_.body_contact_radius, b->physics_.body_contact_radius);
   differ("collider_stiffness", a->physics_.body_contact_stiffness, b->physics_.body_contact_stiffness);
+  differ("collider_damping", a->physics_.body_contact_damping, b->physics_.body_contact_damping);
   differ("gravity_scale", a->gravity_scale_, b->gravity_scale_);
   differ("external_acceleration", a->external_acceleration_, b->external_acceleration_);
   differ("inertia_scale", a->inertia_scale_, b->inertia_scale_);

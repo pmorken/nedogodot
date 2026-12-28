@@ -22,6 +22,7 @@ namespace {
 template <typename T> struct BodyTerms {
   T energy{0};
   T work{0};
+  T damping{0};
   Vec3T<T> contact_gradient;
   Vec3T<T> slip_gradient;
 };
@@ -51,8 +52,9 @@ void for_each_edge_damper(const ClothModel &model, const std::vector<Vec3T<T>> &
 
 template <typename T>
 BodyTerms<T> body_contact_terms(size_t i, const Vec3T<T> &x_i, const Vec3T<T> &current_i, const BodyPlanes &body,
-                                const PhysicsParams &params, T friction, T epsilon) {
+                                const PhysicsParams &params, T friction, T epsilon, T mass) {
   BodyTerms<T> out;
+  const T zeta = T(params.body_contact_damping);
   for (size_t s = 0; s < body.shapes; ++s) {
     const size_t idx = i * body.shapes + s;
     const Vec3T<T> normal(body.normals[idx]);
@@ -66,6 +68,16 @@ BodyTerms<T> body_contact_terms(size_t i, const Vec3T<T> &x_i, const Vec3T<T> &c
       const FrictionWork<T> fw = friction_work(relative, normal, friction * cp.load, epsilon);
       out.work += fw.value;
       out.slip_gradient += fw.gradient;
+      if (zeta > T(0)) {
+        // Contact damping: the penalty's slope at the penetration, k' = 2 k p / radius, gives
+        // c = 2 zeta sqrt(k' m), held fixed in the gradient (lagged, as friction's load).
+        const T radius = T(params.body_contact_radius);
+        const T slope = T(2) * T(params.body_contact_stiffness) * ((radius - gap) / radius);
+        const T c = T(2) * zeta * std::sqrt(slope * mass);
+        const T normal_motion = dot(relative, normal);
+        out.damping += c * normal_motion * normal_motion / (T(2) * T(params.dt));
+        out.contact_gradient += (c * normal_motion / T(params.dt)) * normal;
+      }
     }
   }
   return out;
@@ -89,7 +101,7 @@ void cloth_gradient(const ClothModel &model, const PhysicsParams &params, const 
     g.y += T(params.gravity) * mass;
     g -= mass * Vec3T<T>(params.external_acceleration);
     if (body != nullptr && body->shapes > 0) {
-      const BodyTerms<T> bt = body_contact_terms(i, x[i], current[i], *body, params, friction, epsilon);
+      const BodyTerms<T> bt = body_contact_terms(i, x[i], current[i], *body, params, friction, epsilon, mass);
       g += bt.contact_gradient + bt.slip_gradient;
     }
     gradient[i] = g;
@@ -198,9 +210,10 @@ EnergyTerms cloth_energy(const ClothModel &model, const PhysicsParams &params, c
     terms[kGravity] += static_cast<double>(T(params.gravity) * mass * x[i].y -
                                            mass * dot(Vec3T<T>(params.external_acceleration), x[i]));
     if (body != nullptr && body->shapes > 0) {
-      const BodyTerms<T> bt = body_contact_terms(i, x[i], current[i], *body, params, friction, epsilon);
+      const BodyTerms<T> bt = body_contact_terms(i, x[i], current[i], *body, params, friction, epsilon, mass);
       terms[kBodyContact] += static_cast<double>(bt.energy);
       terms[kBodyFriction] += static_cast<double>(bt.work);
+      terms[kContactDamping] += static_cast<double>(bt.damping);
     }
   }
   double bulk = 0.0;

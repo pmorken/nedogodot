@@ -449,11 +449,15 @@ std::vector<Vec3d> widen(const std::vector<Vec3> &v) {
   return out;
 }
 
+// With `contact_damping`, the collider contacts' dampers too (the step's start drifted from x).
 CheckResult check_cloth_gradient(Device &device, uint32_t vertex_count, bool with_body, float friction,
-                                 std::mt19937 &rng) {
+                                 std::mt19937 &rng, float contact_damping = 0.0F) {
   CheckResult result;
   result.kernel = "cloth_gradient";
   result.variant = !with_body ? "elastic" : (friction > 0.0F ? "body+friction" : "body contact");
+  if (contact_damping > 0.0F) {
+    result.variant += ", damped";
+  }
   const int side = std::max(2, static_cast<int>(std::ceil(std::sqrt(static_cast<double>(vertex_count)))));
   ClothModel model;
   ClothMaterial material;
@@ -480,6 +484,7 @@ CheckResult check_cloth_gradient(Device &device, uint32_t vertex_count, bool wit
   }
   PhysicsParams params;
   params.external_acceleration = {0.5F, 0.0F, 2.0F};
+  params.body_contact_damping = contact_damping;
   const BodyPlanes planes = with_body ? random_contacts(x, 2, params, rng) : BodyPlanes{};
   const BodyPlanes *body = with_body ? &planes : nullptr;
 
@@ -1548,6 +1553,8 @@ std::vector<CheckResult> run_kernel_checks(Device &device, uint32_t vertex_count
   results.push_back(check_body_detection(device, vertex_count, body_rng, 16));
   std::mt19937 damping_rng(seed ^ 0x64616d70U);
   results.push_back(check_tet_gradient(device, vertex_count, damping_rng, 1.0F));
+  std::mt19937 contact_damping_rng(seed ^ 0x63646d70U);
+  results.push_back(check_cloth_gradient(device, vertex_count, true, 0.6F, contact_damping_rng, 3.0F));
   return results;
 }
 

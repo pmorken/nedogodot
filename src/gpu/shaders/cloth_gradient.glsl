@@ -1,6 +1,7 @@
 #version 450
 // Per-vertex gradient of the incremental potential: inertia, gravity and external acceleration,
-// body contact and lagged friction against the per-vertex collider planes, then the vertex's
+// body contact, its damping (when body_damping > 0) and lagged friction against the per-vertex
+// collider planes, then the vertex's
 // stretching / bending element slots summed in the CPU's order, and (when has_contacts) its cloth
 // self-contact sum (contact_gather.glsl). Attachment springs add k (x - target) after body contact
 // (one merged spring per vertex, cloth_buffers.h pack_attachments). Last (when has_dampers), the
@@ -44,8 +45,8 @@ layout(push_constant, std430) uniform Params {
 	uint has_contacts;
 	uint has_attachments;
 	uint has_dampers;
-	uint pad1;
-	uint pad2;
+	float body_damping; // contact damping ratio (PhysicsParams::body_contact_damping)
+	uint pad;
 }
 params;
 
@@ -76,6 +77,13 @@ void main() {
 				// losing ~3 digits in friction's smoothing region.
 				precise vec3 relative = (xi - ci) - LOAD3(body_displacement, idx);
 				slip += friction_gradient(relative, normal, params.friction * load, params.friction_epsilon);
+				if (params.body_damping > 0.0) {
+					// c = 2 zeta sqrt(k' m), k' = 2 k p / radius the penalty's slope, held fixed.
+					float slope = 2.0 * params.body_stiffness * ((params.body_radius - gap) / params.body_radius);
+					float c = 2.0 * params.body_damping * sqrt(slope * mass);
+					float normal_motion = dot(relative, normal);
+					contact += (c * normal_motion / params.dt) * normal;
+				}
 			}
 		}
 		g += contact + slip;

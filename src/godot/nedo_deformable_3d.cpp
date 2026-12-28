@@ -1307,6 +1307,11 @@ void NedoDeformable3D::set_collider_stiffness(float v) {
   settings_changed();
 }
 
+void NedoDeformable3D::set_collider_damping(float v) {
+  physics_.body_contact_damping = std::isfinite(v) ? std::max(v, 0.0F) : 0.0F;
+  settings_changed();
+}
+
 void NedoDeformable3D::set_contact_stiffness(float v) {
   physics_.cloth_contact_stiffness = std::max(v, 0.0F);
   settings_changed();
@@ -1533,6 +1538,8 @@ void NedoDeformable3D::_bind_methods() {
   ClassDB::bind_method(D_METHOD("get_collider_radius"), &NedoDeformable3D::get_collider_radius);
   ClassDB::bind_method(D_METHOD("set_collider_stiffness", "value"), &NedoDeformable3D::set_collider_stiffness);
   ClassDB::bind_method(D_METHOD("get_collider_stiffness"), &NedoDeformable3D::get_collider_stiffness);
+  ClassDB::bind_method(D_METHOD("set_collider_damping", "value"), &NedoDeformable3D::set_collider_damping);
+  ClassDB::bind_method(D_METHOD("get_collider_damping"), &NedoDeformable3D::get_collider_damping);
   ClassDB::bind_method(D_METHOD("set_contact_stiffness", "value"), &NedoDeformable3D::set_contact_stiffness);
   ClassDB::bind_method(D_METHOD("get_contact_stiffness"), &NedoDeformable3D::get_contact_stiffness);
   ClassDB::bind_method(D_METHOD("set_query_radius", "value"), &NedoDeformable3D::set_query_radius);
@@ -1659,6 +1666,8 @@ void NedoDeformable3D::_bind_methods() {
                "set_collider_radius", "get_collider_radius");
   ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "collider_stiffness", PROPERTY_HINT_RANGE, "0,100000,1,or_greater"),
                "set_collider_stiffness", "get_collider_stiffness");
+  ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "collider_damping", PROPERTY_HINT_RANGE, "0,10,0.01,or_greater"),
+               "set_collider_damping", "get_collider_damping");
   ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "contact_stiffness", PROPERTY_HINT_RANGE, "0,100000,1,or_greater"),
                "set_contact_stiffness", "get_contact_stiffness");
   ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "query_radius", PROPERTY_HINT_RANGE, "0.001,0.2,0.001,suffix:m"),

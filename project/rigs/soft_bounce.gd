@@ -5,13 +5,15 @@ extends NedoRig
 ## once the ball has settled) and whether it sleeps; the labels lie on the floor in front of the
 ## balls. They share one solver (they never touch), so the HUD lists one of them, with the preset
 ## and drop height. H steps the drop height, P the material preset, C the collider stiffness
-## (10000, the soft body default, or 100000: stiff, damped bodies bounce off a soft contact).
+## (10000, the soft body default, or 100000: stiff, damped bodies bounce off a soft contact), K the
+## collider damping (0, 10, 30: the other way to take that bounce out).
 
 const HELP := (
 	"Space: drop again | H: drop height 0.25 / 0.5 / 1 m | P: preset Soft Rubber / Gel / Rubber"
-	+ " / Foam | C: collider stiffness 10000 / 100000"
+	+ " / Foam | C: collider stiffness 10000 / 100000 | K: collider damping 0 / 10 / 30"
 )
 const CONTACT := [1.0e4, 1.0e5]
+const CONTACT_DAMPING := [0.0, 10.0, 30.0]
 const DAMPING := [0.0, 0.3, 1.0, 3.0, 10.0]
 const SPACING := 0.6
 const RADIUS := 0.15
@@ -29,6 +31,7 @@ var _hud: NedoClothHud
 var _height := 0
 var _preset := 0
 var _contact := 0
+var _contact_damping := 0
 
 
 func _ready() -> void:
@@ -67,13 +70,20 @@ func _drop() -> void:
 	for ball in _balls:
 		ball.material_preset = PRESETS[_preset]
 		ball.collider_stiffness = CONTACT[_contact]
+		ball.collider_damping = CONTACT_DAMPING[_contact_damping]
 		ball.position.y = HEIGHTS[_height] + RADIUS
 		ball.reset_simulation()
 		ball.set_meta("low", INF)
 		ball.set_meta("apex", -INF)
 	_hud.help_text = (
-		"%s, dropped from %s m, collider stiffness %d\n%s"
-		% [PRESET_NAMES[_preset], HEIGHTS[_height], CONTACT[_contact], HELP]
+		"%s, dropped from %s m, collider stiffness %d, collider damping %d\n%s"
+		% [
+			PRESET_NAMES[_preset],
+			HEIGHTS[_height],
+			CONTACT[_contact],
+			CONTACT_DAMPING[_contact_damping],
+			HELP
+		]
 	)
 
 
@@ -120,4 +130,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			_drop()
 		KEY_C:
 			_contact = (_contact + 1) % CONTACT.size()
+			_drop()
+		KEY_K:
+			_contact_damping = (_contact_damping + 1) % CONTACT_DAMPING.size()
 			_drop()
